@@ -142,6 +142,28 @@ func TestSourceLimit(t *testing.T) {
 	assert.Less(t, input.buffer.Len(), 2*maxFrameSize)
 }
 
+// TestSourceRelease checks that a buffer grown by a frame that looks endless is given up once its bytes are
+// used, and that those left over stay.
+func TestSourceRelease(t *testing.T) {
+	t.Parallel()
+
+	data := pattern(256)
+	input := newSource(readerFunc(func(buffer []byte) (int, error) { return copy(buffer, data), nil }))
+
+	input.buffer.Grow(maxKept + 1)
+
+	require.NoError(t, input.fill())
+	assert.Equal(t, data, input.buffer.Bytes())
+	assert.Less(t, input.buffer.Cap(), 3*readSize)
+
+	input.buffer.Grow(maxKept + 1)
+	input.pass(100)
+
+	require.NoError(t, input.fill())
+	assert.Equal(t, slices.Concat(data[100:], data), input.buffer.Bytes())
+	assert.Less(t, input.buffer.Cap(), 3*readSize)
+}
+
 // TestSourceFile checks that a source reads a file from wherever it is moved to, and that bytes put
 // back come first again.
 func TestSourceFile(t *testing.T) {

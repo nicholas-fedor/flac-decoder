@@ -284,7 +284,7 @@ The decoder counts the work on failed frames in bytes read and samples decoded. 
 
 ### Buffering
 
-The buffer is a `bytes.Buffer` that holds the bytes from the start of the current frame. A read asks for at most 32 KiB, or for as many bytes as the buffer holds when that is more. A long frame then takes few reads, and a seek reads little that it does not use. The buffer moves its bytes to the front when they and the next read fill at most half of it, and doubles otherwise. The cost of moving stays in proportion to the bytes read.
+The buffer is a `bytes.Buffer` that holds the bytes from the start of the current frame. A read asks for at most 32 KiB, or for as many bytes as the buffer holds when that is more. A long frame then takes few reads, and a seek reads little that it does not use. The buffer moves its bytes to the front when they and the next read fill at most half of it, and doubles otherwise. The cost of moving stays in proportion to the bytes read. A buffer above 8 MiB is given up once its bytes are used, since only damage grows one that far.
 
 Damage can make a frame look endless. The decoder gives a frame up once it holds 16 MiB, the largest frame size that STREAMINFO can state. The samples of a frame take at most 4 MiB, which is 65,535 samples of 8 channels. A decoder that has moved with `Seek` holds those of two frames. Silence is only a count. Once the first frames have sized both, decoding allocates nothing.
 

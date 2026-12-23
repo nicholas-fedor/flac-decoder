@@ -45,6 +45,9 @@ const (
 	// maxFrameSize is the size in bytes of the largest frame that STREAMINFO can describe. It bounds
 	// what the decoder buffers when damage makes a frame look endless.
 	maxFrameSize = 1<<24 - 1
+	// maxKept is the largest buffer that is kept once the bytes in it are used. The largest frame that is
+	// not damaged takes about 2 MiB, so only damage makes a larger one.
+	maxKept = 8 << 20
 )
 
 // Errors of a source.
@@ -133,6 +136,10 @@ func (s *source) fill() error {
 			s.err = io.ErrNoProgress
 
 			break
+		}
+
+		if s.buffer.Cap() > maxKept && s.buffer.Len() < readSize {
+			s.buffer = *bytes.NewBuffer(slices.Clone(s.buffer.Bytes()))
 		}
 
 		s.buffer.Grow(readSize)
