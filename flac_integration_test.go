@@ -21,6 +21,7 @@ import (
 // fixtures maps each file that the reference encoder wrote to its format.
 var fixtures = map[string]flac.Info{
 	"mono-8.flac":      {SampleRate: 22050, Channels: 1, BitDepth: 8},
+	"order-32.flac":    {SampleRate: 44100, Channels: 2, BitDepth: 16},
 	"stereo-16.flac":   {SampleRate: 44100, Channels: 2, BitDepth: 16},
 	"stereo-24.flac":   {SampleRate: 96000, Channels: 2, BitDepth: 24},
 	"stereo-32.flac":   {SampleRate: 48000, Channels: 2, BitDepth: 32},

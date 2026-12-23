@@ -139,7 +139,10 @@ The reader keeps its first error and gives zeros from then on. A run of numbers 
 
 Samples are `int64` in every stage before the output. The difference of two 32-bit channels has 33 bits, and a prediction adds up to 32 products of a sample and a 15-bit coefficient. That takes 53 bits at most, so one path serves every bit depth and no sum of a valid stream overflows.
 
-The residual is decoded into the place of the samples, and the prediction is added to it there. A fixed predictor is a linear one whose coefficients the format sets, so both share the same loop.
+The residual is decoded into the place of the samples, and the prediction is added to it there.
+
+- **Linear predictors** add up a product for each sample before the current one, up to their order. The first 32 samples of a block go through a plain loop. Every later sample has 32 before it, so its products come from fixed places, in steps of four. No loop over the coefficients is left, and no index needs a check. An order that is not a multiple of four counts as the next one that is, with coefficients of 0 for the oldest samples.
+- **Fixed predictors** need no products. Their residual of order 1 holds the difference of each sample from the one before it, and each order above that takes the differences once more. As many running sums as the order undo that.
 
 | Field | subframe | libFLAC 1.5.0 |
 | --- | --- | --- |

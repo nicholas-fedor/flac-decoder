@@ -18,6 +18,7 @@ Each part of the decoder gets a row here in the change that adds it. The row nam
 | `metadata`: limit of 100,000 tags | libFLAC, src/libFLAC/stream_decoder.c (`read_metadata_vorbiscomment_`). RFC 9639, section 11 |
 | `internal/bits`: Rice codes and the size limit of a residual sample | RFC 9639, sections 9.2.7.2 and 9.2.7.3 |
 | `internal/subframe`: subframe headers, wasted bits and the four types | RFC 9639, sections 9.2.1 to 9.2.6 |
+| `internal/subframe`: running sums for the fixed predictors | RFC 9639, section 9.2.5, whose predictors are repeated differences |
 | `internal/subframe`: partitions of the residual | RFC 9639, sections 9.2.7 and 9.2.7.1 |
 | `internal/subframe`: a first partition with no residual | libFLAC, src/libFLAC/stream_decoder.c (`read_residual_partitioned_rice_`) |
 | Root package: stereo and the extra bit of a difference | RFC 9639, section 4.2 |

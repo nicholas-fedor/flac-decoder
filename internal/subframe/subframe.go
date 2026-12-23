@@ -90,8 +90,9 @@ func decodeKind(samples []int64, reader *bits.Reader, bitDepth, kind int) error 
 	case kind == constant:
 		reader.Signed(samples[:1], bitDepth)
 
+		value := samples[0]
 		for at := range samples {
-			samples[at] = samples[0]
+			samples[at] = value
 		}
 
 		return nil
