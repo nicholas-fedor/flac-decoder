@@ -41,6 +41,8 @@ const (
 	byteShift = 3
 	// bitMask masks the number of bits read from a byte.
 	bitMask = 1<<byteShift - 1
+	// wordMask masks a shift of a word, which spares the check for a longer one.
+	wordMask = wordBits - 1
 	// maxWidth is the number of bits a word is sure to hold after the bits read from its first byte.
 	maxWidth = wordBits - bitMask
 	// residualBits is the most bits in a Rice code's number.
@@ -96,27 +98,38 @@ func (r *Reader) Rice(residual []int64, parameter int) {
 	// Local copies spare most codes the trips to memory.
 	window, place := r.window, r.at
 
+	// The word starts with the next bits. The second number is how many of them it is sure to hold.
+	word, held := uint64(0), 0
+
 	for at := range residual {
-		// Near the end of the window the word stays 0, which sends the code down the slow path.
-		var folded, word uint64
-
-		first := place >> byteShift
-		if first+wordSize <= len(window) {
-			word = binary.BigEndian.Uint64(window[first:]) << (place & bitMask)
-		}
-
 		zeros := bits.LeadingZeros64(word)
 		size := zeros + 1 + parameter
 
-		//nolint:gosec // None of these numbers is negative.
-		if size <= maxWidth {
-			folded = uint64(zeros)<<parameter | word<<(zeros+1)>>(wordBits-parameter)
+		first := place >> byteShift
+		if size > held && first+wordSize <= len(window) {
+			word, held = binary.BigEndian.Uint64(window[first:])<<(place&bitMask), maxWidth
+
+			zeros = bits.LeadingZeros64(word)
+			size = zeros + 1 + parameter
+		}
+
+		var folded uint64
+
+		//nolint:gosec // With no zeros, the subtraction wraps around and the addition wraps back.
+		if size <= held {
+			// The bits taken start with the one. It is worth as much as a zero, so one zero fewer counts.
+			folded = uint64(zeros-1)<<(parameter&wordMask) + word<<(zeros&wordMask)>>((wordBits-1-parameter)&wordMask)
+
+			word <<= size & wordMask
+
+			held -= size
 
 			place += size
 		} else {
+			// The code is long, or near the end of the window.
 			r.at = place
 			folded = uint64(r.Unary())<<parameter | uint64(r.Unsigned(parameter))
-			window, place = r.window, r.at
+			window, place, held = r.window, r.at, 0
 		}
 
 		union |= folded

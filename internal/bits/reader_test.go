@@ -6,6 +6,7 @@ package bits
 import (
 	"io"
 	"math"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -73,6 +74,45 @@ func TestReader(t *testing.T) {
 
 		reader.Align()
 		assert.Equal(t, len(data.Bytes()), reader.Offset())
+	}
+}
+
+// TestRice reads runs of codes of every parameter, whatever the size of the chunks.
+//
+// One number in 16 can be up to 60 times as large as the parameter suits, so codes that fit in a word
+// and codes that do not follow each other in every order.
+func TestRice(t *testing.T) {
+	t.Parallel()
+
+	random := rand.New(rand.NewPCG(1, 0))
+
+	for parameter := range 31 {
+		var data flactest.Bits
+
+		want := make([]int64, 500)
+		for at := range want {
+			limit := int64(1) << parameter
+			if random.IntN(16) == 0 {
+				limit *= 60
+			}
+
+			limit = min(limit, 1<<31-1)
+
+			want[at] = random.Int64N(2*limit+1) - limit
+			data.Rice(want[at], parameter)
+		}
+
+		for _, chunk := range []int{1, 7, 64, 1 << 20} {
+			reader := newReader(data.Bytes(), chunk)
+			numbers := make([]int64, len(want))
+
+			reader.Rice(numbers, parameter)
+			require.NoError(t, reader.Err())
+			require.Equal(t, want, numbers, "parameter %d, chunks of %d bytes", parameter, chunk)
+
+			reader.Align()
+			require.Equal(t, len(data.Bytes()), reader.Offset())
+		}
 	}
 }
 

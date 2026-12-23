@@ -129,7 +129,9 @@ A frame holds one subframe for each channel. `internal/bits` reads its bits, `in
 
 A frame does not give its size. `bits.Reader` therefore starts with the bytes at hand and asks its source for more when it runs out. The decoder needs no search for the end of a frame before it decodes, and no second try when more bytes arrive. A live stream plays each frame as soon as its last byte arrives.
 
-A read takes its bits from a 64-bit word loaded at the current byte. The word always holds 57 more bits, and no number in a frame but a Rice code is wider than 33. A Rice code that does not fit in the word, or that comes near the end of the window, takes a slower path.
+A read takes its bits from a 64-bit word loaded at the current byte. The word always holds 57 more bits, and no number in a frame but a Rice code is wider than 33.
+
+Most of a frame is Rice codes, and a word mostly holds several of them. A run of codes therefore keeps its word and loads another only when the next code does not fit in what is left. A code that does not fit in a whole word, or that comes near the end of the window, takes a slower path.
 
 The reader keeps its first error and gives zeros from then on. A run of numbers therefore needs only one check for an error. When the bytes run out, the error is the one the source gave. The decoder can then tell the end of the stream from a failed read and from damage. `ErrOverflow` is the reader's own error. It means that a residual sample needs more than 32 bits.
 
