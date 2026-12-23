@@ -77,7 +77,7 @@ func (d *Decoder) cross(ctx context.Context, low mark, high int64) (mark, error)
 		return low, err
 	}
 
-	if d.end != nil || back && d.starts(limit.sample, last) {
+	if d.end != nil || back && d.starts(limit, last) {
 		d.limit = limit
 
 		low.place = place{offset: unknown, sample: unknown}
@@ -122,7 +122,7 @@ func (d *Decoder) follow(ctx context.Context, low mark, from, until int64) (mark
 	return found, err
 }
 
-// measure finds the length of the stream that the file starts with, then goes back to its first sample.
+// measure finds the end of the stream that the file starts with. The decoder then stands somewhere in that stream.
 //
 // Parameters:
 //   - ctx: cancels the search for the last frame.
@@ -132,6 +132,12 @@ func (d *Decoder) follow(ctx context.Context, low mark, from, until int64) (mark
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) measure(ctx context.Context, size int64) error {
 	d.limit = place{offset: size, sample: unknown}
+
+	if d.source.pages != nil {
+		d.source.pages.Confine(d.first)
+
+		defer d.source.pages.Release()
+	}
 
 	first := mark{offset: d.first, sample: d.audio.sample, header: d.position.last}
 
@@ -143,6 +149,9 @@ func (d *Decoder) measure(ctx context.Context, size int64) error {
 		}
 	}
 
+	// A stream that ends first has no other frame that shows it. Those of the next one count something of their own.
+	d.position.settled = d.position.settled || d.end != nil
+
 	err := d.locate(ctx, unknown)
 	if err != nil {
 		return err
@@ -151,12 +160,7 @@ func (d *Decoder) measure(ctx context.Context, size int64) error {
 	// A search has no use for what comes after the last frame.
 	d.limit = place{offset: d.current + d.size, sample: d.position.next}
 
-	err = d.trim(ctx, first)
-	if err != nil {
-		return err
-	}
-
-	return d.rewind(ctx)
+	return d.trim(ctx, first)
 }
 
 // recount returns the frame decoded last, with the index of its first sample.
@@ -239,17 +243,22 @@ func (d *Decoder) split(ctx context.Context, low mark, high int64) (mark, error)
 // its frames, and its numbers then go back too.
 //
 // STREAMINFO tells the two apart when its length ends either here or at the last frame of the file.
-// Otherwise only the number 0 starts another stream.
+// Otherwise only the number 0 starts another stream. In an Ogg file, another stream starts with a page of its own.
+// Numbers that go back among the pages of the same stream are always a repeat.
 //
 // Parameters:
-//   - end: the index of the first sample after the frames before it.
+//   - end: where the frames before it end, and the index of the first sample after them.
 //   - last: the number of the frame before it.
 //
 // Returns:
 //   - bool: whether it does.
-func (d *Decoder) starts(end, last int64) bool {
+func (d *Decoder) starts(end place, last int64) bool {
+	if d.source.pages != nil && d.source.pages.Joins(end.offset-1, d.current) {
+		return false
+	}
+
 	switch d.streamInfo.Samples {
-	case end:
+	case end.sample:
 		return true
 	case d.limit.sample:
 		return false

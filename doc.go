@@ -12,6 +12,8 @@
 // start, finds its length and can seek. Both step over the metadata and find the first whole frame.
 // Neither closes its source.
 //
+// The stream can be a native one or the first FLAC stream in an Ogg file. Both functions tell the two apart.
+//
 // # Reading Samples
 //
 // [Decoder.Read] fills a buffer with interleaved samples at the stream's own bit depth. It returns

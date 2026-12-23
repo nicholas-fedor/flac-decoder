@@ -52,9 +52,13 @@ func (d *Decoder) accept(header frame.Header) {
 		return
 	}
 
-	d.current, d.size = d.source.offset, int64(d.reader.Offset())
+	// Bytes used since the frame before this one, or since a move, were not a whole frame.
+	d.resynced = d.source.end > d.current+d.size
+	d.current = d.source.offset
 
 	d.source.pass(d.reader.Offset())
+
+	d.size = d.source.end - d.current
 
 	if info != d.info {
 		d.end = io.EOF
@@ -79,14 +83,12 @@ func (d *Decoder) advance(ctx context.Context, from int64) error {
 	resynced := false
 
 	for d.block.left() == 0 || d.position.next <= from && !d.atLimit() {
-		after := d.current + d.size
-
 		err := d.nextFrame(ctx, unknown)
 		if err != nil || d.end != nil && d.block.left() == 0 {
 			return err
 		}
 
-		resynced = d.current > after
+		resynced = d.resynced
 	}
 
 	d.block.skip(max(from-d.Position(), 0))
@@ -204,6 +206,8 @@ func (d *Decoder) finish(end error) {
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) nextFrame(ctx context.Context, until int64) error {
 	d.block.drop()
+
+	d.resynced = false
 
 	if d.end != nil {
 		return nil //nolint:nilerr // The end of the stream is no failure.

@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"slices"
+
+	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
 )
 
 // blockHeader is a parsed metadata block header.
@@ -28,6 +30,15 @@ type input struct {
 	reader io.Reader
 	// head holds the bytes read of the next header, or nothing once they prove to be metadata.
 	head []byte
+}
+
+// unwrapper is a reader that can go on with the FLAC stream inside the Ogg stream that it has given.
+type unwrapper interface {
+	// Unwrap makes the next bytes those of the FLAC stream.
+	//
+	// Parameters:
+	//   - head: the bytes read last, from the start of the Ogg stream.
+	Unwrap(head []byte)
 }
 
 // Metadata block headers.
@@ -58,7 +69,8 @@ const (
 //
 // Other bytes can come before a stream. A program that expects them can search for the marker and
 // give [Read] the stream from there. Other data can hold the same four bytes, as an MP4 file does, so
-// the header of a STREAMINFO block has to follow them.
+// the header of a STREAMINFO block has to follow them. In an Ogg file, the marker is inside a page, and Read needs
+// the file from the start of that page.
 //
 // Parameters:
 //   - window: the bytes to search.
@@ -95,12 +107,16 @@ func FindMarker(window []byte) (int, bool) {
 // It seeks past them when r is an [io.Seeker] that can seek, and reads past them otherwise. On
 // success it has read r up to the first audio frame.
 //
+// It also reads the metadata of a FLAC stream inside an Ogg stream. It reads that one in larger pieces, so r is
+// then some way past the metadata.
+//
 // Damage costs as little as possible. A block with malformed contents is left out, and its type is
 // listed in Malformed. A stream can hold only one STREAMINFO, one seek table and one Vorbis comment,
 // so Read keeps the first good one of each. When the blocks cannot be followed to the last one, Read
 // returns what it has read along with an error.
 //
-// After [ErrNoMarker] or [ErrMalformed], the audio can start in Excess and go on in r.
+// After [ErrNoMarker] or [ErrMalformed], the audio can start in Excess and go on in r, unless r is an Ogg
+// stream.
 //
 // Parameters:
 //   - r: the stream, from its start.
@@ -226,12 +242,13 @@ func (i *input) header() (blockHeader, error) {
 	return parsed, nil
 }
 
-// readMarker reads the stream's marker and the ID3v2 tags before it.
+// readMarker reads the stream's marker and the ID3v2 tags before it. In an Ogg stream, it goes on with the
+// FLAC stream inside.
 //
 // Returns:
 //   - error: [ErrNoMarker] when something else comes first, or an error from the reader.
 func (i *input) readMarker() error {
-	for {
+	for unwrapped := false; ; {
 		err := i.extendHead(len(marker))
 		if errors.Is(err, io.ErrUnexpectedEOF) {
 			return ErrNoMarker
@@ -241,31 +258,20 @@ func (i *input) readMarker() error {
 			return err
 		}
 
-		if string(i.head) == marker {
+		switch {
+		case string(i.head) == marker:
 			i.head = i.head[:0]
 
 			return nil
-		}
+		case string(i.head) == ogg.Capture && !unwrapped:
+			i.unwrap()
 
-		if string(i.head[:len(id3Magic)]) != id3Magic {
-			return ErrNoMarker
-		}
-
-		err = i.extendHead(id3HeaderSize - len(marker))
-		if err != nil {
-			return err
-		}
-
-		rest, ok := id3Rest(i.head)
-		if !ok {
-			return ErrNoMarker
-		}
-
-		i.head = i.head[:0]
-
-		err = i.skip(rest)
-		if err != nil {
-			return err
+			unwrapped = true
+		default:
+			err = i.skipID3()
+			if err != nil {
+				return err
+			}
 		}
 	}
 }
@@ -291,6 +297,43 @@ func (i *input) skip(size int64) error {
 	_, err := io.CopyN(io.Discard, i.reader, size)
 
 	return readError(err)
+}
+
+// skipID3 moves past an ID3v2 tag.
+//
+// Returns:
+//   - error: [ErrNoMarker] when something else comes next, [io.ErrUnexpectedEOF] when the stream ends first,
+//     or an error from the reader.
+func (i *input) skipID3() error {
+	if string(i.head[:len(id3Magic)]) != id3Magic {
+		return ErrNoMarker
+	}
+
+	err := i.extendHead(id3HeaderSize - len(marker))
+	if err != nil {
+		return err
+	}
+
+	rest, ok := id3Rest(i.head)
+	if !ok {
+		return ErrNoMarker
+	}
+
+	i.head = i.head[:0]
+
+	return i.skip(rest)
+}
+
+// unwrap goes on with the FLAC stream inside the Ogg stream that the bytes read last start.
+func (i *input) unwrap() {
+	wrapped, ok := i.reader.(unwrapper)
+	if ok {
+		wrapped.Unwrap(i.head)
+	} else {
+		i.reader = ogg.NewReader(i.reader, i.head, 0)
+	}
+
+	i.head = nil
 }
 
 // readError describes an error of the stream.

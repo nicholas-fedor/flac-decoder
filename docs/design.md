@@ -16,6 +16,10 @@ This document explains how the decoder is built and why.
     - [Damaged Metadata](#damaged-metadata)
     - [Tags](#tags)
     - [Pictures](#pictures)
+  - [Ogg](#ogg)
+    - [Damaged Pages](#damaged-pages)
+    - [More Than One Stream](#more-than-one-stream)
+    - [Moving in a File](#moving-in-a-file)
 - [Frame Decoding](#frame-decoding)
   - [Bits](#bits)
   - [Subframes](#subframes)
@@ -53,7 +57,7 @@ Production code imports only the standard library, so the decoder adds nothing t
 
 ## Stream Structure
 
-Two packages read the structure of a stream. `frame` reads frame headers, and `metadata` reads the blocks before the audio. Neither imports the decoder or the other, so a program can use one alone.
+Two packages read the structure of a stream. `frame` reads frame headers, and `metadata` reads the blocks before the audio. Neither imports the decoder or the other, so a program can use one alone. `internal/ogg` takes a stream out of an Ogg file, for `metadata` and for the decoder.
 
 ### Frame Headers
 
@@ -84,13 +88,15 @@ A CRC is the remainder of a division by a polynomial, so adding a multiple of th
 
 Data of at least 256 bytes is folded. The bytes that are left go through a table one at a time. So do those of a CRC-8, which covers at most 15.
 
+A page of an Ogg file has a CRC-32 that takes the highest bit of each byte first. The standard library has a fast CRC-32 of the same polynomial that takes the lowest bit first. The two give the same remainder, in reverse, when the bits of each byte are reversed. Reversing them costs less than a table does.
+
 ### Metadata
 
 #### Reading Only What Is Asked For
 
 One block can hold 16 MiB, and most programs want only some of the blocks. `metadata.Read` takes the types to read and steps over the others. It seeks when the reader can seek. Seeking past the end of a file succeeds, so Read then reads the last byte of the block to prove that it is there.
 
-Read stops at the first byte after the last block, which is where the audio starts. It steps over ID3v2 tags before the stream marker, which some taggers write.
+Read stops at the first byte after the last block, which is where the audio starts. It steps over ID3v2 tags before the stream marker, which some taggers write. In an Ogg file, it reads whole pages, so it stops some way after the metadata.
 
 A buffer for a block grows with the bytes that arrive. A block that claims 16 MiB and holds 3 bytes costs a small buffer.
 
@@ -120,6 +126,59 @@ A Vorbis comment is a list, not a map. The same name can come more than once, su
 #### Pictures
 
 Every picture is kept with its type, since a file can hold a front cover, a back cover and more. A picture can be a URI in place of data. `Picture.URI` tells the two apart. The package never fetches one, since a URI in a file is untrusted.
+
+### Ogg
+
+A FLAC stream can be inside an Ogg file, which is a row of pages. A page holds up to 65,025 bytes of one stream, and a frame can go on from one page to the next. `internal/ogg` joins the pages of the FLAC stream. That gives the bytes of a native stream, so the same code reads both. libFLAC and dr_flac do it the same way.
+
+A stream that starts with a page is Ogg, so a program does not have to tell the two apart. `metadata.Read` finds that out, since it reads the start of a stream. The decoder's own reader then goes on inside the Ogg file, so the metadata and the frames come from the same place.
+
+Every run of bytes comes with its place in the file. The offsets in the decoder are those of the file for either kind of stream, so length and seeking work the same way too. The numbers in the page headers are not used for that. The frames have their own, which are exact to the sample.
+
+#### Damaged Pages
+
+A page has a checksum, but each frame has its own. A damaged page therefore still gives its bytes, and only the frame with the damage is lost, as in a native stream.
+
+| Damage | ogg | libogg |
+| --- | --- | --- |
+| A frame, or a number in the page header | Gives the page | Leaves out the page |
+| The start of the page or the size in its header | Gives the whole page, header included. That costs the frame that goes on there | Leaves out the page |
+| Other bytes between two pages | Gives them, since they can hold frames | Leaves them out |
+| The header names another stream of the file | Leaves out the page | Leaves out the page |
+
+A page with a wrong checksum counts as one when another page or the end of the file comes right after it. The size in its header is then right.
+
+Bytes between two pages would shift the metadata blocks after them, so the metadata leaves them out. Damage to the first page can put the start of the metadata itself outside the pages. The metadata then goes on there up to the next page.
+
+A crafted file can hold the start of a page every few bytes, each with a checksum over the same 64 KiB. Bytes whose checksum has failed once are therefore not checked again, unless another page comes right after them.
+
+#### More Than One Stream
+
+An Ogg file can hold several streams side by side, such as the audio and the video of a film. They start together, and the reader takes the first one that is FLAC. It leaves out the pages of the others.
+
+One Ogg stream can also follow another. The first page of a stream that comes after other pages shows it. `Read` plays on into the next FLAC stream, and `Len` ends before it.
+
+Damage can destroy that first page, as it can where a recording of a web radio goes from one song to the next. The pages after it then have a number that the reader does not know. The first intact one of them that holds audio starts the next group. FFmpeg also takes a page with an unknown number for the start of another stream. Two FLAC streams side by side are told apart by their first pages. When the first page of the second one is lost too, its audio plays in between that of the first one.
+
+`Open` takes the end of the stream from the pages, which are exact where the [numbers of the frames](#length) are not. While it looks for the length, the stream ends with the first group of streams.
+
+| What `Open` meets | What it shows |
+| --- | --- |
+| Anything after an intact page with the flag for the last page of the stream | The stream has ended |
+| The first page of a stream after other pages | The group has ended |
+| After a move, an intact page of a stream that the group does not hold | The group has ended |
+| Numbers that start again between two pages of the group | The stream repeats frames |
+| Numbers that start again outside those pages, as where a native file follows an Ogg file | Another stream can start there. The numbers tell |
+
+The flag of a damaged page can be wrong, so it does not count. Until an intact page shows the number of the FLAC stream, a move cannot tell which group it lands in. The pages in between are then read too. The length can still be wrong when damage in several places hides where a stream ends, such as in both pages at the end of one stream and in the first frame of the next.
+
+The first page of a FLAC stream names it. A stream that is joined midway has no such page. A page then shows it when one of its packets starts as a frame. The oldest FLAC streams in Ogg start with the native marker instead, and are read too.
+
+#### Moving in a File
+
+Only the header of a page tells which stream its bytes belong to, and it can lie 65,306 bytes before the last one of them. The reader goes back that far on every move. A move in an Ogg file therefore reads up to 64 KiB more than one in a native file. Going on right after a frame that ends its page is no move, since no byte of the stream lies in the header after it.
+
+One stream can end long before another, such as the audio of a film before its video. A search for a frame stops before a page that starts after the bytes that it covers. Without that, each probe of `Open` would read the rest of the video.
 
 ## Frame Decoding
 
@@ -170,7 +229,7 @@ Audio data can hold a frame header by chance. A header is taken for a frame only
 
 `OpenStream` reads STREAMINFO and steps over the other metadata. It then decodes the first whole frame, which settles the format. `Open` does the same from the start of a file, and also reads the seek table.
 
-A crafted stream can have metadata without an end. The decoder therefore checks before every read whether the context of `Open`, `OpenStream` or `Seek` has ended.
+A crafted stream can have metadata without an end, and the pages of other streams in an Ogg file can go on for gigabytes. The decoder therefore checks before every read whether the context of `Open`, `OpenStream` or `Seek` has ended.
 
 Metadata is not needed to decode. A stream without a marker starts at the first whole frame. The bytes that `metadata.Read` returns in `Blocks.Excess` are searched too. `ErrNoStream` means that there was neither STREAMINFO nor a whole frame. A stream with STREAMINFO and no frame is valid and has no samples.
 
@@ -178,7 +237,9 @@ A metadata block with a wrong size leads into the audio or past the end of the s
 
 Bytes that `metadata.Read` does not know can come before a stream, such as a tag of another format. When a stream does not start with its marker, the decoder looks for the marker among the bytes that it passes over on the way to the first whole frame. libFLAC looks for the marker in much the same way. Other data can hold the four bytes of the marker, as an MP4 file does. The header of STREAMINFO therefore has to follow them, since that block comes first in every stream.
 
-`Open` reads the metadata from the marker on, and goes back when it leads nowhere. `OpenStream` cannot go back, so it reads only STREAMINFO there. In an Ogg file, the header of the next page comes right after that block. Read as a metadata block, it would skip megabytes of audio.
+`Open` reads the metadata from the marker on, and goes back when it leads nowhere. `OpenStream` cannot go back, so it reads only STREAMINFO there. Other bytes can come right after that block. Read as a metadata block, they could skip megabytes of audio.
+
+The decoder also looks for a page of an Ogg file among the bytes that it passes over, and goes on inside that file. Ogg can therefore come after other bytes too. An Ogg file whose first page is damaged or missing goes on with the next one.
 
 ### Format
 
@@ -208,7 +269,7 @@ A coded number counts either samples or frames. A header that marks a variable b
 - A number that grows by less than the block size of the frame before it counts frames, each as long as that one.
 - A number that grows by exactly that block size counts samples, unless many frames are missing between the two. The decoder takes it to count samples. It settles on that only when STREAMINFO or the next frame says the same.
 
-STREAMINFO alone cannot settle it, since its block sizes can be wrong. It only serves until frames do. A minimum block size below the maximum then means that the numbers count samples, as it does in libFLAC. `Open` decodes up to two more frames for this before it searches the file. A stream that cannot seek settles it while it plays, so `Position` can jump once near the start when frames are missing there.
+STREAMINFO alone cannot settle it, since its block sizes can be wrong. It only serves until frames do. A minimum block size below the maximum then means that the numbers count samples, as it does in libFLAC. `Open` decodes up to two more frames for this before it searches the file. When the first of several Ogg streams ends before that, its numbers count what STREAMINFO says. The frames of the next one do not change it. A stream that cannot seek settles it while it plays, so `Position` can jump once near the start when frames are missing there.
 
 The numbers can start again, as they do where one file follows another. The second file can have another block size, so the decoder settles again what its numbers count. `Read` plays on into the second one when its format is the same, and `Position` starts again there. It ends where the [format](#format) changes.
 
@@ -265,7 +326,7 @@ A stream that cannot seek has no known length, so `Len` reports false.
 A seek narrows down which part of the file holds the sample. It starts with the part of the audio before or after the frame that the decoder stands on, so a short skip mostly needs no search. A skip forward then goes on from that frame without a move in the file. Each probe then decodes the first whole frame after an offset, and the index of that frame rules out the bytes before it or after it. The decoder relies only on frames that it has decoded.
 
 - A probe estimates the offset of the sample, as if each sample in the part that is left took the same number of bytes. It looks a little before the estimate, so that the frame it finds mostly starts before the sample.
-- With a seek table, the first probe estimates between the two points around the sample. It looks no further back than the first of them. Tables can be wrong, so a table never does more than save probes.
+- With a seek table, the first probe estimates between the two points around the sample. It looks no further back than the first of them. Tables can be wrong, so a table never does more than save probes. In an Ogg file the table is not used, since its offsets are those of a native stream.
 - Two probes in a row can each rule out less than a quarter of the bytes. The next one then looks up to twice as far ahead, which mostly passes the sample. Those after it look in the middle until one rules out more.
 - Every probe rules out bytes, so a seek ends even when the numbers of the frames make no sense.
 - A probe reads no further than the part that is left. Data after the last frame, such as the zeros of a download that never finished, is searched when the file opens. A seek into the audio then leaves it out.
@@ -286,10 +347,12 @@ The decoder counts the work on failed frames in bytes read and samples decoded. 
 
 ### Buffering
 
-The buffer is a `bytes.Buffer` that holds the bytes from the start of the current frame. A read asks for at most 32 KiB, or for as many bytes as the buffer holds when that is more. A long frame then takes few reads, and a seek reads little that it does not use. The buffer moves its bytes to the front when they and the next read fill at most half of it, and doubles otherwise. The cost of moving stays in proportion to the bytes read. A buffer above 8 MiB is given up once its bytes are used, since only damage grows one that far.
+The buffer is a `bytes.Buffer` that holds the bytes from the start of the current frame. A read asks for at most 32 KiB, or for as many bytes as the buffer holds when that is more. A long frame then takes few reads, and a seek reads little that it does not use. The buffer moves its bytes to the front when they and the next read fill at most half of it, and doubles otherwise. The cost of moving stays in proportion to the bytes read. A buffer above 8 MiB is given up once its bytes are used, since only damage grows one that far. An Ogg file has a second buffer of 64 KiB before it, which holds the page that is being read.
 
-Damage can make a frame look endless. The decoder gives a frame up once it holds 16 MiB, the largest frame size that STREAMINFO can state. The samples of a frame take at most 4 MiB, which is 65,535 samples of 8 channels. A decoder that has moved with `Seek` holds those of two frames. Silence is only a count. Once the first frames have sized both, decoding allocates nothing.
+A list of runs tells where in the file the bytes in the buffer are. Bytes that lie next to each other are one run, so a native file has one. An Ogg file has one for each page.
+
+Damage can make a frame look endless. The decoder gives a frame up once it holds 16 MiB, the largest frame size that STREAMINFO can state. It also does so once the frame goes on over 65,536 pages, since a crafted file can put one byte in each. The samples of a frame take at most 4 MiB, which is 65,535 samples of 8 channels. A decoder that has moved with `Seek` holds those of two frames. Silence is only a count. Once the first frames have sized both, decoding allocates nothing.
 
 ## Conformance
 
-`internal/conformance` lists the files of the FLAC decoder testbench and fetches them. Its test decodes each one, compares the MD5 of the samples and checks the length and seeks. [Conformance](conformance.md) describes the measurement and has the results.
+`internal/conformance` lists the files of the FLAC decoder testbench and fetches them. Its test decodes each one, compares the MD5 of the samples and checks the length and seeks. It does the same with each file put into Ogg. [Conformance](conformance.md) describes the measurement and has the results.

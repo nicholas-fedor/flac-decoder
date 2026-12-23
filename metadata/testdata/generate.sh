@@ -33,11 +33,20 @@ FILE "tone.wav" WAVE
     INDEX 01 00:00:40
 CUE
 
-# One second of 16-bit stereo with one block of every type.
-flac --silent --force --blocksize=4096 --padding=32 --seekpoint=2x --cuesheet="$tmp/disc.cue" \
-	--tag="TITLE=Tone" --tag="ARTIST=First Artist" --tag="artist=Second Artist" --tag="COMMENT=Größe = 440 Hz" \
-	--picture="3|image/png|Front||$tmp/front.png" --picture="4|image/png|Back||$tmp/back.png" \
-	-o tagged.flac "$tmp/tone.wav"
+# encode NAME [OPTION...] encodes one second of 16-bit stereo with every type of block that flac writes. The OPTIONs
+# go to flac.
+encode() {
+	local name=$1
+	shift
+
+	flac --silent --force --blocksize=4096 --padding=32 --seekpoint=2x --cuesheet="$tmp/disc.cue" \
+		--tag="TITLE=Tone" --tag="ARTIST=First Artist" --tag="artist=Second Artist" --tag="COMMENT=Größe = 440 Hz" \
+		--picture="3|image/png|Front||$tmp/front.png" --picture="4|image/png|Back||$tmp/back.png" \
+		"$@" -o "$name" "$tmp/tone.wav"
+}
+
+encode tagged.flac
+encode tagged.oga --ogg --serial-number=1
 
 # An application block of the type "test" that holds "data".
 printf '\x02\x00\x00\x08testdata' >"$tmp/application"

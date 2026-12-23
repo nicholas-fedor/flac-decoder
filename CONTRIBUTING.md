@@ -82,7 +82,7 @@ These rules keep the decoder's goals. [Design](docs/design.md) gives the reasons
 
 ### Dependencies
 
-Production code imports only the standard library and the module's own packages. `frame`, `metadata` and `internal/ogg` import nothing of the module. Tests may also import testify. depguard enforces these rules. The decoder is scalar Go with no assembly.
+Production code imports only the standard library and the module's own packages. `frame` and `internal/ogg` import nothing of the module, and `metadata` imports only `internal/ogg`. Tests may also import testify. depguard enforces these rules. The decoder is scalar Go with no assembly.
 
 ### Damage
 

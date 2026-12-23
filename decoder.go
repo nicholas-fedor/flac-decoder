@@ -47,8 +47,11 @@ type Decoder struct {
 	first int64
 	// current is the offset of the frame decoded last, or where the decoder moved since.
 	current int64
-	// size is the size in bytes of the frame at current, or 0 when the decoder has not decoded it.
+	// size is the number of bytes that the frame at current takes up in the file, or 0 when the decoder has not
+	// decoded it.
 	size int64
+	// resynced reports whether bytes that are not a whole frame were passed over to reach that frame.
+	resynced bool
 	// largest is the size in bytes of the largest frame decoded.
 	largest int64
 	// waste is the work spent on frames that failed, less what the bytes and the frames since have
@@ -124,10 +127,15 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 		return nil, err
 	}
 
+	err = decoder.rewind(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	return decoder, nil
 }
 
-// OpenStream opens a stream for decoding.
+// OpenStream opens a stream for decoding. It can be a native stream or the first FLAC stream in an Ogg file.
 //
 // It reads STREAMINFO, steps over the other metadata and decodes the first frame. A stream with no
 // metadata, or with metadata that leads into the audio, starts at the first whole frame after that.
@@ -267,18 +275,20 @@ func (d *Decoder) Seek(ctx context.Context, sample int64) error {
 		return fmt.Errorf("seek to sample %d of %d: %w", sample, d.limit.sample, ErrOutOfRange)
 	}
 
-	before, next := *d, d.source.offset
+	before := *d
 
 	d.block, d.spare = d.spare, d.block
 
 	err := d.locate(ctx, sample)
 	if err != nil {
+		end := before.source.end
+
 		// Only the bytes at hand and the spare block differ from before.
 		before.source, before.spare = d.source, d.block
 
 		*d = before
 
-		d.source.moveTo(next)
+		d.source.moveTo(end)
 	}
 
 	return err

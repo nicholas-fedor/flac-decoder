@@ -10,13 +10,32 @@ import (
 	"io"
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
+	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
+)
+
+// landmark is what a search for a frame header comes to in the unused bytes.
+type landmark int
+
+// What a search comes to.
+const (
+	// landmarkNone means that the bytes hold nothing of the kind.
+	landmarkNone landmark = iota
+	// landmarkCut is the start of a header that the bytes end inside.
+	landmarkCut
+	// landmarkHeader is a frame header.
+	landmarkHeader
+	// landmarkMarker is the marker that starts a stream.
+	landmarkMarker
+	// landmarkPage is a page of an Ogg stream.
+	landmarkPage
 )
 
 // errMarker means that the marker of a stream comes before the next frame header.
 var errMarker = errors.New("stream marker")
 
-// findHeader moves to the next frame header.
+// findHeader moves to the next frame header. When it comes to a page of an Ogg stream first, it goes on inside that
+// stream.
 //
 // Parameters:
 //   - ctx: cancels the search between two reads.
@@ -33,37 +52,24 @@ func (s *source) findHeader(ctx context.Context, until int64) (frame.Header, err
 	s.input = input{reader: s.input.reader, ctx: ctx}
 
 	for ctx.Err() == nil {
-		skipped, header, found := frame.Find(s.buffer.Bytes(), nil)
-
-		// A single byte does not show that a header was cut. An ID3v1 tag can end with the same one.
-		cut := s.buffer.Len()-skipped >= syncSize
-
-		if s.markers {
-			at, marked := metadata.FindMarker(s.buffer.Bytes()[:skipped])
-			if marked {
-				s.pass(at)
-
-				return none, errMarker
-			}
-
-			if !found {
-				// The marker can go on in the bytes of the next read.
-				skipped = at
-			}
-		}
+		skipped, header, next := s.look()
 
 		s.pass(skipped)
 
-		if s.offset >= until {
+		switch {
+		case s.offset >= until:
 			return none, io.EOF
-		}
-
-		if found {
+		case next == landmarkHeader:
 			return header, nil
+		case next == landmarkMarker:
+			return none, errMarker
+		case next == landmarkPage:
+			s.Unwrap(nil)
+		default:
 		}
 
-		err := s.fill()
-		if cut && errors.Is(err, io.EOF) {
+		err := s.fill(until)
+		if next == landmarkCut && errors.Is(err, io.EOF) {
 			return none, io.ErrUnexpectedEOF
 		}
 
@@ -73,4 +79,73 @@ func (s *source) findHeader(ctx context.Context, until int64) (frame.Header, err
 	}
 
 	return none, fmt.Errorf("find frame: %w", ctx.Err())
+}
+
+// look finds what comes first in the unused bytes.
+//
+// Returns:
+//   - int: the number of bytes before it, or before what can still be one with the bytes of the next read.
+//   - frame.Header: the header, if it is one.
+//   - landmark: what it is.
+func (s *source) look() (int, frame.Header, landmark) {
+	window := s.buffer.Bytes()
+	next := landmarkNone
+	skipped, header, found := frame.Find(window, nil)
+
+	switch {
+	case found:
+		next = landmarkHeader
+	case len(window)-skipped >= syncSize:
+		// A single byte does not show that a header was cut. An ID3v1 tag can end with the same one.
+		next = landmarkCut
+	default:
+	}
+
+	at, start := s.lookForStart(window[:skipped])
+
+	switch {
+	case start != landmarkNone:
+		return at, header, start
+	case !found:
+		skipped = at
+	default:
+	}
+
+	return skipped, header, next
+}
+
+// lookForStart finds where a stream starts.
+//
+// Parameters:
+//   - window: the unused bytes before a frame header.
+//
+// Returns:
+//   - int: the number of bytes before the start, or before what can still be one with the bytes of the next read.
+//   - landmark: a marker, a page or nothing.
+func (s *source) lookForStart(window []byte) (int, landmark) {
+	at, next := len(window), landmarkNone
+
+	if s.markers {
+		marker, found := metadata.FindMarker(window)
+		if found {
+			next = landmarkMarker
+		}
+
+		at = marker
+	}
+
+	if s.pages != nil {
+		return at, next
+	}
+
+	page, found := ogg.Find(window)
+	if found && page < at {
+		return page, landmarkPage
+	}
+
+	if next == landmarkNone {
+		at = min(at, page)
+	}
+
+	return at, next
 }

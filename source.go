@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"slices"
+
+	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
 )
 
 // source buffers the bytes of a stream that the decoder has read but not used.
@@ -20,10 +22,18 @@ type source struct {
 	// err is an error of the stream that no caller has seen yet, [io.EOF] once the stream has ended,
 	// or nil.
 	err error
+	// pages reads the FLAC stream inside an Ogg stream, or is nil for a native one.
+	pages *ogg.Reader
+	// places tells where in the file the unused bytes are.
+	places places
 	// buffer holds the unused bytes.
 	buffer bytes.Buffer
-	// offset is the offset in the stream of the first unused byte.
+	// offset is the offset in the file of the first unused byte. When there is none, it is where the next read
+	// goes on.
 	offset int64
+	// end is the offset in the file after the last used byte, or where the source has moved since. In an Ogg
+	// stream, the first unused byte can be in a later page.
+	end int64
 	// moved reports whether file has to move to the end of the unused bytes before the next read.
 	moved bool
 	// markers reports whether findHeader also stops at the marker that starts a stream.
@@ -50,37 +60,39 @@ const (
 var (
 	// errRead means that the stream failed. The next read tries again.
 	errRead = errors.New("read stream")
-	// errTooLarge means that a frame does not end within the size of the largest one.
-	errTooLarge = errors.New("frame over 16 MiB")
+	// errTooLarge means that a frame does not end within the size of the largest one, or goes on over too many
+	// pages.
+	errTooLarge = errors.New("frame too large")
 )
 
 // More reads more bytes after the unused ones.
 //
 // Returns:
 //   - []byte: the unused bytes, which start at the same byte as before.
-//   - error: [io.EOF] when the stream has ended, a read error, or an error when the unused bytes
-//     already fill the largest frame.
+//   - error: [io.EOF] when the stream has ended, a read error, or an error when a frame cannot hold more than the
+//     unused bytes.
 func (s *source) More() ([]byte, error) {
-	if s.buffer.Len() >= maxFrameSize {
+	if s.buffer.Len() >= maxFrameSize || s.places.full() {
 		return nil, errTooLarge
 	}
 
-	err := s.fill()
+	err := s.fill(unknown)
 
 	return s.buffer.Bytes(), err
 }
 
-// Read uses the next bytes.
+// Read uses the next bytes of the metadata.
 //
 // Parameters:
 //   - dst: where the bytes go.
 //
 // Returns:
 //   - int: the number of bytes.
-//   - error: [io.EOF] when the stream has ended, or a read error.
+//   - error: [io.EOF] when the stream has ended or its audio starts, as far as an Ogg stream shows it, or a read
+//     error.
 func (s *source) Read(dst []byte) (int, error) {
 	if s.buffer.Len() == 0 {
-		err := s.fill()
+		err := s.fillMetadata()
 		if err != nil {
 			return 0, err
 		}
@@ -89,7 +101,7 @@ func (s *source) Read(dst []byte) (int, error) {
 	return copy(dst, s.pass(len(dst))), nil
 }
 
-// Seek moves forward in a file.
+// Seek moves forward in a native file.
 //
 // Parameters:
 //   - offset: the number of bytes to move, which can lead past the end of the file.
@@ -97,9 +109,10 @@ func (s *source) Read(dst []byte) (int, error) {
 //
 // Returns:
 //   - int64: the offset in the file.
-//   - error: [errors.ErrUnsupported] for a stream that cannot seek and for any other whence.
+//   - error: [errors.ErrUnsupported] for any other whence, for a stream that cannot seek and for an Ogg stream,
+//     whose pages do not show how far to move.
 func (s *source) Seek(offset int64, whence int) (int64, error) {
-	if s.file == nil || whence != io.SeekCurrent {
+	if s.file == nil || s.pages != nil || whence != io.SeekCurrent {
 		return 0, errors.ErrUnsupported
 	}
 
@@ -113,16 +126,28 @@ func (s *source) Seek(offset int64, whence int) (int64, error) {
 // An error that comes with bytes waits for the next call. A read error is given once, and the call
 // after it reads again.
 //
+// Parameters:
+//   - until: the offset in the file before which the next page of an Ogg stream has to start, when no unused bytes
+//     are left. What they start can go on in any page.
+//
 // Returns:
-//   - error: nil when the read gave bytes, [io.EOF] when the stream has ended, or a read error.
-func (s *source) fill() error {
-	if s.moved {
-		_, err := s.file.Seek(s.offset+int64(s.buffer.Len()), io.SeekStart)
-		if err != nil {
-			return fmt.Errorf("%w: %w", errRead, err)
+//   - error: nil when the read gave bytes, [io.EOF] when the stream has ended or has no such page, or a read error.
+func (s *source) fill(until int64) error {
+	err := s.follow()
+	if err != nil {
+		return err
+	}
+
+	if s.buffer.Cap() > maxKept && s.buffer.Len() < readSize {
+		s.buffer = *bytes.NewBuffer(slices.Clone(s.buffer.Bytes()))
+	}
+
+	if s.pages != nil {
+		if s.buffer.Len() > 0 {
+			until = unknown
 		}
 
-		s.moved = false
+		return s.add(s.pages.Next(until))
 	}
 
 	for empty := 0; s.err == nil; empty++ {
@@ -132,10 +157,6 @@ func (s *source) fill() error {
 			break
 		}
 
-		if s.buffer.Cap() > maxKept && s.buffer.Len() < readSize {
-			s.buffer = *bytes.NewBuffer(slices.Clone(s.buffer.Bytes()))
-		}
-
 		s.buffer.Grow(readSize)
 
 		// A buffer that one long frame has grown must not make every later read as long.
@@ -143,11 +164,12 @@ func (s *source) fill() error {
 
 		room = room[:min(cap(room), max(readSize, s.buffer.Len()))]
 
-		read, err := s.input.Read(room)
+		var read int
 
-		s.err = err
-
+		read, s.err = s.input.Read(room)
 		if read > 0 {
+			s.places.add(s.offset+int64(s.buffer.Len()), read)
+
 			_, _ = s.buffer.Write(room[:read])
 
 			return nil
@@ -158,28 +180,57 @@ func (s *source) fill() error {
 		return io.EOF
 	}
 
-	err := fmt.Errorf("%w: %w", errRead, s.err)
+	err = fmt.Errorf("%w: %w", errRead, s.err)
 
 	s.err = nil
 
 	return err
 }
 
+// follow moves the file to where the next read goes on, when it is somewhere else.
+//
+// Returns:
+//   - error: an error of the move, which the next call repeats.
+func (s *source) follow() error {
+	if !s.moved {
+		return nil
+	}
+
+	start := s.offset
+	if s.pages != nil {
+		start = s.pages.MoveTo(start)
+	}
+
+	_, err := s.file.Seek(start, io.SeekStart)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errRead, err)
+	}
+
+	s.moved = false
+
+	return nil
+}
+
 // moveTo moves to an offset in the file. The next read finds out whether the file can.
 //
 // Parameters:
-//   - offset: the offset, which becomes that of the first unused byte.
+//   - offset: the offset. The first unused byte is the first one of the stream that is not before it.
 func (s *source) moveTo(offset int64) {
-	ahead := offset - s.offset
-	if ahead >= 0 && ahead <= int64(s.buffer.Len()) {
-		s.pass(int(ahead))
+	ahead, reached := s.places.before(offset)
 
-		return
+	switch {
+	case reached:
+		s.pass(int(ahead))
+	case offset < s.end || offset > s.offset:
+		s.buffer.Reset()
+		s.places.clear()
+
+		s.err, s.offset, s.moved = nil, offset, true
+	default:
+		// No byte of the stream lies between the last used one and the first unused one.
 	}
 
-	s.buffer.Reset()
-
-	s.err, s.offset, s.moved = nil, offset, true
+	s.end = offset
 }
 
 // pass uses the next bytes in the buffer.
@@ -191,10 +242,23 @@ func (s *source) moveTo(offset int64) {
 //   - []byte: the bytes, which stay valid until the next read.
 func (s *source) pass(count int) []byte {
 	used := s.buffer.Next(count)
-
-	s.offset += int64(len(used))
+	if len(used) > 0 {
+		s.end, s.offset = s.places.pass(len(used))
+	}
 
 	return used
+}
+
+// reach reads more bytes when none are left, so that the offset is that of a byte.
+//
+// Returns:
+//   - error: nil when there is one, [io.EOF] when the stream has ended, or a read error.
+func (s *source) reach() error {
+	if s.buffer.Len() > 0 {
+		return nil
+	}
+
+	return s.fill(unknown)
 }
 
 // unread puts used bytes back before the unused ones.
@@ -207,6 +271,9 @@ func (s *source) unread(data []byte) {
 	}
 
 	s.buffer = *bytes.NewBuffer(slices.Concat(data, s.buffer.Bytes()))
+	s.places.putBack(s.end, len(data))
 
 	s.offset -= int64(len(data))
+
+	s.end = s.offset
 }

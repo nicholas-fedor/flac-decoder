@@ -44,6 +44,30 @@ type brittleFile struct {
 	seeks int
 }
 
+// hiccupFile is a file that gives a few bytes at a time and fails to read once.
+type hiccupFile struct {
+	*bytes.Reader
+
+	// left is the number of reads up to the one that fails.
+	left int
+	// size is the most bytes that a read gives.
+	size int
+}
+
+// outcome is what a stream decodes to.
+type outcome struct {
+	// end is the error that ended the decode.
+	end error
+	// samples holds the samples.
+	samples []int32
+	// info is the format.
+	info Info
+	// stats counts the frames and the damage.
+	stats Stats
+	// length is the length that the decoder gives, or 0.
+	length int64
+}
+
 // depthCodes maps each bit depth that a frame header can give to its bits.
 var depthCodes = map[int]byte{8: 1, 12: 2, 16: 4, 20: 5, 24: 6, 32: 7}
 
@@ -65,6 +89,16 @@ func (f *brittleFile) Seek(offset int64, whence int) (int64, error) {
 	}
 
 	return f.Reader.Seek(offset, whence)
+}
+
+// Read reads a few bytes, or fails.
+func (f *hiccupFile) Read(buffer []byte) (int, error) {
+	f.left--
+	if f.left == 0 {
+		return 0, errBroken
+	}
+
+	return f.Reader.Read(buffer[:min(len(buffer), f.size)])
 }
 
 // noise returns random audio that reaches every bit of the bit depth, the same for a seed in every
@@ -219,21 +253,23 @@ func fixedInfo(blockSize uint16, samples uint64, more ...flactest.Block) []byte 
 	return flactest.Stream(append([]flactest.Block{info}, more...)...)
 }
 
-// fixtures returns the contents of every file in testdata.
+// fixtures returns the contents of every audio file in testdata.
 func fixtures(f *testing.F) [][]byte {
 	f.Helper()
 
-	names, err := filepath.Glob("testdata/*.flac")
-	require.NoError(f, err)
-	require.NotEmpty(f, names)
+	var files [][]byte
 
-	files := make([][]byte, 0, len(names))
-
-	for _, name := range names {
-		data, err := os.ReadFile(name)
+	for _, pattern := range []string{"testdata/*.flac", "testdata/*.oga"} {
+		names, err := filepath.Glob(pattern)
 		require.NoError(f, err)
+		require.NotEmpty(f, names)
 
-		files = append(files, data)
+		for _, name := range names {
+			data, err := os.ReadFile(name)
+			require.NoError(f, err)
+
+			files = append(files, data)
+		}
 	}
 
 	return files
@@ -288,6 +324,16 @@ func streamInfo(sampleRate uint32, channels, bitDepth int) []byte {
 		Samples: 0, MinFrameSize: 0, MaxFrameSize: 0, SampleRate: sampleRate, MinBlockSize: 16, MaxBlockSize: 65535,
 		Channels: byte(channels - 1), BitDepth: byte(bitDepth - 1), MD5: [16]byte{},
 	}.Bytes()})
+}
+
+// play decodes a stream from where the decoder is.
+func play(t *testing.T, decoder *Decoder) outcome {
+	t.Helper()
+
+	samples, end := readAll(t, decoder, 1000*decoder.Info().Channels)
+	length, _ := decoder.Len()
+
+	return outcome{end: end, samples: samples, info: decoder.Info(), stats: decoder.Stats(), length: length}
 }
 
 // readAll reads samples until an error, and returns both.

@@ -334,3 +334,44 @@ func TestReadExcess(t *testing.T) {
 		assert.Equal(t, tt.after, slices.Concat(blocks.Excess, left), name)
 	}
 }
+
+// TestReadOgg checks that a stream in Ogg gives the same blocks as without, whatever the size of its pages and
+// whatever comes before them. Without a FLAC stream in it, there is no marker.
+func TestReadOgg(t *testing.T) {
+	t.Parallel()
+
+	cover := flactest.Block{
+		Type: flactest.TypePicture, Body: flactest.Picture{Type: 3, Data: bytes.Repeat([]byte{1, 2, 3}, 40_000)}.Bytes(),
+	}
+	broken := flactest.Block{Type: flactest.TypePicture, Body: frontBlock.Body[:20]}
+	head := flactest.Stream(infoBlock, tagsBlock, cover, broken, backBlock)
+
+	want, err := Read(bytes.NewReader(head))
+	require.NoError(t, err)
+
+	other := flactest.OggPacket(2, flactest.OggFirst, "\x01vorbis")
+
+	for _, segments := range []int{1, 100, 255} {
+		pages := flactest.OggStream{Segments: segments, Serial: 1}.Pages(head, append(frameHead, "audio"...))
+		whole := slices.Concat(pages...)
+
+		for name, file := range map[string][]byte{
+			"alone":                 whole,
+			"after a tag":           append(flactest.ID3v2{Body: 9, Footer: true}.Bytes(), whole...),
+			"with another stream":   append(slices.Clone(other), whole...),
+			"with bytes in between": slices.Concat(pages[0], []byte("junk"), slices.Concat(pages[1:]...)),
+		} {
+			var got Blocks
+
+			got, err = Read(iotest.HalfReader(bytes.NewReader(file)))
+			require.NoError(t, err, name)
+			assert.Equal(t, want, got, "%s, %d segments", name, segments)
+		}
+	}
+
+	_, err = Read(bytes.NewReader(append(slices.Clone(other), other...)))
+	require.ErrorIs(t, err, ErrNoMarker)
+
+	_, err = Read(io.MultiReader(bytes.NewReader(other), iotest.ErrReader(errRead)))
+	require.ErrorIs(t, err, errRead)
+}

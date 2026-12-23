@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 	"testing/iotest"
 
@@ -180,6 +182,40 @@ func TestReadError(t *testing.T) {
 	assert.Equal(t, second.interleaved(), buffer[:read])
 }
 
+// TestOpenHiccup checks that Open reports a read error although the next read works, wherever it comes in a native
+// file and in one in Ogg.
+func TestOpenHiccup(t *testing.T) {
+	t.Parallel()
+
+	made := fixedStream(211, 2, 4, 100)
+	head := fixedInfo(100, 0)
+
+	for name, data := range map[string][]byte{
+		"native": append(slices.Clone(head), made.from(0)...),
+		"ogg":    slices.Concat(flactest.OggStream{Segments: 3, Serial: flacSerial}.Pages(head, made.frames...)...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// A read ends right before the first frame of the native file, or inside its header.
+			for _, size := range []int{headSize, headSize + 5} {
+				for left := 1; ; left++ {
+					file := &hiccupFile{Reader: bytes.NewReader(data), left: left, size: size}
+
+					_, err := Open(t.Context(), file)
+					if file.left > 0 {
+						require.NoError(t, err)
+
+						break
+					}
+
+					require.ErrorIs(t, err, errBroken, "read %d", left)
+				}
+			}
+		})
+	}
+}
+
 // TestOpenStreamCanceled checks that OpenStream stops when its context ends inside metadata that goes on for ever.
 func TestOpenStreamCanceled(t *testing.T) {
 	t.Parallel()
@@ -207,8 +243,9 @@ func TestReadAfterOpen(t *testing.T) {
 	t.Parallel()
 
 	head, made := fixedInfo(4096, 0), fixedStream(222, 2, 40, 4096)
+	pages := flactest.OggStream{Segments: 100, Serial: flacSerial}.Pages(head, made.frames...)
 
-	for name, file := range map[string][]byte{"native": append(head, made.from(0)...)} {
+	for name, file := range map[string][]byte{"native": append(head, made.from(0)...), "ogg": slices.Concat(pages...)} {
 		ctx, cancel := context.WithCancel(t.Context())
 
 		decoder, err := Open(ctx, bytes.NewReader(file))
@@ -228,26 +265,116 @@ func TestReadAfterOpen(t *testing.T) {
 	}
 }
 
+// TestOggCanceled checks that Open and OpenStream stop when their context ends, although only pages of another stream
+// follow. That is so without a FLAC stream, inside the metadata, inside a frame and after the last one.
+func TestOggCanceled(t *testing.T) {
+	t.Parallel()
+
+	head := fixedInfo(80, 0, flactest.Block{Type: flactest.TypePadding, Last: true, Body: []byte{0}})
+	pages := flactest.OggStream{Segments: 255, Serial: flacSerial}.Pages(head, fixedStream(221, 2, 4, 80).frames...)
+	whole := slices.Concat(pages...)
+	video := bytes.Repeat(flactest.OggPacket(otherSerial, 0, strings.Repeat("o", 65_025)), 100)
+
+	for name, start := range map[string][]byte{
+		"no FLAC stream": nil, "metadata": pages[0], "frame": whole[:len(whole)-20], "end": whole,
+	} {
+		for _, seeks := range []bool{false, true} {
+			ctx, cancel := context.WithCancel(t.Context())
+			file := bytes.NewReader(slices.Concat(otherPage(flactest.OggFirst), start, video))
+			reads := 0
+
+			read := readerFunc(func(buffer []byte) (int, error) {
+				reads++
+
+				if reads == 10 {
+					cancel()
+				}
+
+				return file.Read(buffer)
+			})
+
+			var err error
+			if seeks {
+				_, err = Open(ctx, struct {
+					io.Reader
+					io.Seeker
+				}{read, file})
+			} else {
+				_, err = OpenStream(ctx, read)
+			}
+
+			cancel()
+
+			// OpenStream needs no more than the first frame.
+			if !seeks && (name == "frame" || name == "end") {
+				require.NoError(t, err, name)
+			} else {
+				require.ErrorIs(t, err, context.Canceled, name)
+			}
+
+			assert.LessOrEqual(t, reads, 10, name)
+		}
+	}
+}
+
+// TestSeekKeepsResync checks that a seek that fails between two frames does not hide that bytes were passed over to
+// find the second one.
+func TestSeekKeepsResync(t *testing.T) {
+	t.Parallel()
+
+	made := fixedStream(210, 2, 2, 100)
+	// The first read ends where the second frame starts.
+	junk := make([]byte, readSize-len(made.frames[0]))
+	file := &brittleFile{
+		Reader: bytes.NewReader(slices.Concat(made.frames[0], junk, made.frames[1])), reads: math.MaxInt, seeks: math.MaxInt,
+	}
+
+	decoder, err := Open(t.Context(), file)
+	require.NoError(t, err)
+
+	group := make([]int32, 2*100)
+
+	_, err = decoder.Read(group)
+	require.NoError(t, err)
+
+	file.reads = 0
+
+	_, err = decoder.Read(group)
+	require.ErrorIs(t, err, errBroken)
+	require.ErrorIs(t, decoder.Seek(t.Context(), 50), errBroken)
+
+	file.reads = math.MaxInt
+
+	_, err = decoder.Read(group)
+	require.NoError(t, err)
+	assert.Equal(t, made.samples[2*100:], group)
+	assert.Equal(t, 1, int(decoder.Stats().Resyncs))
+}
+
 // TestReadAllocations checks that decoding allocates nothing once the first frames have sized the
-// buffers.
+// buffers, in a native stream and in one in Ogg.
 func TestReadAllocations(t *testing.T) {
 	made := noise(17, 2, 4096, 16)
-	stream := make([]byte, 0, 80*len(made.frame(0)))
+	frames := make([][]byte, 80)
 
-	for number := range uint64(80) {
-		stream = append(stream, made.frame(number)...)
+	for number := range frames {
+		frames[number] = made.frame(uint64(number))
 	}
 
-	decoder, err := OpenStream(t.Context(), bytes.NewReader(stream))
-	require.NoError(t, err)
+	pages := flactest.OggStream{Segments: 100, Serial: flacSerial}.Pages(fixedInfo(4096, 0), frames...)
 
-	buffer := make([]int32, 2*4096)
+	for name, stream := range map[string][]byte{"native": slices.Concat(frames...), "ogg": slices.Concat(pages...)} {
+		decoder, err := OpenStream(t.Context(), bytes.NewReader(stream))
+		require.NoError(t, err)
 
-	for range 10 {
-		_, err = decoder.Read(buffer)
+		buffer := make([]int32, 2*4096)
+
+		for range 20 {
+			_, err = decoder.Read(buffer)
+			require.NoError(t, err)
+		}
+
+		assert.Zero(t, testing.AllocsPerRun(50, func() { _, err = decoder.Read(buffer) }), name)
 		require.NoError(t, err)
 	}
-
-	assert.Zero(t, testing.AllocsPerRun(50, func() { _, err = decoder.Read(buffer) }))
-	require.NoError(t, err)
 }

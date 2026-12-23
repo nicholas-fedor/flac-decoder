@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"io"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,11 +18,11 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
-// open opens the file that holds a block of every type, and closes it when the test ends.
-func open(t *testing.T) *os.File {
+// open opens a file in testdata, and closes it when the test ends.
+func open(t *testing.T, name string) *os.File {
 	t.Helper()
 
-	file, err := os.Open("testdata/tagged.flac")
+	file, err := os.Open(filepath.Join("testdata", name))
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, file.Close()) })
 
@@ -33,7 +34,7 @@ func open(t *testing.T) *os.File {
 func TestTaggedFile(t *testing.T) {
 	t.Parallel()
 
-	file := open(t)
+	file := open(t, "tagged.flac")
 	blocks, err := metadata.Read(file)
 	require.NoError(t, err)
 
@@ -85,7 +86,7 @@ func TestTaggedFile(t *testing.T) {
 func TestTaggedFilePictures(t *testing.T) {
 	t.Parallel()
 
-	blocks, err := metadata.Read(open(t), metadata.TypePicture)
+	blocks, err := metadata.Read(open(t, "tagged.flac"), metadata.TypePicture)
 	require.NoError(t, err)
 	assert.Zero(t, blocks.StreamInfo)
 	assert.Empty(t, blocks.VorbisComment.Fields)
@@ -107,4 +108,20 @@ func TestTaggedFilePictures(t *testing.T) {
 		assert.Equal(t, int(picture.Width), config.Width)
 		assert.Equal(t, int(picture.Height), config.Height)
 	}
+}
+
+// TestTaggedOggFile checks that a file in Ogg gives the same blocks as the native one with the same tags. The tagger
+// cannot add its application block there, and the offsets in the seek table are up to the encoder.
+func TestTaggedOggFile(t *testing.T) {
+	t.Parallel()
+
+	want, err := metadata.Read(open(t, "tagged.flac"))
+	require.NoError(t, err)
+
+	got, err := metadata.Read(open(t, "tagged.oga"))
+	require.NoError(t, err)
+
+	want.Applications, want.SeekTable, got.SeekTable = nil, nil, nil
+
+	assert.Equal(t, want, got)
 }

@@ -31,6 +31,8 @@ Each part of the decoder gets a row here in the change that adds it. The row nam
 | Root package: what the coded numbers count | RFC 9639, sections 9.1.5 and 11 and appendix B.1. Frames with numbers in a row, from FFmpeg, libavcodec/flac_parser.c |
 | Root package: silence for gaps and its limits | libFLAC, src/libFLAC/stream_decoder.c (`read_frame_`) |
 | Root package and `metadata`: the marker after other bytes | RFC 9639, section 8.2. libFLAC, src/libFLAC/stream_decoder.c (`find_metadata_`) |
+| Root package: Ogg as a native stream with gaps in its offsets | libFLAC, src/libFLAC/stream_decoder.c (`read_callback_ogg_aspect_`). dr_flac (`drflac__on_read_ogg` and `drflac_oggbs__goto_next_page`) |
+| Root package: no use of a seek table in Ogg | RFC 9639, section 8.5 |
 | Root package: the length from the last frame | libFLAC, src/libFLAC/stream_decoder.c (`FLAC__stream_decoder_find_total_samples`) |
 | Root package: the end of a stream that another one follows | RFC 9639, sections 9.1.5 and 11. libFLAC, src/libFLAC/stream_decoder.c (`seek_to_absolute_sample_`), which rejects numbers that go down. FFmpeg, libavcodec/flac_parser.c, which counts each frame in blocks of its own size |
 | Root package: seeking | RFC 9639, sections 8.5 and 11. libFLAC, src/libFLAC/stream_decoder.c (`seek_to_absolute_sample_`). dr_flac (`drflac__seek_to_approximate_flac_frame_to_byte`), which trusts only whole frames |

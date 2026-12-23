@@ -39,13 +39,16 @@ func contentSize(blocks Blocks) int {
 // FuzzRead checks that a reader that seeks and one that does not give the same blocks, the same
 // error and the same position, and that the blocks hold no more than the stream does.
 //
-// The seed corpus holds the start of a file with every type of block, a stream after an ID3v2 tag
-// and a stream whose blocks lead into the audio.
+// The seed corpus holds the start of a file with every type of block, natively and in Ogg, a stream after an ID3v2
+// tag and a stream whose blocks lead into the audio.
 func FuzzRead(f *testing.F) {
-	data, err := os.ReadFile("testdata/tagged.flac")
-	require.NoError(f, err)
+	for _, name := range []string{"testdata/tagged.flac", "testdata/tagged.oga"} {
+		data, err := os.ReadFile(name)
+		require.NoError(f, err)
 
-	f.Add(data[:1300])
+		f.Add(data[:1300])
+	}
+
 	f.Add(slices.Concat(flactest.ID3v2{Body: 5, Footer: true}.Bytes(), flactest.Stream(infoBlock, tagsBlock)))
 	f.Add(brokenStream)
 

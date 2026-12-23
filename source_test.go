@@ -10,9 +10,12 @@ import (
 	"io"
 	"slices"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
 // errBroken is what the readers of these tests fail with.
@@ -99,20 +102,20 @@ func TestSourceErrors(t *testing.T) {
 
 	input := newSource(&steps{{errBroken, []byte("ab")}, {nil, nil}, {nil, []byte("c")}, {errBroken, nil}, {io.EOF, []byte("d")}})
 
-	require.NoError(t, input.fill())
+	require.NoError(t, input.fill(unknown))
 	assert.Equal(t, "ab", input.buffer.String())
 
-	err := input.fill()
+	err := input.fill(unknown)
 	require.ErrorIs(t, err, errBroken)
 	require.ErrorIs(t, err, errRead)
 
-	require.NoError(t, input.fill())
+	require.NoError(t, input.fill(unknown))
 	assert.Equal(t, "abc", input.buffer.String())
-	require.ErrorIs(t, input.fill(), errBroken)
+	require.ErrorIs(t, input.fill(unknown), errBroken)
 
-	require.NoError(t, input.fill())
-	require.Equal(t, io.EOF, input.fill())
-	require.Equal(t, io.EOF, input.fill())
+	require.NoError(t, input.fill(unknown))
+	require.Equal(t, io.EOF, input.fill(unknown))
+	require.Equal(t, io.EOF, input.fill(unknown))
 	assert.Equal(t, "abcd", input.buffer.String())
 }
 
@@ -122,7 +125,7 @@ func TestSourceNoProgress(t *testing.T) {
 
 	input := newSource(readerFunc(func([]byte) (int, error) { return 0, nil }))
 
-	require.ErrorIs(t, input.fill(), io.ErrNoProgress)
+	require.ErrorIs(t, input.fill(unknown), io.ErrNoProgress)
 }
 
 // TestSourceLimit checks that a window stops growing at the size of the largest frame.
@@ -151,14 +154,14 @@ func TestSourceRelease(t *testing.T) {
 
 	input.buffer.Grow(maxKept + 1)
 
-	require.NoError(t, input.fill())
+	require.NoError(t, input.fill(unknown))
 	assert.Equal(t, data, input.buffer.Bytes())
 	assert.Less(t, input.buffer.Cap(), 3*readSize)
 
 	input.buffer.Grow(maxKept + 1)
 	input.pass(100)
 
-	require.NoError(t, input.fill())
+	require.NoError(t, input.fill(unknown))
 	assert.Equal(t, slices.Concat(data[100:], data), input.buffer.Bytes())
 	assert.Less(t, input.buffer.Cap(), 3*readSize)
 }
@@ -216,4 +219,69 @@ func TestSourceFile(t *testing.T) {
 
 	_, err = newSource(file).Seek(1, io.SeekCurrent)
 	require.ErrorIs(t, err, errors.ErrUnsupported)
+}
+
+// TestSourceOgg checks the places of the bytes that a source gives from an Ogg file, when it holds one page and when
+// it holds all of them. A source does not move by a number of bytes there.
+func TestSourceOgg(t *testing.T) {
+	t.Parallel()
+
+	head := fixedInfo(16, 0, flactest.Block{Type: flactest.TypePadding, Last: true, Body: pattern(700)})
+	pages := flactest.OggStream{Segments: 1, Serial: flacSerial}.Pages(head)
+	places := flactest.OggPlaces(pages)
+	file := slices.Concat(pages...)
+
+	for _, ahead := range []bool{false, true} {
+		// The end of the file comes with its last bytes.
+		input := newSource(iotest.DataErrReader(bytes.NewReader(file)))
+		input.file = bytes.NewReader(file)
+
+		start := make([]byte, 4)
+
+		_, err := io.ReadFull(input, start)
+		require.NoError(t, err)
+		input.Unwrap(start)
+		require.NoError(t, input.err)
+
+		_, err = input.Seek(1, io.SeekCurrent)
+		require.ErrorIs(t, err, errors.ErrUnsupported)
+
+		for err = nil; ahead && err == nil; {
+			_, err = input.More()
+		}
+
+		for at := range head {
+			require.NoError(t, input.reach())
+			assert.Equal(t, int64(places[at]), input.offset, "byte %d", at)
+			assert.Equal(t, head[at:at+1], input.pass(1))
+			assert.Equal(t, int64(places[at]+1), input.end, "byte %d", at)
+		}
+
+		require.Equal(t, io.EOF, input.reach())
+	}
+}
+
+// TestSourceRuns checks that a frame cannot go on over an endless number of pages. The size of the reads of a native
+// stream does not count.
+func TestSourceRuns(t *testing.T) {
+	t.Parallel()
+
+	native := newSource(iotest.OneByteReader(bytes.NewReader(make([]byte, maxRuns+100))))
+
+	for range maxRuns + 100 {
+		_, err := native.More()
+		require.NoError(t, err)
+	}
+
+	pages := bytes.Repeat(flactest.OggPacket(flacSerial, 0, "f"), maxRuns+100)
+	input := newSource(io.MultiReader(bytes.NewReader(flactest.OggPacket(flacSerial, 0, "\xff\xf8")), bytes.NewReader(pages)))
+	input.Unwrap(nil)
+
+	var err error
+	for err == nil {
+		_, err = input.More()
+	}
+
+	require.Equal(t, errTooLarge, err)
+	assert.Equal(t, maxRuns+1, input.buffer.Len())
 }

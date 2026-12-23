@@ -18,14 +18,16 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
-// fixtures maps each file that the reference encoder wrote to its format.
+// fixtures maps each file to its format. The reference encoder wrote their audio.
 var fixtures = map[string]flac.Info{
-	"mono-8.flac":      {SampleRate: 22050, Channels: 1, BitDepth: 8},
-	"order-32.flac":    {SampleRate: 44100, Channels: 2, BitDepth: 16},
-	"stereo-16.flac":   {SampleRate: 44100, Channels: 2, BitDepth: 16},
-	"stereo-24.flac":   {SampleRate: 96000, Channels: 2, BitDepth: 24},
-	"stereo-32.flac":   {SampleRate: 48000, Channels: 2, BitDepth: 32},
-	"surround-16.flac": {SampleRate: 48000, Channels: 6, BitDepth: 16},
+	"mono-8.flac":          {SampleRate: 22050, Channels: 1, BitDepth: 8},
+	"order-32.flac":        {SampleRate: 44100, Channels: 2, BitDepth: 16},
+	"stereo-16.flac":       {SampleRate: 44100, Channels: 2, BitDepth: 16},
+	"stereo-16-ffmpeg.oga": {SampleRate: 44100, Channels: 2, BitDepth: 16},
+	"stereo-16-flac.oga":   {SampleRate: 44100, Channels: 2, BitDepth: 16},
+	"stereo-24.flac":       {SampleRate: 96000, Channels: 2, BitDepth: 24},
+	"stereo-32.flac":       {SampleRate: 48000, Channels: 2, BitDepth: 32},
+	"surround-16.flac":     {SampleRate: 48000, Channels: 6, BitDepth: 16},
 }
 
 // TestFixtures decodes each file to the MD5 that the encoder computed, once as a file and once as a
@@ -63,6 +65,7 @@ func TestFixtures(t *testing.T) {
 			sum, _, err = flactest.Digest(decoder.Read, info.Channels, info.BitDepth)
 			require.NoError(t, err)
 			assert.Equal(t, blocks.StreamInfo.MD5, sum)
+			assert.Zero(t, decoder.Stats().Resyncs)
 		})
 	}
 }

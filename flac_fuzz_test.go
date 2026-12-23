@@ -29,8 +29,8 @@ const (
 // FuzzRead checks that any stream decodes to its end in whole groups of samples within the bit
 // depth, and to the same samples when it comes one byte at a time.
 //
-// The seed corpus holds the fixtures and small streams with stereo, junk, damage and a change of
-// format.
+// The seed corpus holds the fixtures and small streams with stereo, junk, damage, a change of format and pages of
+// Ogg.
 func FuzzRead(f *testing.F) {
 	for _, data := range fixtures(f) {
 		f.Add(data)
@@ -42,6 +42,7 @@ func FuzzRead(f *testing.F) {
 		second.stored(flactest.SideRight).frame(1), first.stored(flactest.MidSide).frame(2)))
 	f.Add(slices.Concat(first.frame(0), []byte("\xff\xf8junk"), second.frame(1)[:50], first.frame(2)))
 	f.Add(slices.Concat(first.frame(0), noise(3, 1, 20, 24).frame(1)))
+	f.Add(slices.Concat(flactest.OggStream{Segments: 1, Serial: flacSerial}.Pages(streamInfo(44100, 2, 16), first.frame(0), second.frame(1))...))
 
 	f.Fuzz(func(t *testing.T, stream []byte) {
 		decoder, err := OpenStream(t.Context(), bytes.NewReader(stream))
@@ -80,7 +81,7 @@ func FuzzRead(f *testing.F) {
 // FuzzSeek checks that any file opens or fails, and that every seek within its length ends. In a file
 // whose numbers go up, a seek gives what is left of a decode from the start.
 //
-// The seed corpus holds the fixtures and small files with a seek table, damage, a gap and a cut.
+// The seed corpus holds the fixtures and small files with a seek table, damage, a gap, a cut and pages of Ogg.
 func FuzzSeek(f *testing.F) {
 	for _, data := range fixtures(f) {
 		f.Add(data, uint32(1000))
@@ -92,6 +93,9 @@ func FuzzSeek(f *testing.F) {
 	f.Add(append(seekTable(point), made.from(0)...), uint32(70))
 	f.Add(slices.Concat(fixedInfo(20, 200), made.frames[0], damaged(made.frames[1]), made.from(4)), uint32(50))
 	f.Add(slices.Concat(streamInfo(44100, 2, 16), made.from(1)[:300]), uint32(30))
+	f.Add(slices.Concat(append(
+		flactest.OggStream{Segments: 2, Serial: flacSerial}.Pages(fixedInfo(20, 0), made.frames[:5]...), flactest.OggStream{Segments: 1, Serial: laterSerial}.Pages(fixedInfo(20, 0), made.frames...)...,
+	)...), uint32(70))
 
 	f.Fuzz(func(t *testing.T, data []byte, place uint32) {
 		decoder, err := Open(t.Context(), bytes.NewReader(data))

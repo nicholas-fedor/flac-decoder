@@ -74,11 +74,21 @@ linters:
           files:
             - "**/frame/*.go"
             - "**/internal/ogg/*.go"
-            - "**/metadata/*.go"
             - "!$test"
           deny:
             - pkg: github.com/nicholas-fedor/flac-decoder
               desc: the parsing leaves import nothing of the module, so a package that imports them links no decoder
+        # The metadata can be inside an Ogg stream. The longer path wins over the denied one.
+        metadata:
+          list-mode: lax
+          files:
+            - "**/metadata/*.go"
+            - "!$test"
+          allow:
+            - github.com/nicholas-fedor/flac-decoder/internal/ogg$
+          deny:
+            - pkg: github.com/nicholas-fedor/flac-decoder
+              desc: metadata imports only internal/ogg of the module, so a package that imports it links no decoder
         # Banned across the house style.
         house:
           list-mode: lax

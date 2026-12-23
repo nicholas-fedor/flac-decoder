@@ -10,12 +10,12 @@ import (
 
 // input is a stream that gives no more bytes once the current search has ended.
 //
-// A search can read for long before it gets a turn. Metadata can go on for ever.
+// A search can read for long before it gets a turn. Metadata can go on for ever, and so can the pages of other streams.
 type input struct {
 	// reader is the stream.
 	reader io.Reader
 	// ctx is the context of the current search.
-	ctx context.Context //nolint:containedctx // The readers of metadata and frames pass none on.
+	ctx context.Context //nolint:containedctx // The readers of metadata, frames and pages pass none on.
 }
 
 // Read reads the next bytes.

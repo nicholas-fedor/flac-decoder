@@ -12,7 +12,9 @@
 // content, or only blocks of the types it is given. It steps over the others by seeking when the
 // reader can seek, so reading the tags of a file does not load its pictures.
 //
-// A stream can come after bytes that are not part of it. [FindMarker] finds where it starts.
+// The stream can be a native one or the first FLAC stream in an Ogg file. Read tells the two apart.
+//
+// A native stream can come after bytes that are not part of it. [FindMarker] finds where it starts.
 //
 // # Tags
 //

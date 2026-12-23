@@ -18,7 +18,7 @@ const headSize = 42
 // readBlocks reads the metadata blocks that the decoder uses, from the unused bytes onward.
 //
 // A stream cannot go back. When other bytes come before its marker, only STREAMINFO is read, since more
-// of them can follow it, as in the pages of an Ogg file.
+// of them can follow it, as in an Ogg file whose start is damaged.
 //
 // Returns:
 //   - metadata.Blocks: STREAMINFO, and the seek table of a file.
@@ -67,13 +67,27 @@ func (d *Decoder) readMetadata(ctx context.Context) error {
 
 	d.source.markers = errors.Is(damage, metadata.ErrNoMarker)
 	d.streamInfo, d.seekTable = blocks.StreamInfo, blocks.SeekTable
+
+	// The offsets in a seek table are those of a native stream.
+	if d.source.pages != nil {
+		d.seekTable = nil
+	}
+
 	d.audio.offset = d.source.offset
 
 	if d.source.file == nil {
 		return damage
 	}
 
-	_, err := d.source.findHeader(ctx, d.audio.offset+1)
+	err := d.source.reach()
+	if errors.Is(err, errRead) {
+		return err
+	}
+
+	// In an Ogg stream, the first frame is in a later page than the last block.
+	d.audio.offset = d.source.offset
+
+	_, err = d.source.findHeader(ctx, d.audio.offset+1)
 	if errors.Is(err, errRead) {
 		return err
 	}

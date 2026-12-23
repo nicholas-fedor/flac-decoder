@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -143,27 +144,34 @@ func TestFormatFromStreamInfo(t *testing.T) {
 func TestOpenFailure(t *testing.T) {
 	t.Parallel()
 
-	data := append(fixedInfo(500, 0), fixedStream(35, 2, 100, 500).from(0)...)
-	data = append(data, fixedStream(36, 2, 30, 300).from(0)...)
+	head, first, second := fixedInfo(500, 0), fixedStream(35, 2, 100, 500), fixedStream(36, 2, 30, 300)
 
-	for _, seeks := range []bool{false, true} {
-		for whole := 0; ; whole++ {
-			file := &brittleFile{Reader: bytes.NewReader(data), reads: math.MaxInt, seeks: math.MaxInt}
-			if seeks {
-				file.seeks = whole
-			} else {
-				file.reads = whole
+	for name, data := range map[string][]byte{
+		"native": slices.Concat(head, first.from(0), second.from(0)),
+		"ogg": slices.Concat(append(
+			flactest.OggStream{Segments: 20, Serial: flacSerial}.Pages(head, first.frames...),
+			flactest.OggStream{Segments: 20, Serial: laterSerial}.Pages(head, second.frames...)...,
+		)...),
+	} {
+		for _, seeks := range []bool{false, true} {
+			for whole := 0; ; whole++ {
+				file := &brittleFile{Reader: bytes.NewReader(data), reads: math.MaxInt, seeks: math.MaxInt}
+				if seeks {
+					file.seeks = whole
+				} else {
+					file.reads = whole
+				}
+
+				decoder, err := Open(t.Context(), file)
+				if err == nil {
+					assert.Greater(t, whole, 10, name)
+
+					break
+				}
+
+				require.ErrorIs(t, err, errBroken, name)
+				assert.Nil(t, decoder, name)
 			}
-
-			decoder, err := Open(t.Context(), file)
-			if err == nil {
-				assert.Greater(t, whole, 10)
-
-				break
-			}
-
-			require.ErrorIs(t, err, errBroken)
-			assert.Nil(t, decoder)
 		}
 	}
 }
@@ -186,6 +194,7 @@ func TestOpenMarker(t *testing.T) {
 		"more than one read":    bytes.Repeat([]byte("other "), readSize/4),
 		"an ID3v2 tag in junk":  append([]byte("junk"), flactest.ID3v2{Body: 300, Footer: false}.Bytes()...),
 		"the start of a header": {0xff, 0xf8},
+		"the name of a page":    []byte("OggS"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -262,4 +271,106 @@ func TestFirstFrameMissing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestOggOpenCost checks how often Open reads and moves a file. Another link after the first one costs little. Another
+// stream of the same link that goes on for longer is read about twice. One that lies between the pages of the FLAC
+// stream is mostly passed over, even when its first page is damaged. A frame that ends with its page costs no move.
+func TestOggOpenCost(t *testing.T) {
+	t.Parallel()
+
+	const pages = 200
+
+	head, made := fixedInfo(80, 0), fixedStream(213, 2, 600, 80)
+	audio := flactest.OggStream{Segments: 2, Serial: flacSerial}.Pages(head, made.frames...)
+	full := flactest.OggPacket(otherSerial, 0, strings.Repeat("o", 65_025))
+	long := bytes.Repeat(full, pages)
+
+	broken := otherPage(flactest.OggFirst)
+	broken[len(broken)-1] ^= 1
+
+	mixed := [][]byte{broken, audio[0], otherPage(0)}
+	for part := range slices.Chunk(audio[1:], 4) {
+		mixed = append(append(mixed, part...), full)
+	}
+
+	for name, tt := range map[string]struct {
+		file  [][]byte
+		reads int
+	}{
+		"alone":               {audio, 40},
+		"before a link":       {append(slices.Clone(audio), otherPage(flactest.OggFirst), long), 80},
+		"with a damaged part": {mixed, 150},
+		"with a longer part":  {slices.Concat([][]byte{otherPage(flactest.OggFirst)}, audio, [][]byte{long}), 3 * pages},
+	} {
+		file := &brittleFile{Reader: bytes.NewReader(slices.Concat(tt.file...)), reads: math.MaxInt, seeks: math.MaxInt}
+
+		decoder, err := Open(t.Context(), file)
+		require.NoError(t, err, name)
+
+		length, _ := decoder.Len()
+		assert.Equal(t, int64(600*80), length, name)
+		assert.Less(t, math.MaxInt-file.reads, tt.reads, name)
+		assert.Less(t, math.MaxInt-file.seeks, 40, name)
+	}
+}
+
+// TestOggOpenLoneFrame checks a stream with a single frame that is not its first one. The frames of the stream after
+// it do not change what the number of that frame counts, so a seek to the start gives what Read gave after Open.
+func TestOggOpenLoneFrame(t *testing.T) {
+	t.Parallel()
+
+	head, made := streamInfo(44100, 2, 16), fixedStream(219, 2, 8, 20)
+	pages := flactest.OggStream{Segments: 2, Serial: flacSerial}.Pages(head, made.frames[1])
+	next := flactest.OggStream{Segments: 2, Serial: laterSerial}.Pages(head, made.frames[2:]...)
+
+	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(append(pages, next...)...)))
+	require.NoError(t, err)
+
+	length, _ := decoder.Len()
+	assert.Equal(t, int64(21), length, "the number counts samples")
+
+	want, end := readAll(t, decoder, 100)
+	require.NoError(t, decoder.Seek(t.Context(), 0))
+
+	got, again := readAll(t, decoder, 100)
+	assert.Equal(t, want, got)
+	assert.Equal(t, end, again)
+	assert.Len(t, got, 2*(1+7*20))
+}
+
+// TestOggOpenFramesAfter checks a native stream that follows an Ogg file without a whole frame. Its first frame is the
+// first one of the file, although the last link before it has no FLAC stream. Read gives it after Open.
+func TestOggOpenFramesAfter(t *testing.T) {
+	t.Parallel()
+
+	head, made := fixedInfo(20, 0), fixedStream(220, 2, 8, 20)
+	lost := flactest.OggStream{Segments: 2, Serial: flacSerial}.Pages(head, damaged(made.frames[0]))
+
+	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(
+		slices.Concat(lost...), otherPage(flactest.OggFirst), head, made.from(0),
+	)))
+	require.NoError(t, err)
+
+	length, _ := decoder.Len()
+	assert.Equal(t, int64(8*20), length)
+
+	got, _ := readAll(t, decoder, 100)
+	assert.Equal(t, made.samples, got)
+}
+
+// TestOggOpenJoined checks the length of a stream that starts inside a page with a whole frame, when another one
+// follows it.
+func TestOggOpenJoined(t *testing.T) {
+	t.Parallel()
+
+	first, later := fixedStream(217, 2, 200, 80), fixedStream(218, 2, 50, 80)
+	pages := flactest.OggStream{Segments: 20, Serial: flacSerial}.Pages(fixedInfo(80, 0), first.frames...)
+	next := flactest.OggStream{Segments: 20, Serial: laterSerial}.Pages(fixedInfo(80, 0), later.frames...)
+
+	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(slices.Concat(pages[3:], next)...)[100:]))
+	require.NoError(t, err)
+
+	length, _ := decoder.Len()
+	assert.Equal(t, int64(200*80), length)
 }

@@ -17,6 +17,7 @@ A pure-Go decoder for FLAC, the Free Lossless Audio Codec.
 
 - Lossless output at every bit depth, proven on the IETF's test files ([Conformance](docs/conformance.md))
 - Up to 8 channels
+- Native FLAC and Ogg FLAC, told apart on their own
 - Sample-exact seeking, with or without a seek table
 - Recovery from corrupt data, with damage statistics
 - Tolerance for streams with wrong or missing metadata
@@ -33,9 +34,11 @@ A pure-Go decoder for FLAC, the Free Lossless Audio Codec.
 | Sample rate | 1 Hz to 1,048,575 Hz |
 | Block size | Up to 65,535 samples, fixed or variable |
 | Prediction | Fixed orders 0 to 4 and linear orders 1 to 32 |
-| Container | Native FLAC |
+| Container | Native FLAC and Ogg |
 
 These are the full ranges of the format, so streams outside its streamable subset decode too.
+
+An Ogg file can hold several streams, such as the audio and the video of a film. The first FLAC stream in it is the one that plays.
 
 ## Usage
 
@@ -157,7 +160,7 @@ func toFloat32(pcm []float32, samples []int32, bitDepth int) []float32 {
 
 ### Reading Tags and Pictures
 
-`metadata.Read` reads the metadata at the start of a stream without decoding any audio. Name the block types you need, and it steps over the others. With an `*os.File` it seeks past them, so reading the tags never loads the pictures.
+`metadata.Read` reads the metadata at the start of a stream without decoding any audio. Name the block types you need, and it steps over the others. With an `*os.File` it seeks past them, so reading the tags never loads the pictures. Ogg files work the same way, except that it reads past the pictures.
 
 ```go
 import "github.com/nicholas-fedor/flac-decoder/metadata"
