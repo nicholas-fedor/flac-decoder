@@ -94,6 +94,30 @@ func TestRange(t *testing.T) {
 	}
 }
 
+// TestFits checks a sample outside the bit depth at each place of a block, on either side of the range.
+func TestFits(t *testing.T) {
+	t.Parallel()
+
+	for size := range 10 {
+		samples := make([]int64, size)
+		assert.True(t, fits(samples, 8))
+
+		for at := range samples {
+			for _, sample := range []int64{-128, 127} {
+				samples[at] = sample
+				assert.True(t, fits(samples, 8), "sample %d of %d is %d", at, size, sample)
+			}
+
+			for _, sample := range []int64{-129, 128, -1 << 63, 1<<63 - 1} {
+				samples[at] = sample
+				assert.False(t, fits(samples, 8), "sample %d of %d is %d", at, size, sample)
+			}
+
+			samples[at] = 0
+		}
+	}
+}
+
 // TestDecodeErrors checks that a damaged subframe and a frame cut short give their own errors.
 func TestDecodeErrors(t *testing.T) {
 	t.Parallel()

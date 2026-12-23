@@ -189,6 +189,17 @@ func fits(samples []int64, bitDepth int) bool {
 	// Counted from the lowest sample, those in range have no bit above the bit depth.
 	var union uint64
 
+	// Four samples at a time spare most of the work of the loop itself.
+	//
+	//nolint:gosec // A negative number gets high bits.
+	for len(samples) >= 4 {
+		group := (*[4]int64)(samples)
+
+		union |= uint64(group[0]-lowest) | uint64(group[1]-lowest) | uint64(group[2]-lowest) | uint64(group[3]-lowest)
+
+		samples = samples[4:]
+	}
+
 	for _, sample := range samples {
 		union |= uint64(sample - lowest) //nolint:gosec // A negative number gets high bits.
 	}
