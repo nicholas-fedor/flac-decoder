@@ -111,7 +111,8 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 
 	decoder := new(Decoder)
 
-	decoder.source.reader, decoder.source.file, decoder.source.moved = src, src, true
+	decoder.source.input = input{reader: src, ctx: ctx}
+	decoder.source.file, decoder.source.moved = src, true
 
 	err = decoder.start(ctx)
 	if err != nil {
@@ -143,7 +144,7 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 func OpenStream(ctx context.Context, src io.Reader) (*Decoder, error) {
 	decoder := new(Decoder)
 
-	decoder.source.reader = src
+	decoder.source.input = input{reader: src, ctx: ctx}
 
 	err := decoder.start(ctx)
 	if err != nil {

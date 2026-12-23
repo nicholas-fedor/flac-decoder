@@ -17,9 +17,9 @@ import (
 
 // source buffers the bytes of a stream that the decoder has read but not used.
 type source struct {
-	// reader is the stream.
-	reader io.Reader
-	// file moves reader, or is nil for a stream that cannot seek.
+	// input is the stream.
+	input input
+	// file moves the stream, or is nil for a stream that cannot seek.
 	file io.Seeker
 	// err is an error of the stream that no caller has seen yet, [io.EOF] once the stream has ended,
 	// or nil.
@@ -149,7 +149,7 @@ func (s *source) fill() error {
 
 		room = room[:min(cap(room), max(readSize, s.buffer.Len()))]
 
-		read, err := s.reader.Read(room)
+		read, err := s.input.Read(room)
 
 		s.err = err
 
@@ -184,6 +184,8 @@ func (s *source) fill() error {
 //     with.
 func (s *source) findHeader(ctx context.Context, until int64) (frame.Header, error) {
 	var none frame.Header
+
+	s.input = input{reader: s.input.reader, ctx: ctx}
 
 	for ctx.Err() == nil {
 		skipped, header, found := frame.Find(s.buffer.Bytes(), nil)

@@ -180,6 +180,54 @@ func TestReadError(t *testing.T) {
 	assert.Equal(t, second.interleaved(), buffer[:read])
 }
 
+// TestOpenStreamCanceled checks that OpenStream stops when its context ends inside metadata that goes on for ever.
+func TestOpenStreamCanceled(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	reads := 0
+
+	_, err := OpenStream(ctx, io.MultiReader(bytes.NewReader(streamInfo(44100, 2, 16)[:4]), readerFunc(func(buffer []byte) (int, error) {
+		reads++
+
+		if reads == 10 {
+			cancel()
+		}
+
+		// Each block is one of padding with no bytes.
+		return copy(buffer, "\x01\x00\x00\x00"), nil
+	})))
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 10, reads)
+}
+
+// TestReadAfterOpen checks that the context of Open and OpenStream has no effect on a later Read or Seek.
+func TestReadAfterOpen(t *testing.T) {
+	t.Parallel()
+
+	head, made := fixedInfo(4096, 0), fixedStream(222, 2, 40, 4096)
+
+	for name, file := range map[string][]byte{"native": append(head, made.from(0)...)} {
+		ctx, cancel := context.WithCancel(t.Context())
+
+		decoder, err := Open(ctx, bytes.NewReader(file))
+		require.NoError(t, err, name)
+
+		stream, err := OpenStream(ctx, bytes.NewReader(file))
+		require.NoError(t, err, name)
+		cancel()
+
+		require.ErrorIs(t, decoder.Seek(ctx, 100_000), context.Canceled, name)
+
+		for _, opened := range []*Decoder{decoder, stream} {
+			got, end := readAll(t, opened, 1000)
+			assert.Equal(t, io.EOF, end, name)
+			assert.True(t, slices.Equal(made.samples, got), name)
+		}
+	}
+}
+
 // TestReadAllocations checks that decoding allocates nothing once the first frames have sized the
 // buffers.
 func TestReadAllocations(t *testing.T) {

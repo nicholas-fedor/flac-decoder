@@ -170,6 +170,8 @@ Audio data can hold a frame header by chance. A header is taken for a frame only
 
 `OpenStream` reads STREAMINFO and steps over the other metadata. It then decodes the first whole frame, which settles the format. `Open` does the same from the start of a file, and also reads the seek table.
 
+A crafted stream can have metadata without an end. The decoder therefore checks before every read whether the context of `Open`, `OpenStream` or `Seek` has ended.
+
 Metadata is not needed to decode. A stream without a marker starts at the first whole frame. The bytes that `metadata.Read` returns in `Blocks.Excess` are searched too. `ErrNoStream` means that there was neither STREAMINFO nor a whole frame. A stream with STREAMINFO and no frame is valid and has no samples.
 
 A metadata block with a wrong size leads into the audio or past the end of the stream. In the audio, chance bytes can read as the last block, so the metadata can end without an error. `Open` therefore checks that a frame header comes right after the metadata. When none does, it goes back and searches the whole file, so no frame is lost. `OpenStream` cannot go back. It starts at the first whole frame after the metadata it followed, and gives `io.ErrUnexpectedEOF` when that leads past the end.

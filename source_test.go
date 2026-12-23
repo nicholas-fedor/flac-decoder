@@ -63,7 +63,7 @@ func pattern(size int) []byte {
 // newSource returns a source that has read nothing.
 func newSource(reader io.Reader) *source {
 	return &source{
-		reader: reader, file: nil, err: nil, buffer: bytes.Buffer{}, offset: 0, moved: false, markers: false,
+		input: input{reader: reader, ctx: context.Background()}, file: nil, err: nil, buffer: bytes.Buffer{}, offset: 0, moved: false, markers: false,
 	}
 }
 
