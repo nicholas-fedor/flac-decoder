@@ -65,6 +65,13 @@ func TestParse(t *testing.T) {
 				Number: 1<<31 - 1, SampleRate: 88200, BlockSize: 4096, Channels: 1, Size: 11, Decorrelation: Independent,
 			},
 		},
+		{
+			name: "sample number of an old stream",
+			head: flactest.Header{Number: 1<<36 - 1, BlockSize: flactest.BlockSize4096, SampleRate: 1},
+			want: Header{
+				Number: 1<<36 - 1, SampleRate: 88200, BlockSize: 4096, Channels: 1, Size: 12, Decorrelation: Independent,
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -217,7 +224,6 @@ func TestParseInvalid(t *testing.T) {
 		{"reserved channels", flactest.Header{BlockSize: 12, SampleRate: 9, Channels: 11}.Bytes()},
 		{"reserved bit depth", flactest.Header{BlockSize: 12, SampleRate: 9, BitDepth: 3}.Bytes()},
 		{"reserved bit", reservedBit},
-		{"frame number above 31 bits", flactest.Header{BlockSize: 12, SampleRate: 9, Number: 1 << 31}.Bytes()},
 		{"wrong CRC", wrongCRC},
 	}
 
@@ -253,13 +259,16 @@ func TestParseShort(t *testing.T) {
 	}
 }
 
-// TestFirstSample checks a coded number that counts frames and one that counts samples.
+// TestFirstSample checks coded numbers that count frames and ones that count samples. A number above 31
+// bits counts samples even when the header does not say so.
 func TestFirstSample(t *testing.T) {
 	t.Parallel()
 
 	fixed := Header{Number: 1<<31 - 1, BlockSize: 100}
+	old := Header{Number: 1 << 31, BlockSize: 100}
 	variable := Header{Number: 1<<36 - 1, BlockSize: 100, Variable: true}
 
 	assert.Equal(t, int64(1<<31-1)*4096, fixed.FirstSample(4096))
+	assert.Equal(t, int64(1<<31), old.FirstSample(4096))
 	assert.Equal(t, int64(1<<36-1), variable.FirstSample(4096))
 }

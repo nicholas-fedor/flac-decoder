@@ -58,13 +58,13 @@ Two packages read the structure of a stream. `frame` reads frame headers, and `m
 
 A frame header is 6 to 16 bytes long. Its size depends on its own contents, so `frame.Parse` tells two failures apart. `ErrNoHeader` means that the bytes are not a header, whatever follows them. `ErrShortHeader` means that the bytes end too soon. A caller with a stream then knows whether to read more or to move on.
 
-Parse rejects every reserved and forbidden value, a block size of 65,536 and a wrong CRC-8. It rejects a frame number above 31 bits too.
+Parse rejects every reserved and forbidden value, a block size of 65,536 and a wrong CRC-8.
 
 A coded number can take more bytes than it needs. Parse accepts that, as libFLAC does, since the CRC-8 already covers the number.
 
 A header can leave its sample rate or bit depth to STREAMINFO. Parse gives 0 for those, since `frame` does not know the stream. The coded number counts frames or samples, depending on the header. `Header.FirstSample` turns either into a sample position.
 
-Before July 2007, a header could not say that the block size changes. The coded numbers of such a stream count samples although its headers read as those of a fixed block size stream. One header alone does not show it, so `frame` leaves the question to its caller. [Positions](#positions) has the decoder's answer.
+Before July 2007, a header could not say that the block size changes. The coded numbers of such a stream count samples although its headers read as those of a fixed block size stream. One header alone mostly does not show it, so `frame` leaves the question to its caller. [Positions](#positions) has the decoder's answer. A number above 31 bits is the exception. The format has no such frame numbers, so `Header.FirstSample` takes it to count samples.
 
 ### Finding Frames
 

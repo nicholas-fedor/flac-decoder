@@ -84,7 +84,7 @@ const (
 	numberAt = 4
 )
 
-// maxFrameNumber is the largest number a frame of a fixed block size stream can have.
+// maxFrameNumber is the largest number that can count frames.
 const maxFrameNumber = 1<<31 - 1
 
 // byteBits is the number of bits in a byte.
@@ -154,7 +154,7 @@ func Parse(head []byte) (Header, error) {
 		parsed.SampleRate = stored(head[sampleRateAt:crcAt]) * sampleRate.value
 	}
 
-	if parsed.BlockSize > MaxBlockSize || !parsed.Variable && number > maxFrameNumber {
+	if parsed.BlockSize > MaxBlockSize {
 		return none, ErrNoHeader
 	}
 
@@ -165,7 +165,7 @@ func Parse(head []byte) (Header, error) {
 //
 // Some old streams change their block size and leave Variable clear. STREAMINFO then gives a minimum
 // block size below the maximum. Number counts samples in such a stream, so use it as the index
-// instead.
+// instead. FirstSample does so when Number has more than 31 bits, since no frame number has.
 //
 // Parameters:
 //   - blockSize: the block size of every frame but the last in a fixed block size stream. It has no
@@ -174,7 +174,7 @@ func Parse(head []byte) (Header, error) {
 // Returns:
 //   - int64: the index, which counts each group of channels as one sample.
 func (h Header) FirstSample(blockSize int) int64 {
-	if h.Variable {
+	if h.Variable || h.Number > maxFrameNumber {
 		return h.Number
 	}
 

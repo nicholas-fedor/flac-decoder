@@ -44,6 +44,8 @@ func TestPosition(t *testing.T) {
 		{"variable", true, 16, 100, 0, []met{{0, 100, 0, 100}, {100, 50, 0, 150}, {170, 30, 20, 200}}},
 		{"old variable", false, 16, 100, 0, []met{{0, 100, 0, 100}, {100, 50, 0, 150}, {170, 30, 20, 200}}},
 		{"old variable without STREAMINFO", false, 0, 0, 0, []met{{0, 100, 0, 100}, {100, 50, 0, 150}, {170, 30, 20, 200}}},
+		{"old variable above 31 bits", false, 16, 100, unknown, []met{{1<<31 - 100, 100, 0, 1 << 31}, {1 << 31, 50, 0, 1<<31 + 50}, {1<<31 + 70, 30, 20, 1<<31 + 100}}},
+		{"old variable joined above 31 bits", false, 0, 0, unknown, []met{{1 << 31, 100, 0, 1<<31 + 100}, {1<<31 + 100, 50, 0, 1<<31 + 150}}},
 		{"first frame lost", false, 100, 100, 0, []met{{1, 100, 100, 200}, {2, 100, 0, 300}}},
 		{"only the last frame", false, 100, 100, 0, []met{{3, 40, 300, 340}}},
 		{"joined", false, 0, 0, unknown, []met{{7, 100, 0, 800}, {8, 100, 0, 900}, {10, 100, 100, 1100}}},

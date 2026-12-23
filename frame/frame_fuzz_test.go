@@ -45,13 +45,8 @@ func FuzzParse(f *testing.F) {
 		assert.Positive(t, head.Channels)
 		assert.LessOrEqual(t, head.Channels, 8)
 		assert.True(t, head.Decorrelation == Independent || head.Channels == 2)
-		assert.GreaterOrEqual(t, head.FirstSample(MaxBlockSize), int64(0))
-
-		if head.Variable {
-			assert.Less(t, head.Number, int64(1<<36))
-		} else {
-			assert.Less(t, head.Number, int64(1<<31))
-		}
+		assert.GreaterOrEqual(t, head.FirstSample(MaxBlockSize), head.Number)
+		assert.Less(t, head.Number, int64(1<<36))
 
 		for cut := range head.Size {
 			_, err = Parse(data[:cut])
