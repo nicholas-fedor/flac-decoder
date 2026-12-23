@@ -180,3 +180,20 @@ func TestSeekAfterRepeat(t *testing.T) {
 	assert.Equal(t, made.samples[2*5*size:2*6*size], samples)
 	assert.Zero(t, decoder.Stats().Silenced)
 }
+
+// TestPositionLate checks a stream that lacks frames after each of its first three. The frames after those are the
+// first ones that show that the numbers count frames, although STREAMINFO says otherwise.
+func TestPositionLate(t *testing.T) {
+	t.Parallel()
+
+	stream := streamInfo(44100, 2, 16)
+	for _, number := range []uint64{0, 40, 80, 81, 82} {
+		stream = append(stream, noise(223, 2, 16, 16).frame(number)...)
+	}
+
+	decoder, err := Open(t.Context(), bytes.NewReader(stream))
+	require.NoError(t, err)
+
+	length, _ := decoder.Len()
+	assert.Equal(t, int64(83*16), length)
+}
