@@ -13,7 +13,7 @@ import (
 
 // position is where in the stream the decoder stands, as the coded numbers of the frames give it.
 type position struct {
-	// last is the header of the frame before, or the zero Header right after a move.
+	// last is the header of the frame before, or the zero Header after a move and where the stream ends.
 	last frame.Header
 	// lost is the header of the last damaged frame after that one, or the zero Header.
 	lost frame.Header
@@ -27,6 +27,8 @@ type position struct {
 	opening int
 	// settled reports whether frames in a row have shown the step.
 	settled bool
+	// restarted reports whether the numbers have started again since the last move.
+	restarted bool
 }
 
 // The longest silence in the place of a gap. A longer gap can come from a header that is damaged
@@ -58,13 +60,18 @@ func (p *position) after(header frame.Header) int64 {
 // Returns:
 //   - int64: the number of silent samples in their place.
 func (p *position) finish() int64 {
-	if p.lost.BlockSize == 0 {
-		return 0
+	var (
+		none    frame.Header
+		silence int64
+	)
+
+	if p.lost.BlockSize > 0 {
+		silence = min(p.after(p.lost)-p.next, p.maxSilence(p.lost))
+
+		p.next = p.after(p.lost)
 	}
 
-	silence := min(p.after(p.lost)-p.next, p.maxSilence(p.lost))
-
-	p.next = p.after(p.lost)
+	p.last = none
 
 	return silence
 }
@@ -130,6 +137,7 @@ func (p *position) moveTo(sample int64) {
 	var none frame.Header
 
 	p.last, p.lost, p.next = none, none, sample
+	p.restarted = false
 
 	if p.opening > 0 {
 		p.step, p.settled = p.opening, true
@@ -162,16 +170,14 @@ func (p *position) pass(header frame.Header) int64 {
 	return silence
 }
 
-// restart forgets the frame before, since the frames of another stream can start here. What the coded
-// numbers count is open again.
+// restart stands before a frame that can start another stream, once finish has ended the frames before it.
+// What the coded numbers count is open again.
 //
 // Parameters:
 //   - header: the header of a frame whose index is not above that of the frame before it.
 func (p *position) restart(header frame.Header) {
-	var none frame.Header
-
 	p.opening = cmp.Or(p.opening, p.step)
-	p.last, p.settled = none, false
+	p.settled, p.restarted = false, true
 
 	// Any other number can also come from a frame that the stream repeats.
 	if header.Number == 0 {

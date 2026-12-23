@@ -36,7 +36,8 @@ const (
 	// leadFrames is the fewest frames it looks before the estimate, each as large as the largest one
 	// decoded so far.
 	leadFrames = 3
-	// maxSlow is how many slow probes in a row make the next one halve the bytes.
+	// maxSlow is how many slow probes in a row make the next one look further than the estimate. Those after
+	// it halve the bytes.
 	maxSlow = 2
 	// half divides the bytes between two places.
 	half = 2
@@ -44,8 +45,8 @@ const (
 	quarter = 4
 )
 
-// approach moves to a whole frame, or to the start of the audio, a little before a sample. The block
-// can already hold the frame.
+// approach moves to a whole frame, or to the start of the audio, a little before a sample. The decoder can
+// already have decoded the frame.
 //
 // The bytes left to search get fewer with every probe, so the search ends whatever the numbers in
 // the frames say.
@@ -58,9 +59,18 @@ const (
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) approach(ctx context.Context, sample int64) error {
 	left := search{low: d.audio, high: d.limit, lead: max(minLead, leadFrames*d.largest), slow: 0}
-	decoded := false
+	stands := false
 
-	at := d.seekPoint(sample)
+	// The sample lies on one side of the frame decoded last. Where the numbers have started again before that
+	// frame, the sample can lie on both sides.
+	if here := d.here(); here.offset < d.limit.offset && !d.position.restarted {
+		left.narrow(sample, here.offset, here)
+
+		// A sample after that frame needs no way back to it.
+		stands = left.low == here && d.position.next <= sample && !d.atLimit()
+	}
+
+	at := d.seekPoint(sample, left.lead)
 	if at <= left.low.offset || at >= left.high.offset {
 		at = left.aim(sample)
 	}
@@ -73,16 +83,29 @@ func (d *Decoder) approach(ctx context.Context, sample int64) error {
 
 		left.narrow(sample, at, found)
 
-		decoded = left.low == found
+		stands = left.low == found
 		at = left.aim(sample)
 	}
 
-	// The last probe has mostly decoded the frame to go on from.
-	if !decoded {
+	// The decoder mostly stands after the frame to go on from.
+	if !stands {
 		d.moveTo(left.low)
 	}
 
 	return nil
+}
+
+// here returns the place of the frame decoded last.
+//
+// Returns:
+//   - place: where the frame starts, or a place after every other one when none was decoded since the last
+//     move, or when the stream has ended.
+func (d *Decoder) here() place {
+	if d.position.last.BlockSize == 0 {
+		return place{offset: unknown, sample: unknown}
+	}
+
+	return place{offset: d.current, sample: d.position.last.FirstSample(d.position.step)}
 }
 
 // locate moves to a sample, or to the end when the stream ends before it.
@@ -132,21 +155,20 @@ func (d *Decoder) probe(ctx context.Context, from, until int64) (place, error) {
 	d.moveTo(place{offset: from, sample: unknown})
 
 	err := d.nextFrame(ctx, until)
-	if err != nil || d.block.left() == 0 {
-		return place{offset: unknown, sample: unknown}, err
-	}
 
-	return place{offset: d.current, sample: d.Position()}, nil
+	return d.here(), err
 }
 
-// seekPoint returns where the seek table says that a frame before a sample starts.
+// seekPoint returns where to look for a sample by the seek table. That is a little before its offset if each
+// sample between the two points around it took the same number of bytes, but not before the first of them.
 //
 // Parameters:
 //   - sample: the index of the sample.
+//   - lead: how many bytes before that offset to look.
 //
 // Returns:
 //   - int64: the offset in the file, or 0 when the table does not say.
-func (d *Decoder) seekPoint(sample int64) int64 {
+func (d *Decoder) seekPoint(sample, lead int64) int64 {
 	// The points of a damaged table can be in any order. The search then gives any of them.
 	after := sort.Search(len(d.seekTable), func(at int) bool { return d.seekTable[at].Sample > sample })
 
@@ -155,7 +177,14 @@ func (d *Decoder) seekPoint(sample int64) int64 {
 		return 0
 	}
 
-	return d.first + d.seekTable[after-1].Offset
+	point := d.seekTable[after-1]
+	low, high := place{offset: d.first + point.Offset, sample: point.Sample}, d.limit
+
+	if after < len(d.seekTable) {
+		high = place{offset: d.first + d.seekTable[after].Offset, sample: d.seekTable[after].Sample}
+	}
+
+	return max(low.offset, low.estimate(high, sample)-lead)
 }
 
 // estimate returns where a sample is when every sample up to another place takes as many bytes.
@@ -189,13 +218,20 @@ func (p place) estimate(high place, sample int64) int64 {
 //   - int64: the offset in the file. It is at most that of the low place when the sample is so near
 //     that decoding from there finds it.
 func (s *search) aim(sample int64) int64 {
-	at := s.low.estimate(s.high, sample) - s.lead
+	estimate := s.low.estimate(s.high, sample)
 
-	if s.slow >= maxSlow && at > s.low.offset {
-		at = s.low.offset + (s.high.offset-s.low.offset)/half - s.lead
+	at := estimate - s.lead
+	if s.slow < maxSlow || at <= s.low.offset {
+		return at
 	}
 
-	return at
+	middle := s.low.offset + (s.high.offset-s.low.offset)/half - s.lead
+	if s.slow == maxSlow {
+		// Near the low place, good probes rule out few bytes too. Twice as far mostly passes the sample.
+		return min(middle, at+estimate-s.low.offset)
+	}
+
+	return middle
 }
 
 // narrow leaves out the bytes that a probe has ruled out.

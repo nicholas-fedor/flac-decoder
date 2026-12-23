@@ -172,7 +172,7 @@ func (d *Decoder) measure(ctx context.Context, size int64) error {
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) recount(ctx context.Context) (mark, error) {
 	own := d.position
-	found := mark{offset: d.current, sample: own.last.FirstSample(own.step), header: own.last}
+	found := mark{place: d.here(), header: own.last}
 	until := d.source.offset + max(minLead, leadFrames*d.size)
 
 	for range maxHeaders {

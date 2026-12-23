@@ -260,14 +260,17 @@ A stream that cannot seek has no known length, so `Len` reports false.
 
 ### Seeking
 
-A seek narrows down which part of the file holds the sample. It starts with the whole of the audio. Each probe then decodes the first whole frame after an offset, and the index of that frame rules out the bytes before it or after it. The decoder relies only on frames that it has decoded.
+A seek narrows down which part of the file holds the sample. It starts with the part of the audio before or after the frame that the decoder stands on, so a short skip mostly needs no search. A skip forward then goes on from that frame without a move in the file. Each probe then decodes the first whole frame after an offset, and the index of that frame rules out the bytes before it or after it. The decoder relies only on frames that it has decoded.
 
-- The first probe looks where the seek table says. Tables can be wrong, so a table never does more than save probes.
-- Every other probe estimates the offset, as if each sample in the part that is left took the same number of bytes. It looks a little before the estimate, so that the frame it finds mostly starts before the sample.
-- Two probes in a row can each rule out less than a quarter of the bytes. The next one then looks in the middle. Every probe rules out bytes, so a seek ends even when the numbers of the frames make no sense.
+- A probe estimates the offset of the sample, as if each sample in the part that is left took the same number of bytes. It looks a little before the estimate, so that the frame it finds mostly starts before the sample.
+- With a seek table, the first probe estimates between the two points around the sample. It looks no further back than the first of them. Tables can be wrong, so a table never does more than save probes.
+- Two probes in a row can each rule out less than a quarter of the bytes. The next one then looks up to twice as far ahead, which mostly passes the sample. Those after it look in the middle until one rules out more.
+- Every probe rules out bytes, so a seek ends even when the numbers of the frames make no sense.
 - A probe reads no further than the part that is left. Data after the last frame, such as the zeros of a download that never finished, is searched when the file opens. A seek into the audio then leaves it out.
 
 The decoder then decodes from the last frame known to start before the sample, and leaves out what comes before the sample. A seek into a gap therefore gives the same silence as a decode from the start.
+
+In a damaged stream that repeats some of its frames, an index has more than one place. A seek can find any of them. The frame that the decoder stands on is no guide once the decoder has passed such a repeat. A seek then starts with the whole of the audio.
 
 When another stream follows in the file, a seek stays in the first one. The same index can come again in the other stream, and the search leaves those bytes out.
 

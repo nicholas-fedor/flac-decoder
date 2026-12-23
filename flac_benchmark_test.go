@@ -18,10 +18,12 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
-// countedFile counts the bytes that are read from it.
+// countedFile counts what is read from it.
 type countedFile struct {
 	*bytes.Reader
 
+	// reads is the number of reads.
+	reads int64
 	// count is the number of bytes read.
 	count int64
 }
@@ -29,6 +31,8 @@ type countedFile struct {
 // Read reads and counts.
 func (f *countedFile) Read(buffer []byte) (int, error) {
 	read, err := f.Reader.Read(buffer)
+
+	f.reads++
 
 	f.count += int64(read)
 
@@ -51,17 +55,20 @@ func runFixtures(b *testing.B, run func(b *testing.B, data []byte)) {
 	}
 }
 
-// longFile builds a file of 27 minutes whose quiet and loud parts take very different numbers of bytes.
-//
-// It has no seek table, so a seek has to search.
-func longFile() []byte {
+// longFile builds the audio of a file of 28 minutes whose quiet and loud parts take very different numbers of
+// bytes, and a seek point for every 10 seconds of it.
+func longFile() ([]byte, []byte) {
 	const (
 		size   = 4096
 		frames = 18000
 		part   = 1000
+		apart  = 10 * 44100 / size
 	)
 
-	var bodies [2][]byte
+	var (
+		bodies [2][]byte
+		points []byte
+	)
 
 	// A channel of zeros takes 2 bits a sample in the quiet parts and 16 in the loud ones.
 	for index, wasted := range []int{14, 0} {
@@ -71,7 +78,7 @@ func longFile() []byte {
 		})
 	}
 
-	file := make([]byte, 0, frames*size/2)
+	audio := make([]byte, 0, frames*size/2)
 
 	for number := range uint64(frames) {
 		header := flactest.Header{
@@ -79,11 +86,16 @@ func longFile() []byte {
 			SampleRate: flactest.SampleRate44100, Channels: 0, BitDepth: flactest.BitDepth16, Variable: false,
 		}
 
+		if number%apart == 0 {
+			point := flactest.SeekPoint{Sample: number * size, Offset: uint64(len(audio)), BlockSize: size}
+			points = append(points, point.Bytes()...)
+		}
+
 		// One part in six is loud.
-		file = append(file, header.Frame(bodies[number/part%6/5])...)
+		audio = append(audio, header.Frame(bodies[number/part%6/5])...)
 	}
 
-	return file
+	return audio, points
 }
 
 // BenchmarkRead measures decoding whole files, and how many times faster than real time that is.
@@ -132,34 +144,55 @@ func BenchmarkOpen(b *testing.B) {
 	})
 }
 
-// BenchmarkSeek measures seeks to places spread over a long file, each with the decoding of one
-// sample, and how many bytes they read.
+// BenchmarkSeek measures seeks in a long file, each with the decoding of one sample, and how much of the
+// file they read. The file comes without a seek table and with one.
 func BenchmarkSeek(b *testing.B) {
-	file := &countedFile{Reader: bytes.NewReader(longFile()), count: 0}
+	audio, points := longFile()
+	table := flactest.Stream(flactest.Block{Type: flactest.TypeSeekTable, Last: true, Body: points})
 
-	decoder, err := flac.Open(b.Context(), file)
-	if err != nil {
-		b.Fatal(err)
+	tests := []struct {
+		name string
+		data []byte
+		// seconds is how far each seek goes. It goes on from the start at the end of the file.
+		seconds int
+	}{
+		{"near", audio, 10},
+		{"far", audio, 11 * 60},
+		{"near-table", append(table, audio...), 10},
+		{"far-table", append(table, audio...), 11 * 60},
 	}
 
-	length, _ := decoder.Len()
-	group := make([]int32, decoder.Info().Channels)
-	target := int64(0)
-	file.count = 0
+	for _, tt := range tests {
+		b.Run(tt.name, func(b *testing.B) {
+			file := &countedFile{Reader: bytes.NewReader(tt.data), reads: 0, count: 0}
 
-	for b.Loop() {
-		target = (target + length*5/13 + 1) % length
+			decoder, err := flac.Open(b.Context(), file)
+			if err != nil {
+				b.Fatal(err)
+			}
 
-		err = decoder.Seek(b.Context(), target)
-		if err != nil {
-			b.Fatal(err)
-		}
+			length, _ := decoder.Len()
+			step := int64(tt.seconds * decoder.Info().SampleRate)
+			group := make([]int32, decoder.Info().Channels)
+			target := int64(0)
+			file.reads, file.count = 0, 0
 
-		_, err = decoder.Read(group)
-		if err != nil {
-			b.Fatal(err)
-		}
+			for b.Loop() {
+				target = (target + step) % length
+
+				err = decoder.Seek(b.Context(), target)
+				if err != nil {
+					b.Fatal(err)
+				}
+
+				_, err = decoder.Read(group)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+
+			b.ReportMetric(float64(file.reads)/float64(b.N), "reads/op")
+			b.ReportMetric(float64(file.count)/float64(b.N), "read_B/op")
+		})
 	}
-
-	b.ReportMetric(float64(file.count)/float64(b.N), "read_B/op")
 }

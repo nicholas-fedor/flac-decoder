@@ -18,36 +18,6 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
-// brittleFile is a file that can start to fail.
-type brittleFile struct {
-	*bytes.Reader
-
-	// reads is the number of reads until every one fails.
-	reads int
-	// seeks is the number of seeks until every one fails.
-	seeks int
-}
-
-// Read reads, or fails.
-func (f *brittleFile) Read(buffer []byte) (int, error) {
-	f.reads--
-	if f.reads < 0 {
-		return 0, errBroken
-	}
-
-	return f.Reader.Read(buffer)
-}
-
-// Seek moves, or fails.
-func (f *brittleFile) Seek(offset int64, whence int) (int64, error) {
-	f.seeks--
-	if f.seeks < 0 {
-		return 0, errBroken
-	}
-
-	return f.Reader.Seek(offset, whence)
-}
-
 // Sizes of the files that the tests seek in.
 const (
 	// seekFrames is the number of frames.
@@ -55,16 +25,6 @@ const (
 	// seekBlock is the number of samples in a frame.
 	seekBlock = 500
 )
-
-// seekTable builds the metadata of a stereo stream with a seek table.
-func seekTable(points ...flactest.SeekPoint) []byte {
-	var body []byte
-	for _, point := range points {
-		body = append(body, point.Bytes()...)
-	}
-
-	return fixedInfo(seekBlock, 0, flactest.Block{Type: flactest.TypeSeekTable, Last: true, Body: body})
-}
 
 // TestSeek checks that a seek gives the samples that a decode from the start gives, in files of every
 // kind.
@@ -356,6 +316,55 @@ func TestSeekFailures(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, made.samples[2*7:2*1107], got, "%d reads", reads)
 	}
+}
+
+// TestHere checks where the frame decoded last starts, and that the end of the stream leaves no such place.
+func TestHere(t *testing.T) {
+	t.Parallel()
+
+	none := place{offset: unknown, sample: unknown}
+	audio := fixedStream(42, 2, seekFrames, seekBlock).from(0)
+
+	for _, file := range [][]byte{audio, slices.Concat(audio, noise(41, 1, seekBlock, 16).frame(seekFrames))} {
+		decoder, err := Open(t.Context(), bytes.NewReader(file))
+		require.NoError(t, err)
+		require.NoError(t, decoder.Seek(t.Context(), 7*seekBlock+1))
+		assert.Equal(t, place{offset: decoder.current, sample: 7 * seekBlock}, decoder.here())
+
+		_, _, err = decodeGroups(decoder, math.MaxInt)
+		require.Equal(t, io.EOF, err)
+		assert.Equal(t, none, decoder.here())
+	}
+}
+
+// TestSeekOn checks that a short seek forward goes on from the current frame without a move in the file, and
+// that one to the length stops before another stream.
+func TestSeekOn(t *testing.T) {
+	t.Parallel()
+
+	first, second := fixedStream(42, 2, 20, seekBlock), fixedStream(43, 2, 20, seekBlock)
+	file := &brittleFile{Reader: bytes.NewReader(append(first.from(0), second.from(0)...)), reads: 99, seeks: 99}
+
+	decoder, err := Open(t.Context(), file)
+	require.NoError(t, err)
+	require.NoError(t, decoder.Seek(t.Context(), 5*seekBlock))
+
+	file.seeks = 0
+
+	require.NoError(t, decoder.Seek(t.Context(), 8*seekBlock-1))
+
+	_, samples, err := decodeGroups(decoder, 1)
+	require.NoError(t, err)
+	assert.Equal(t, first.samples[2*(8*seekBlock-1):2*8*seekBlock], samples)
+
+	file.seeks = 99
+
+	require.NoError(t, decoder.Seek(t.Context(), 20*seekBlock-1))
+	require.NoError(t, decoder.Seek(t.Context(), 20*seekBlock))
+
+	_, samples, err = decodeGroups(decoder, 1)
+	require.NoError(t, err)
+	assert.Equal(t, second.samples[:2], samples)
 }
 
 // TestSeekWrongNumbers checks that seeks end in a file whose numbers do not go up.

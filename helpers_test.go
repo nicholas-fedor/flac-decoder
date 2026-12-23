@@ -34,8 +34,38 @@ type madeStream struct {
 	samples []int32
 }
 
+// brittleFile is a file that can start to fail.
+type brittleFile struct {
+	*bytes.Reader
+
+	// reads is the number of reads until every one fails.
+	reads int
+	// seeks is the number of seeks until every one fails.
+	seeks int
+}
+
 // depthCodes maps each bit depth that a frame header can give to its bits.
 var depthCodes = map[int]byte{8: 1, 12: 2, 16: 4, 20: 5, 24: 6, 32: 7}
+
+// Read reads, or fails.
+func (f *brittleFile) Read(buffer []byte) (int, error) {
+	f.reads--
+	if f.reads < 0 {
+		return 0, errBroken
+	}
+
+	return f.Reader.Read(buffer)
+}
+
+// Seek moves, or fails.
+func (f *brittleFile) Seek(offset int64, whence int) (int64, error) {
+	f.seeks--
+	if f.seeks < 0 {
+		return 0, errBroken
+	}
+
+	return f.Reader.Seek(offset, whence)
+}
 
 // noise returns random audio that reaches every bit of the bit depth, the same for a seed in every
 // run.
@@ -151,6 +181,16 @@ func fixedStream(seed uint64, channels, frames, size int) *madeStream {
 	}
 
 	return made
+}
+
+// seekTable builds the metadata of a stereo stream with a seek table.
+func seekTable(points ...flactest.SeekPoint) []byte {
+	var body []byte
+	for _, point := range points {
+		body = append(body, point.Bytes()...)
+	}
+
+	return fixedInfo(seekBlock, 0, flactest.Block{Type: flactest.TypeSeekTable, Last: true, Body: body})
 }
 
 // variableStream returns frames of many sizes whose numbers count samples.

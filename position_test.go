@@ -5,6 +5,7 @@ package flac
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -109,7 +110,9 @@ func TestMaxSilence(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		place := position{last: tt.last, lost: numbered(0, 0, false), next: 0, step: 1, opening: 0, settled: true}
+		place := position{
+			last: tt.last, lost: numbered(0, 0, false), next: 0, step: 1, opening: 0, settled: true, restarted: false,
+		}
 		assert.Equal(t, tt.want, place.maxSilence(tt.header), tt.name)
 	}
 }
@@ -150,4 +153,30 @@ func TestJoinedBelow31Bits(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, want[2*sample:2*sample+2], got, "sample %d", sample)
 	}
+}
+
+// TestSeekAfterRepeat checks that a decoder that has passed a repeat of some frames still finds the samples
+// before it. Going on from the repeat would give silence for the frames that it leaves out.
+func TestSeekAfterRepeat(t *testing.T) {
+	t.Parallel()
+
+	const size = 500
+
+	made := fixedStream(49, 2, 20, size)
+	file := slices.Concat(slices.Concat(made.frames[:10]...), slices.Concat(made.frames[2:4]...), made.from(10))
+
+	decoder, err := Open(t.Context(), bytes.NewReader(file))
+	require.NoError(t, err)
+
+	// The decoder then stands on the second copy of frame 3.
+	_, _, err = decodeGroups(decoder, 12*size)
+	require.NoError(t, err)
+	require.Equal(t, int64(4*size), decoder.Position())
+
+	require.NoError(t, decoder.Seek(t.Context(), 5*size))
+
+	_, samples, err := decodeGroups(decoder, size)
+	require.NoError(t, err)
+	assert.Equal(t, made.samples[2*5*size:2*6*size], samples)
+	assert.Zero(t, decoder.Stats().Silenced)
 }
