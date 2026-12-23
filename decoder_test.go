@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"context"
 	"io"
-	"os"
 	"slices"
 	"testing"
 	"testing/iotest"
@@ -82,87 +81,12 @@ func TestOpen(t *testing.T) {
 	assert.Equal(t, made.interleaved(), got)
 }
 
-// TestOpenWrongSize checks that a file decodes from its first frame when a metadata block has a wrong
-// size, and that STREAMINFO still gives what the frames leave out.
-//
-// The first four bytes after the first frame read as the header of a last block, which ends the
-// metadata without an error.
-func TestOpenWrongSize(t *testing.T) {
-	t.Parallel()
-
-	first, second := noise(18, 2, 64, 15), noise(19, 2, 64, 15)
-	header := flactest.Header{
-		Stored: []byte{63}, Number: 0, BlockSize: flactest.BlockSize8, SampleRate: 0, Channels: flactest.Stereo,
-		BitDepth: 0, Variable: false,
-	}
-	head := header.Frame(first.subframes())
-	header.Number = 1
-	last := []byte{0x80 | flactest.TypePadding, 0, 0, 0, 0}
-	frames := slices.Concat(head, last, header.Frame(second.subframes()))
-
-	const padding = 50
-
-	for name, wrong := range map[string]int{
-		"past the end of the file": 1 << 16,
-		"into the first frame":     padding + 1,
-		"to the second frame":      padding + len(head) + len(last),
-		"to what reads as a block": padding + len(head),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			file := streamInfo(768000, 2, 15)
-			file[len(flactest.Marker)] = flactest.TypeStreamInfo
-
-			block := flactest.Block{Type: flactest.TypePadding, Body: make([]byte, padding), Last: false}.Bytes()
-			block[1], block[2], block[3] = byte(wrong>>16), byte(wrong>>8), byte(wrong)
-
-			decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(file, block, frames)))
-			require.NoError(t, err)
-			assert.Equal(t, Info{SampleRate: 768000, Channels: 2, BitDepth: 15}, decoder.Info())
-
-			got, err := readAll(t, decoder, 256)
-			require.Equal(t, io.EOF, err)
-			assert.Equal(t, slices.Concat(first.interleaved(), second.interleaved()), got)
-		})
-	}
-
-	_, err := Open(t.Context(), bytes.NewReader(streamInfo(44100, 2, 16)[:20]))
-	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
-}
-
-// TestOpenWrongTag checks that a file decodes from its first frame when the size of an ID3v2 tag
-// leads into the audio.
-func TestOpenWrongTag(t *testing.T) {
-	t.Parallel()
-
-	first, second := noise(20, 2, 80, 16), noise(21, 2, 80, 16)
-	tag := flactest.ID3v2{Body: 100, Footer: false}.Bytes()
-	// Each byte of the size holds 7 bits, so this adds 128 bytes to it.
-	tag[8]++
-
-	file := slices.Concat(tag, streamInfo(44100, 2, 16), first.frame(0), second.frame(1))
-
-	decoder, err := Open(t.Context(), bytes.NewReader(file))
-	require.NoError(t, err)
-
-	got, err := readAll(t, decoder, 256)
-	require.Equal(t, io.EOF, err)
-	assert.Equal(t, slices.Concat(first.interleaved(), second.interleaved()), got)
-}
-
 // TestOpenErrors checks what each stream that cannot be opened gives.
 func TestOpenErrors(t *testing.T) {
 	t.Parallel()
 
-	// Every method of a nil file fails.
-	var none *os.File
-
-	_, err := Open(t.Context(), none)
-	require.ErrorIs(t, err, os.ErrInvalid)
-
 	// A file that fails right after its metadata.
-	_, err = Open(t.Context(), struct {
+	_, err := Open(t.Context(), struct {
 		io.Reader
 		io.Seeker
 	}{io.MultiReader(bytes.NewReader(streamInfo(44100, 2, 16)), iotest.ErrReader(errBroken)), bytes.NewReader(nil)})
@@ -200,62 +124,6 @@ func TestOpenErrors(t *testing.T) {
 	}
 }
 
-// TestNoFrames checks that STREAMINFO describes a stream without a whole frame, which has no samples.
-func TestNoFrames(t *testing.T) {
-	t.Parallel()
-
-	whole := noise(4, 2, 100, 16).frame(0)
-
-	tests := []struct {
-		name  string
-		after []byte
-		want  error
-	}{
-		{"no frame", nil, io.EOF},
-		{"part of a frame", whole[:200], io.ErrUnexpectedEOF},
-		{"part of a frame header", whole[:5], io.ErrUnexpectedEOF},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			decoder, err := OpenStream(t.Context(), bytes.NewReader(append(streamInfo(96000, 6, 20), tt.after...)))
-			require.NoError(t, err)
-			assert.Equal(t, Info{SampleRate: 96000, Channels: 6, BitDepth: 20}, decoder.Info())
-
-			for range 2 {
-				read, err := decoder.Read(make([]int32, 12))
-				assert.Zero(t, read)
-				assert.Equal(t, tt.want, err)
-			}
-		})
-	}
-}
-
-// TestFormatFromStreamInfo checks a frame whose header leaves its sample rate and bit depth to
-// STREAMINFO, and that the same frame alone is not a stream.
-func TestFormatFromStreamInfo(t *testing.T) {
-	t.Parallel()
-
-	made := noise(5, 2, 64, 15)
-	bare := flactest.Header{
-		Stored: []byte{63}, Number: 0, BlockSize: flactest.BlockSize8, SampleRate: 0, Channels: flactest.Stereo,
-		BitDepth: 0, Variable: false,
-	}.Frame(made.subframes())
-
-	decoder, err := OpenStream(t.Context(), bytes.NewReader(append(streamInfo(768000, 2, 15), bare...)))
-	require.NoError(t, err)
-	assert.Equal(t, Info{SampleRate: 768000, Channels: 2, BitDepth: 15}, decoder.Info())
-
-	got, err := readAll(t, decoder, 100)
-	require.Equal(t, io.EOF, err)
-	assert.Equal(t, made.interleaved(), got)
-
-	_, err = OpenStream(t.Context(), bytes.NewReader(bare))
-	require.ErrorIs(t, err, ErrNoStream)
-}
-
 // TestReadSizes checks that buffers of any size give the same samples in whole groups.
 func TestReadSizes(t *testing.T) {
 	t.Parallel()
@@ -286,77 +154,6 @@ func TestReadSizes(t *testing.T) {
 		read, err = decoder.Read(buffer[:2])
 		assert.Zero(t, read)
 		assert.Equal(t, io.ErrShortBuffer, err)
-	}
-}
-
-// TestFormatChange checks that a stream ends before the first frame of another format.
-func TestFormatChange(t *testing.T) {
-	t.Parallel()
-
-	first := noise(8, 2, 50, 16)
-
-	for name, other := range map[string][]byte{
-		"channels":  noise(9, 1, 50, 16).frame(1),
-		"bit depth": noise(9, 2, 50, 24).frame(1),
-		"sample rate": flactest.Header{
-			Stored: []byte{49, 48}, Number: 1, BlockSize: flactest.BlockSize8, SampleRate: flactest.SampleRateKilohertz,
-			Channels: flactest.Stereo, BitDepth: flactest.BitDepth16, Variable: false,
-		}.Frame(noise(9, 2, 50, 16).subframes()),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			decoder, err := OpenStream(t.Context(), bytes.NewReader(slices.Concat(first.frame(0), other, first.frame(2))))
-			require.NoError(t, err)
-
-			got, err := readAll(t, decoder, 64)
-			require.Equal(t, io.EOF, err)
-			assert.Equal(t, first.interleaved(), got)
-
-			_, err = decoder.Read(make([]int32, 2))
-			assert.Equal(t, io.EOF, err)
-		})
-	}
-}
-
-// TestDamage checks that damage costs only the frames it touches.
-//
-// The stream ends in the byte that starts a header, as an ID3v1 tag without a genre does.
-func TestDamage(t *testing.T) {
-	t.Parallel()
-
-	made := []audio{noise(10, 2, 80, 16), noise(11, 2, 80, 16), noise(12, 2, 80, 16)}
-	damaged := made[1].frame(1)
-	damaged[100] ^= 1
-
-	stream := slices.Concat(made[0].frame(0), []byte("\xffjunk"), damaged, made[2].frame(2), []byte("\xffTAG\xff"))
-
-	decoder, err := OpenStream(t.Context(), bytes.NewReader(stream))
-	require.NoError(t, err)
-
-	got, err := readAll(t, decoder, 64)
-	require.Equal(t, io.EOF, err)
-	assert.Equal(t, slices.Concat(made[0].interleaved(), made[2].interleaved()), got)
-}
-
-// TestCutStream checks that a stream that ends inside a frame gives every whole frame, then an error
-// that stays, wherever the sync code is whole.
-func TestCutStream(t *testing.T) {
-	t.Parallel()
-
-	first, second := noise(13, 2, 80, 16), noise(14, 2, 80, 16)
-	whole, last := first.frame(0), second.frame(1)
-
-	for kept := syncSize; kept < len(last); kept++ {
-		decoder, err := OpenStream(t.Context(), bytes.NewReader(slices.Concat(whole, last[:kept])))
-		require.NoError(t, err)
-
-		got, err := readAll(t, decoder, 1000)
-		require.Equal(t, io.ErrUnexpectedEOF, err)
-		assert.Equal(t, first.interleaved(), got, "%d bytes kept", kept)
-
-		_, err = decoder.Read(make([]int32, 2))
-		assert.Equal(t, io.ErrUnexpectedEOF, err)
 	}
 }
 

@@ -39,7 +39,8 @@ const (
 // Returns:
 //   - []SeekPoint: the seek points, which is never nil.
 func ParseSeekTable(body []byte) []SeekPoint {
-	points := make([]SeekPoint, 0, len(body)/seekPointSize)
+	// The body can hold far more placeholders than points.
+	points := []SeekPoint{}
 
 	for ; len(body) >= seekPointSize; body = body[seekPointSize:] {
 		sample := binary.BigEndian.Uint64(body)

@@ -4,13 +4,11 @@
 package flac
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 
-	"github.com/nicholas-fedor/flac-decoder/frame"
 	"github.com/nicholas-fedor/flac-decoder/internal/bits"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
@@ -21,16 +19,42 @@ import (
 type Decoder struct {
 	// end is how the stream ended, or nil while it goes on.
 	end error
+	// seekTable holds the seek points, or is nil when the stream has none.
+	seekTable []metadata.SeekPoint
 	// reader reads the bits of a frame.
 	reader bits.Reader
-	// block holds the samples of the frame decoded last.
+	// block holds the samples that Read gives next.
 	block block
+	// spare is the block that a seek decodes into, so that a seek that fails can go back to the other.
+	spare block
 	// source holds the bytes from the next frame onward.
 	source source
 	// streamInfo describes the stream, or is the zero StreamInfo when the stream does not.
 	streamInfo metadata.StreamInfo
+	// position is where the stream goes on after the block.
+	position position
 	// info describes the audio, or is the zero Info before the first frame.
 	info Info
+	// stats counts what decoding has met.
+	stats Stats
+	// audio is the place where the search for the first frame starts, and the index of the first
+	// sample there is.
+	audio place
+	// limit is the end of the last frame, or the zero place for a stream that cannot seek.
+	limit place
+	// first is the offset of the first whole frame, from which seek points count.
+	first int64
+	// current is the offset of the frame decoded last, or where the decoder moved since.
+	current int64
+	// size is the size in bytes of the frame at current, or 0 when the decoder has not decoded it.
+	size int64
+	// largest is the size in bytes of the largest frame decoded.
+	largest int64
+	// from is the index of the first sample wanted. The samples before it are left out.
+	from int64
+	// waste is the work spent on frames that failed, less what the bytes and the frames since have
+	// made up for.
+	waste int64
 }
 
 // Info describes the audio of a stream.
@@ -43,33 +67,37 @@ type Info struct {
 	BitDepth int
 }
 
-// Parts of a frame.
-const (
-	// syncSize is the number of bytes that hold the sync code of a header.
-	syncSize = 2
-	// crcWidth is the number of bits in the CRC-16 that ends a frame.
-	crcWidth = 16
-)
+// Stats counts what decoding a stream has met.
+//
+// Damage never ends a stream. Resyncs and Silenced say what it cost.
+type Stats struct {
+	// Frames is the number of frames decoded.
+	Frames int64
+	// Resyncs is the number of times that bytes which are not a whole frame were passed over to reach
+	// the next one.
+	Resyncs int64
+	// Silenced is the number of samples given as silence in the place of damaged and missing frames.
+	Silenced int64
+}
 
-// ErrNoStream means that a reader holds no FLAC stream.
-var ErrNoStream = errors.New("no FLAC stream")
-
-// Errors of a frame as a whole.
+// Errors of opening a stream and of seeking.
 var (
-	// errMismatch means that a frame does not match its CRC-16.
-	errMismatch = errors.New("wrong CRC-16")
-	// errNoBitDepth means that neither the frame's header nor STREAMINFO gives the bit depth.
-	errNoBitDepth = errors.New("unknown bit depth")
+	// ErrNoStream means that a reader holds no FLAC stream.
+	ErrNoStream = errors.New("no FLAC stream")
+	// ErrNotSeekable means that the decoder is not from [Open].
+	ErrNotSeekable = errors.New("stream cannot seek")
+	// ErrOutOfRange means that a sample to seek to is not in the stream.
+	ErrOutOfRange = errors.New("sample outside the stream")
 )
 
-// Open opens a file for decoding from its start.
+// Open opens a file for decoding from its start, and finds its length.
 //
 // It finds the audio as [OpenStream] does. When the metadata does not lead to a frame, such as when a
-// block has a wrong size, it searches the whole file for the first one. The decoder does not close
-// src.
+// block has a wrong size, it searches the whole file for the first one. The length comes from the
+// frames at the end of the file, since STREAMINFO can be wrong. The decoder does not close src.
 //
 // Parameters:
-//   - ctx: cancels the search for the first frame.
+//   - ctx: cancels the search for the first frame and for the last one.
 //   - src: the file.
 //
 // Returns:
@@ -77,39 +105,33 @@ var (
 //   - error: [ErrNoStream], [io.ErrUnexpectedEOF] when the file ends inside its metadata, a read or
 //     seek error, or the context's error.
 func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
-	_, err := src.Seek(0, io.SeekStart)
+	size, err := src.Seek(0, io.SeekEnd)
 	if err != nil {
 		return nil, fmt.Errorf("seek stream: %w", err)
 	}
 
-	blocks, damage := metadata.Read(src, metadata.TypeStreamInfo)
-	if damage == nil {
-		blocks.Excess, err = io.ReadAll(io.LimitReader(src, frame.MaxHeaderSize))
-		if err != nil {
-			return nil, fmt.Errorf("open stream: %w", err)
-		}
+	decoder := new(Decoder)
+
+	decoder.source.reader, decoder.source.file, decoder.source.moved = src, src, true
+
+	err = decoder.start(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	// A wrong size can lead to bytes in the audio that read as the last block. Only a frame right
-	// after the metadata shows that no size was wrong.
-	_, err = frame.Parse(blocks.Excess)
-	if damage != nil || err != nil {
-		_, err = src.Seek(0, io.SeekStart)
-		if err != nil {
-			return nil, fmt.Errorf("seek stream: %w", err)
-		}
-
-		blocks.Excess = nil
+	err = decoder.measure(ctx, size)
+	if err != nil {
+		return nil, err
 	}
 
-	return start(ctx, src, &blocks, damage)
+	return decoder, nil
 }
 
 // OpenStream opens a stream for decoding.
 //
 // It reads STREAMINFO, steps over the other metadata and decodes the first frame. A stream with no
 // metadata, or with metadata that leads into the audio, starts at the first whole frame after that.
-// The decoder does not close src.
+// The stream can start after other bytes. The decoder does not close src.
 //
 // Parameters:
 //   - ctx: cancels the search for the first frame.
@@ -120,9 +142,16 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 //   - error: [ErrNoStream], [io.ErrUnexpectedEOF] when the metadata leads past the end of the stream,
 //     a read error, or the context's error.
 func OpenStream(ctx context.Context, src io.Reader) (*Decoder, error) {
-	blocks, damage := metadata.Read(src, metadata.TypeStreamInfo)
+	decoder := new(Decoder)
 
-	return start(ctx, src, &blocks, damage)
+	decoder.source.reader = src
+
+	err := decoder.start(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	return decoder, nil
 }
 
 // Info describes the audio, which is the same in the whole stream.
@@ -135,6 +164,31 @@ func (d *Decoder) Info() Info {
 	return d.info
 }
 
+// Len returns the length of a file.
+//
+// It counts each group of channels as one sample. Only [Open] finds it.
+//
+// It is where Read ends, with two rare exceptions. The format can change midway and later change back.
+// The numbers of the frames can also start again, as where one file follows another.
+//
+// Returns:
+//   - int64: the number of samples from the start of the stream to its end.
+//   - bool: whether the length is known, which is true for a decoder from [Open].
+func (d *Decoder) Len() (int64, bool) {
+	return d.limit.sample, d.source.file != nil
+}
+
+// Position returns the index of the sample that Read gives next.
+//
+// It counts each group of channels as one sample. The frames say where they belong, so a stream that
+// is joined midway starts at the index that its first frame gives.
+//
+// Returns:
+//   - int64: the index, from 0 for the first sample of the stream.
+func (d *Decoder) Position() int64 {
+	return d.position.next - d.block.left()
+}
+
 // Read decodes the next samples into dst.
 //
 // Samples are interleaved. Each group holds one sample of every channel, in the order of the
@@ -142,6 +196,10 @@ func (d *Decoder) Info() Info {
 // read fails. It leaves the rest of a dst that does not divide into groups alone.
 //
 // Samples keep the stream's bit depth, so a 16-bit stream gives values from -32768 to 32767.
+//
+// Damaged and missing frames give silence of the same length, so every later sample keeps its place.
+// One gap gives silence for at most 5 seconds and at most 50 blocks. [Decoder.Position] then skips
+// the rest of the gap.
 //
 // The stream ends where its sample rate, number of channels or bit depth changes. After a read
 // error, the next Read goes on from the same place.
@@ -151,9 +209,9 @@ func (d *Decoder) Info() Info {
 //
 // Returns:
 //   - int: the number of samples decoded, counting every channel.
-//   - error: [io.EOF] after the last sample, unwrapped. [io.ErrUnexpectedEOF] after the last whole
-//     frame when the stream ends inside a frame, [io.ErrShortBuffer] when dst is too small for a
-//     group, or a read error.
+//   - error: [io.EOF] after the last sample, unwrapped, or [io.ErrUnexpectedEOF] when the stream ends
+//     inside a frame or before the length that STREAMINFO gives. [io.ErrShortBuffer] when dst is too
+//     small for a group, or a read error.
 func (d *Decoder) Read(dst []int32) (int, error) {
 	if len(dst) < d.info.Channels {
 		return 0, io.ErrShortBuffer
@@ -163,173 +221,74 @@ func (d *Decoder) Read(dst []int32) (int, error) {
 
 	for len(dst)-decoded >= d.info.Channels {
 		if d.block.left() == 0 {
-			err := d.nextBlock(context.Background())
-
-			switch {
-			case d.end != nil && decoded > 0:
-				return decoded, nil
-			case err != nil:
+			err := d.advance(context.Background())
+			if err != nil {
 				return decoded, err
-			default:
+			}
+
+			if d.block.left() == 0 {
+				break
 			}
 		}
 
-		decoded += d.block.interleave(dst[decoded:])
+		decoded += d.block.interleave(dst[decoded:], d.info.Channels)
+	}
+
+	if decoded == 0 {
+		return 0, d.end
 	}
 
 	return decoded, nil
 }
 
-// decodeFrame decodes the frame at the start of the unused bytes into the block, and moves past it.
+// Seek moves to a sample, so that Read gives it next.
 //
-// A frame whose audio differs in kind from that of the frames before it ends the stream.
+// The samples Read gives from there are those that a Read from the start gives. A seek into the part
+// of a gap that Read skips moves to the next sample that Read gives. Seeking to the length that
+// [Decoder.Len] gives moves to the end. In a file whose frame numbers start again, an index does not name
+// a single sample, and Seek can move to another one than expected.
+//
+// It uses the seek table when there is one and searches the file otherwise. It relies on frames that
+// it has decoded, never on the seek table alone. When a seek fails, the decoder stays where it was.
 //
 // Parameters:
-//   - header: the frame's header.
+//   - ctx: cancels the search.
+//   - sample: the index of the sample. It counts each group of channels as one sample.
 //
 // Returns:
-//   - error: why the bytes are not a whole frame, [io.EOF] when the stream ends inside it, or a read
-//     error.
-func (d *Decoder) decodeFrame(header frame.Header) error {
-	header.SampleRate = cmp.Or(header.SampleRate, d.streamInfo.SampleRate)
-	header.BitDepth = cmp.Or(header.BitDepth, d.streamInfo.BitDepth)
-
-	if header.BitDepth == 0 {
-		return errNoBitDepth
+//   - error: [ErrNotSeekable], [ErrOutOfRange], a read or seek error, or the context's error.
+func (d *Decoder) Seek(ctx context.Context, sample int64) error {
+	if d.source.file == nil {
+		return ErrNotSeekable
 	}
 
-	d.reader.Reset(d.source.buffer.Bytes(), header.Size, &d.source)
+	if sample < 0 || sample > d.limit.sample {
+		return fmt.Errorf("seek to sample %d of %d: %w", sample, d.limit.sample, ErrOutOfRange)
+	}
 
-	err := d.block.decode(&d.reader, header)
+	before, next := *d, d.source.offset
+
+	d.block, d.spare = d.spare, d.block
+
+	err := d.locate(ctx, sample)
 	if err != nil {
-		return err
+		// Only the bytes at hand and the spare block differ from before.
+		before.source, before.spare = d.source, d.block
+
+		*d = before
+
+		d.source.moveTo(next)
 	}
 
-	d.reader.Align()
-	d.reader.Unsigned(crcWidth)
-
-	err = d.reader.Err()
-	if err != nil {
-		return err //nolint:wrapcheck // The caller tells the errors apart and drops them.
-	}
-
-	size := d.reader.Offset()
-	if !frame.CheckCRC(d.source.buffer.Bytes()[:size]) {
-		return errMismatch
-	}
-
-	d.source.buffer.Next(size)
-
-	info := Info{SampleRate: header.SampleRate, Channels: header.Channels, BitDepth: header.BitDepth}
-	if d.info.Channels == 0 {
-		d.info = info
-	}
-
-	if info != d.info {
-		d.end = io.EOF
-		d.block.drop()
-	}
-
-	return nil
+	return err
 }
 
-// nextBlock decodes the next whole frame into the block.
+// Stats returns the counts of what decoding has met since the stream was opened.
 //
-// Bytes that are not a whole frame are passed over. A stream that stops inside a frame or its header
-// ends with [io.ErrUnexpectedEOF].
-//
-// Parameters:
-//   - ctx: cancels the search for the frame.
+// The frames that a seek decodes before its sample are not counted.
 //
 // Returns:
-//   - error: how the stream ended, a read error, or the context's error.
-func (d *Decoder) nextBlock(ctx context.Context) error {
-	if d.end != nil {
-		return d.end
-	}
-
-	end := io.EOF
-
-	for {
-		header, err := d.source.findHeader(ctx)
-
-		switch {
-		case err == nil:
-			err = d.decodeFrame(header)
-			if err == nil {
-				return d.end
-			}
-
-			d.block.drop()
-		case !errors.Is(err, io.EOF):
-			return err
-		case d.source.buffer.Len() < syncSize:
-			// A single byte does not show that a frame was cut. An ID3v1 tag can end with the same one.
-			d.end = end
-
-			return end
-		default:
-		}
-
-		if errors.Is(err, errRead) {
-			return err
-		}
-
-		if errors.Is(err, io.EOF) {
-			end = io.ErrUnexpectedEOF
-		}
-
-		d.source.buffer.Next(1)
-	}
-}
-
-// start makes a decoder and decodes the first whole frame.
-//
-// Parameters:
-//   - ctx: cancels the search for the frame.
-//   - src: the stream, from where the search starts.
-//   - blocks: the metadata. Its excess bytes come before those of src.
-//   - damage: the error that came with the metadata, or nil.
-//
-// Returns:
-//   - *Decoder: the decoder, at the first sample.
-//   - error: [ErrNoStream], a read error, the context's error, or damage when the stream ends inside
-//     its metadata and no frame is found.
-func start(ctx context.Context, src io.Reader, blocks *metadata.Blocks, damage error) (*Decoder, error) {
-	short := errors.Is(damage, io.ErrUnexpectedEOF)
-
-	passable := short || errors.Is(damage, metadata.ErrNoMarker) || errors.Is(damage, metadata.ErrMalformed)
-
-	if damage != nil && !passable {
-		return nil, fmt.Errorf("open stream: %w", damage)
-	}
-
-	decoder := new(Decoder)
-
-	decoder.source.reader = src
-	_, _ = decoder.source.buffer.Write(blocks.Excess)
-
-	decoder.streamInfo = blocks.StreamInfo
-
-	err := decoder.nextBlock(ctx)
-
-	switch {
-	case err == nil:
-		return decoder, nil
-	case decoder.end == nil:
-		return nil, err
-	case short:
-		return nil, fmt.Errorf("open stream: %w", damage)
-	case blocks.StreamInfo.Channels == 0:
-		return nil, ErrNoStream
-	default:
-	}
-
-	decoder.info = Info{
-		SampleRate: blocks.StreamInfo.SampleRate,
-		Channels:   blocks.StreamInfo.Channels,
-		BitDepth:   blocks.StreamInfo.BitDepth,
-	}
-
-	return decoder, nil
+//   - Stats: the counts.
+func (d *Decoder) Stats() Stats {
+	return d.stats
 }

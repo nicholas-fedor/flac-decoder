@@ -4,7 +4,10 @@
 package flac
 
 import (
+	"bytes"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -21,6 +24,14 @@ type audio struct {
 	layout byte
 	// bitDepth is the number of bits in a sample.
 	bitDepth int
+}
+
+// madeStream is the audio part of a stream.
+type madeStream struct {
+	// frames holds the bytes of each frame.
+	frames [][]byte
+	// samples holds the samples of all frames as Read gives them.
+	samples []int32
 }
 
 // depthCodes maps each bit depth that a frame header can give to its bits.
@@ -64,14 +75,19 @@ func (a audio) interleaved() []int32 {
 	return out
 }
 
-// frame encodes the audio as one frame at 44.1 kHz with verbatim subframes.
+// frame encodes the audio as one frame with verbatim subframes.
 func (a audio) frame(number uint64) []byte {
+	return a.header(number).Frame(a.subframes())
+}
+
+// header returns the header of a frame at 44.1 kHz that holds the audio.
+func (a audio) header(number uint64) flactest.Header {
 	size := len(a.channels[0]) - 1
 
 	return flactest.Header{
 		Stored: []byte{byte(size >> 8), byte(size)}, Number: number, BlockSize: flactest.BlockSize16,
 		SampleRate: flactest.SampleRate44100, Channels: a.layout, BitDepth: depthCodes[a.bitDepth], Variable: false,
-	}.Frame(a.subframes())
+	}
 }
 
 // subframes encodes the audio as verbatim subframes.
@@ -113,7 +129,100 @@ func (a audio) subframes() []byte {
 	return flactest.Audio(subframes...)
 }
 
-// streamInfo builds the marker and a STREAMINFO block.
+// from returns the bytes from a frame onward.
+func (m madeStream) from(index int) []byte {
+	return slices.Concat(m.frames[index:]...)
+}
+
+// fixedStream returns a stream of 16-bit noise in frames of the same size.
+func fixedStream(seed uint64, channels, frames, size int) madeStream {
+	var made madeStream
+
+	for number := range uint64(frames) {
+		part := noise(seed<<32+number, channels, size, 16)
+
+		made.frames = append(made.frames, part.frame(number))
+		made.samples = append(made.samples, part.interleaved()...)
+	}
+
+	return made
+}
+
+// fixedInfo builds the marker, the STREAMINFO block of a stereo stream with a fixed block size, and
+// more blocks.
+func fixedInfo(blockSize uint16, samples uint64, more ...flactest.Block) []byte {
+	info := flactest.Block{Type: flactest.TypeStreamInfo, Last: true, Body: flactest.StreamInfo{
+		Samples: samples, MinFrameSize: 0, MaxFrameSize: 0, SampleRate: 44100, MinBlockSize: blockSize,
+		MaxBlockSize: blockSize, Channels: 1, BitDepth: 15, MD5: [16]byte{},
+	}.Bytes()}
+
+	return flactest.Stream(append([]flactest.Block{info}, more...)...)
+}
+
+// fixtures returns the contents of every file in testdata.
+func fixtures(f *testing.F) [][]byte {
+	f.Helper()
+
+	names, err := filepath.Glob("testdata/*.flac")
+	require.NoError(f, err)
+	require.NotEmpty(f, names)
+
+	files := make([][]byte, 0, len(names))
+
+	for _, name := range names {
+		data, err := os.ReadFile(name)
+		require.NoError(f, err)
+
+		files = append(files, data)
+	}
+
+	return files
+}
+
+// decodeGroups decodes at most limit groups, one at a time.
+//
+// It returns the index of each and their samples, and the error that ended the decode, if any.
+func decodeGroups(decoder *Decoder, limit int) ([]int64, []int32, error) {
+	var (
+		indexes []int64
+		samples []int32
+	)
+
+	for group := make([]int32, decoder.Info().Channels); len(indexes) < limit; {
+		_, err := decoder.Read(group)
+		if err != nil {
+			return indexes, samples, err
+		}
+
+		// Only the frame after a long gap shows how far the position moves.
+		indexes, samples = append(indexes, decoder.Position()-1), append(samples, group...)
+	}
+
+	return indexes, samples, nil
+}
+
+// damaged returns a copy of a frame with a wrong CRC-16.
+func damaged(whole []byte) []byte {
+	out := slices.Clone(whole)
+	out[len(out)-1] ^= 1
+
+	return out
+}
+
+// openBoth opens a stream once with OpenStream and once with Open.
+func openBoth(t *testing.T, stream []byte) []*Decoder {
+	t.Helper()
+
+	streamed, err := OpenStream(t.Context(), bytes.NewReader(stream))
+	require.NoError(t, err)
+
+	file, err := Open(t.Context(), bytes.NewReader(stream))
+	require.NoError(t, err)
+
+	return []*Decoder{streamed, file}
+}
+
+// streamInfo builds the marker and a STREAMINFO block of a stream whose block size can change.
 func streamInfo(sampleRate uint32, channels, bitDepth int) []byte {
 	return flactest.Stream(flactest.Block{Type: flactest.TypeStreamInfo, Last: true, Body: flactest.StreamInfo{
 		Samples: 0, MinFrameSize: 0, MaxFrameSize: 0, SampleRate: sampleRate, MinBlockSize: 16, MaxBlockSize: 65535,

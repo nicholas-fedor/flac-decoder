@@ -9,13 +9,30 @@
 // # Opening a Stream
 //
 // [OpenStream] decodes any [io.Reader], such as a network stream. [Open] decodes a file from its
-// start. Both step over the metadata and find the first whole frame. Neither closes its source.
+// start, finds its length and can seek. Both step over the metadata and find the first whole frame.
+// Neither closes its source.
 //
 // # Reading Samples
 //
 // [Decoder.Read] fills a buffer with interleaved samples at the stream's own bit depth. It returns
 // an unwrapped [io.EOF] after the last sample. [Decoder.Info] gives the sample rate, the number of
 // channels and the bit depth.
+//
+// # Seeking
+//
+// [Decoder.Seek] moves to any sample of a file, with or without a seek table. [Decoder.Len] and
+// [Decoder.Position] give the length and the place in it. All three count each group of channels as
+// one sample.
+//
+// # Damage
+//
+// Damage never ends a stream. The numbers of the whole frames show where others are damaged or missing.
+// [Decoder.Read] gives silence of the same length for those, so every later sample keeps its place. One
+// gap gives silence for at most 5 seconds and at most 50 blocks. After a longer one, [Decoder.Position]
+// jumps ahead. [Decoder.Stats] counts what was lost.
+//
+// A stream that ends inside a frame, or before the length that STREAMINFO gives, ends with
+// [io.ErrUnexpectedEOF] in place of [io.EOF].
 //
 // # Parsing Without Decoding
 //

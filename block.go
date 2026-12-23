@@ -12,12 +12,15 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/subframe"
 )
 
-// block holds the samples of a frame.
+// block holds the samples of a frame and the silence before them.
 type block struct {
 	// samples holds the samples of every channel, one channel after the other.
 	samples []int64
 	// channels holds the part of samples of each channel, or nothing when there is no frame.
 	channels [][]int64
+	// silence is the number of silent samples of each channel that Read has yet to give before the
+	// frame.
+	silence int64
 	// at is the index in each channel of the first sample that Read has not given.
 	at int
 }
@@ -65,21 +68,32 @@ func (b *block) decode(reader *bits.Reader, header frame.Header) error {
 	return nil
 }
 
-// drop forgets the frame.
+// drop forgets the frame and the silence.
 func (b *block) drop() {
 	b.channels = b.channels[:0]
+	b.silence = 0
 }
 
 // interleave gives the next samples, one from each channel in turn.
 //
 // Parameters:
 //   - dst: where the samples go.
+//   - channels: the number of channels.
 //
 // Returns:
 //   - int: the number of samples given, a multiple of the number of channels.
-func (b *block) interleave(dst []int32) int {
-	channels := len(b.channels)
-	count := min(len(dst)/channels, b.left())
+func (b *block) interleave(dst []int32, channels int) int {
+	count := int(min(int64(len(dst)/channels), b.left()))
+
+	if b.silence > 0 {
+		count = int(min(int64(count), b.silence))
+
+		clear(dst[:count*channels])
+
+		b.silence -= int64(count)
+
+		return count * channels
+	}
 
 	for index, samples := range b.channels {
 		for group, sample := range samples[b.at : b.at+count] {
@@ -92,19 +106,19 @@ func (b *block) interleave(dst []int32) int {
 	return count * channels
 }
 
-// left returns how many samples of each channel are not given yet.
+// left returns how many samples of each channel are not given yet, silence included.
 //
 // Returns:
-//   - int: the number, or 0 when there is no frame.
-func (b *block) left() int {
+//   - int64: the number.
+func (b *block) left() int64 {
 	if len(b.channels) == 0 {
-		return 0
+		return b.silence
 	}
 
-	return len(b.channels[0]) - b.at
+	return b.silence + int64(len(b.channels[0])-b.at)
 }
 
-// resize makes room for a frame.
+// resize makes room for a frame with no silence before it.
 //
 // Parameters:
 //   - channels: the number of channels.
@@ -112,11 +126,23 @@ func (b *block) left() int {
 func (b *block) resize(channels, size int) {
 	b.samples = slices.Grow(b.samples[:0], channels*size)[:channels*size]
 	b.channels = b.channels[:0]
-	b.at = 0
+	b.silence, b.at = 0, 0
 
 	for samples := range slices.Chunk(b.samples, size) {
 		b.channels = append(b.channels, samples)
 	}
+}
+
+// skip leaves out the next samples.
+//
+// Parameters:
+//   - count: the number of samples of each channel, at most as many as are left.
+func (b *block) skip(count int64) {
+	silent := min(count, b.silence)
+
+	b.silence -= silent
+
+	b.at += int(count - silent)
 }
 
 // correlate turns two channels back into left and right.

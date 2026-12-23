@@ -1,0 +1,209 @@
+// Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
+// SPDX-License-Identifier: Apache-2.0
+
+package flac
+
+import (
+	"cmp"
+	"math"
+
+	"github.com/nicholas-fedor/flac-decoder/frame"
+	"github.com/nicholas-fedor/flac-decoder/metadata"
+)
+
+// position is where in the stream the decoder stands, as the coded numbers of the frames give it.
+type position struct {
+	// last is the header of the frame before, or the zero Header right after a move.
+	last frame.Header
+	// lost is the header of the last damaged frame after that one, or the zero Header.
+	lost frame.Header
+	// next is the index of the first sample after the frame before.
+	next int64
+	// step is the number of samples that one step of a coded number stands for. It is 1 when the
+	// numbers count samples.
+	step int
+	// opening is the step of the frames before the numbers first started again, as they do where one
+	// file follows another. It is 0 while they have not.
+	opening int
+	// settled reports whether frames in a row have shown the step.
+	settled bool
+}
+
+// The longest silence in the place of a gap. A longer gap can come from a header that is damaged
+// although its CRC-8 matches.
+const (
+	// maxSilentSeconds is the most seconds.
+	maxSilentSeconds = 5
+	// maxSilentBlocks is the most blocks.
+	maxSilentBlocks = 50
+)
+
+// unknown is the index of the next sample when only the next frame can tell it. No sample of a
+// stream has it.
+const unknown = math.MaxInt64
+
+// after returns the index of the first sample after a frame.
+//
+// Parameters:
+//   - header: the frame's header.
+//
+// Returns:
+//   - int64: the index.
+func (p *position) after(header frame.Header) int64 {
+	return header.FirstSample(p.step) + int64(header.BlockSize)
+}
+
+// finish moves past the damaged frames that no whole frame follows.
+//
+// Returns:
+//   - int64: the number of silent samples in their place.
+func (p *position) finish() int64 {
+	if p.lost.BlockSize == 0 {
+		return 0
+	}
+
+	silence := min(p.after(p.lost)-p.next, p.maxSilence(p.lost))
+
+	p.next = p.after(p.lost)
+
+	return silence
+}
+
+// guess sets the step from what the first frame and STREAMINFO say, until frames in a row show it.
+//
+// A minimum block size below the maximum marks an old stream whose numbers count samples although
+// its headers do not say so.
+//
+// Parameters:
+//   - header: the header of the first frame.
+//   - info: STREAMINFO, or the zero StreamInfo.
+func (p *position) guess(header frame.Header, info metadata.StreamInfo) {
+	switch {
+	case info.MinBlockSize < info.MaxBlockSize:
+		p.step = 1
+	case header.Number == 0:
+		p.step = header.BlockSize
+	default:
+		// The frame can be the last one, which is shorter than the others.
+		p.step = max(header.BlockSize, info.MinBlockSize)
+	}
+}
+
+// maxSilence returns the longest silence in the place of a gap.
+//
+// Parameters:
+//   - header: the header of the frame after the gap.
+//
+// Returns:
+//   - int64: the number of samples.
+func (p *position) maxSilence(header frame.Header) int64 {
+	longest := maxSilentBlocks * cmp.Or(p.last.BlockSize, header.BlockSize)
+	if header.SampleRate > 0 {
+		longest = min(longest, maxSilentSeconds*header.SampleRate)
+	}
+
+	return int64(longest)
+}
+
+// miss notes a damaged frame. It ignores one that starts before the next sample or further ahead than
+// silence can reach.
+//
+// Parameters:
+//   - header: the frame's header.
+func (p *position) miss(header frame.Header) {
+	missing := header.FirstSample(p.step) - p.next
+
+	// Before the first whole frame, nothing shows what the number counts.
+	if p.step > 0 && missing >= 0 && missing <= p.maxSilence(header) {
+		p.lost = header
+	}
+}
+
+// moveTo stands before a frame that need not follow the one before.
+//
+// The step is again the one from the start of the file, so that a place has the same index however the
+// decoder came there.
+//
+// Parameters:
+//   - sample: the index of the first sample there, or unknown.
+func (p *position) moveTo(sample int64) {
+	var none frame.Header
+
+	p.last, p.lost, p.next = none, none, sample
+
+	if p.opening > 0 {
+		p.step, p.settled = p.opening, true
+	}
+}
+
+// pass moves past a frame.
+//
+// Parameters:
+//   - header: the frame's header.
+//
+// Returns:
+//   - int64: the number of silent samples in the place of those that the stream lacks before the frame.
+func (p *position) pass(header frame.Header) int64 {
+	var none frame.Header
+
+	if p.last.BlockSize > 0 && header.Number <= p.last.Number {
+		p.restart(header)
+	}
+
+	if !p.settled {
+		p.settle(header)
+	}
+
+	silence := min(max(header.FirstSample(p.step)-p.next, 0), p.maxSilence(header))
+
+	// Frames with numbers in a row lack nothing between them, whatever their block sizes.
+	if p.last.BlockSize > 0 && header.Number == p.last.Number+1 {
+		silence = 0
+	}
+
+	p.last, p.lost, p.next = header, none, p.after(header)
+
+	return silence
+}
+
+// restart leaves open again what the coded numbers count, since the frames of another stream can
+// start here.
+//
+// Parameters:
+//   - header: the header of a frame whose number is not above that of the frame before.
+func (p *position) restart(header frame.Header) {
+	p.opening = cmp.Or(p.opening, p.step)
+	p.settled = false
+
+	// Any other number can also come from a frame that the stream repeats.
+	if header.Number == 0 {
+		p.step = header.BlockSize
+	}
+}
+
+// settle finds out what the coded numbers count from the frame before and the one after it.
+//
+// Numbers that count samples are at least a block apart. Numbers exactly a block apart can also count
+// frames, when the frames between the two are missing. They settle the step only when STREAMINFO or the
+// numbers before them say the same.
+//
+// Parameters:
+//   - header: the header of the frame after.
+func (p *position) settle(header frame.Header) {
+	size := int64(p.last.BlockSize)
+	ahead := header.Number - p.last.Number
+
+	if header.Variable || ahead <= 0 || ahead > size {
+		return
+	}
+
+	if ahead == size {
+		p.settled = p.step == 1
+		p.step = 1
+	} else {
+		p.settled = true
+		p.step = p.last.BlockSize
+	}
+
+	p.next = p.after(p.last)
+}

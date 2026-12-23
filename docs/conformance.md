@@ -32,6 +32,8 @@ The fetch checks the SHA-256 of each file before the file enters the cache. A co
 
 FLAC is lossless, so a file either matches or it does not. The MD5 is taken over the interleaved samples, each stored in the fewest whole bytes with the lowest byte first. STREAMINFO holds the MD5 that the encoder computed. A file is exact when the MD5 of the decoded samples is the same.
 
+The test decodes every file as a stream for this. It then opens the file with `Open` and checks that `Len` is where a decode ends. It also seeks to places across the whole file and compares the samples there with those of the decode.
+
 ### Files Without an MD5
 
 `uncommon` 01 to 04, `uncommon` 10 and 11, and `faulty` 06 hold no MD5. The package lists one for each, taken over the samples that libFLAC 1.5.0 decodes from the file.
@@ -50,8 +52,8 @@ go test -run '^TestConformance$' ./internal/conformance -update
 
 Two files are not exact:
 
-- `faulty` 08 has blocks of 65,536 samples, which the format forbids. Only its last block is smaller.
-- `faulty` 11 has a metadata block with a wrong length that leads into the audio, past the first three frames. The test decodes every file as a stream, which cannot go back. `Open` goes back and decodes all of it.
+- `faulty` 08 has blocks of 65,536 samples, which the format forbids. Only its last block is smaller and decodes. The samples end before the length in STREAMINFO, so the stream counts as cut.
+- `faulty` 11 has a metadata block with a wrong length that leads into the audio, past the first three frames. A stream cannot go back, so those frames become silence. `Open` goes back and decodes all of it.
 
 <!-- results start -->
 84 of 86 files decode bit for bit.
@@ -149,8 +151,8 @@ Two files are not exact:
 | `faulty` | 05 - wrong total number of samples | 24000 Hz | 1 | 16 | 109487 | exact |
 | `faulty` | 06 - missing streaminfo metadata block | 24000 Hz | 1 | 16 | 69743 | exact |
 | `faulty` | 07 - other metadata blocks preceding streaminfo metadata block | 24000 Hz | 1 | 16 | 106031 | exact |
-| `faulty` | 08 - blocksize 65536 | 44100 Hz | 1 | 16 | 5739 | differs, 202347 samples expected |
+| `faulty` | 08 - blocksize 65536 | 44100 Hz | 1 | 16 | 22956 | ends with an error, unexpected EOF |
 | `faulty` | 09 - blocksize 1 | 24000 Hz | 1 | 16 | 41519 | exact |
 | `faulty` | 10 - invalid vorbis comment metadata block | 24000 Hz | 1 | 16 | 119279 | exact |
-| `faulty` | 11 - incorrect metadata block length | 24000 Hz | 1 | 16 | 52271 | differs, 64559 samples expected |
+| `faulty` | 11 - incorrect metadata block length | 24000 Hz | 1 | 16 | 64559 | differs, 64559 samples expected |
 <!-- results end -->

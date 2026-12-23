@@ -65,3 +65,47 @@ func TestFixtures(t *testing.T) {
 		})
 	}
 }
+
+// TestFixtureSeeks seeks through each file, which holds a seek table of the reference encoder or none,
+// and compares the samples with those of a whole decode.
+func TestFixtureSeeks(t *testing.T) {
+	t.Parallel()
+
+	for name, info := range fixtures {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			file, err := os.Open(filepath.Join("testdata", name))
+			require.NoError(t, err)
+
+			defer file.Close()
+
+			decoder, err := flac.Open(t.Context(), file)
+			require.NoError(t, err)
+
+			length, known := decoder.Len()
+			require.True(t, known)
+
+			whole := make([]int32, length*int64(info.Channels))
+
+			read, err := decoder.Read(whole)
+			require.NoError(t, err)
+			require.Len(t, whole, read)
+
+			for target := length; target >= 0; target -= length / 23 {
+				require.NoError(t, decoder.Seek(t.Context(), target))
+				assert.Equal(t, target, decoder.Position())
+
+				rest := whole[target*int64(info.Channels):]
+				got := make([]int32, min(len(rest), 5000*info.Channels))
+
+				_, err = decoder.Read(got)
+				if len(got) > 0 {
+					require.NoError(t, err)
+				}
+
+				assert.Equal(t, rest[:len(got)], got)
+			}
+		})
+	}
+}

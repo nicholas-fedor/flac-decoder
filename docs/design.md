@@ -24,6 +24,11 @@ This document explains how the decoder is built and why.
   - [Opening a Stream](#opening-a-stream)
   - [Format](#format)
   - [Reading Samples](#reading-samples)
+  - [Positions](#positions)
+  - [Gaps](#gaps)
+  - [Length](#length)
+  - [Seeking](#seeking)
+  - [Work on Failed Frames](#work-on-failed-frames)
   - [Buffering](#buffering)
 - [Conformance](#conformance)
 
@@ -59,7 +64,7 @@ A coded number can take more bytes than it needs. Parse accepts that, as libFLAC
 
 A header can leave its sample rate or bit depth to STREAMINFO. Parse gives 0 for those, since `frame` does not know the stream. The coded number counts frames or samples, depending on the header. `Header.FirstSample` turns either into a sample position.
 
-Before July 2007, a header could not say that the block size changes. The coded numbers of such a stream count samples although its headers read as those of a fixed block size stream. Only STREAMINFO shows it, with a minimum block size below the maximum. libFLAC checks for that. `frame` does not know STREAMINFO, so the caller makes the check and uses `Header.Number` as the position.
+Before July 2007, a header could not say that the block size changes. The coded numbers of such a stream count samples although its headers read as those of a fixed block size stream. One header alone does not show it, so `frame` leaves the question to its caller. [Positions](#positions) has the decoder's answer.
 
 ### Finding Frames
 
@@ -149,11 +154,15 @@ Audio data can hold a frame header by chance. A header is taken for a frame only
 
 ### Opening a Stream
 
-`OpenStream` reads STREAMINFO and steps over the other metadata. It then decodes the first whole frame, which settles the format. `Open` does the same from the start of a file.
+`OpenStream` reads STREAMINFO and steps over the other metadata. It then decodes the first whole frame, which settles the format. `Open` does the same from the start of a file, and also reads the seek table.
 
 Metadata is not needed to decode. A stream without a marker starts at the first whole frame. The bytes that `metadata.Read` returns in `Blocks.Excess` are searched too. `ErrNoStream` means that there was neither STREAMINFO nor a whole frame. A stream with STREAMINFO and no frame is valid and has no samples.
 
 A metadata block with a wrong size leads into the audio or past the end of the stream. In the audio, chance bytes can read as the last block, so the metadata can end without an error. `Open` therefore checks that a frame header comes right after the metadata. When none does, it goes back and searches the whole file, so no frame is lost. `OpenStream` cannot go back. It starts at the first whole frame after the metadata it followed, and gives `io.ErrUnexpectedEOF` when that leads past the end.
+
+Bytes that `metadata.Read` does not know can come before a stream, such as a tag of another format. When a stream does not start with its marker, the decoder looks for the marker among the bytes that it passes over on the way to the first whole frame. libFLAC looks for the marker in much the same way. Other data can hold the four bytes of the marker, as an MP4 file does. The header of STREAMINFO therefore has to follow them, since that block comes first in every stream.
+
+`Open` reads the metadata from the marker on, and goes back when it leads nowhere. `OpenStream` cannot go back, so it reads only STREAMINFO there. In an Ogg file, the header of the next page comes right after that block. Read as a metadata block, it would skip megabytes of audio.
 
 ### Format
 
@@ -167,14 +176,78 @@ The frame headers decide the sample rate, the number of channels and the bit dep
 
 The samples of a frame stay in the decoder until `Read` has given all of them, so a buffer of any size works. A buffer without room for one sample of each channel gives `io.ErrShortBuffer`.
 
-A read error loses nothing. The bytes of a frame that is not complete stay in the buffer, and the next `Read` tries again. A stream that ends inside a frame or its header gives `io.ErrUnexpectedEOF` after the last whole frame. A single byte that could start a header does not count, since an ID3v1 tag after the audio can end with the same one.
+A read error loses nothing. The bytes of a frame that is not complete stay in the buffer, and the next `Read` tries again.
+
+A stream that was cut ends with `io.ErrUnexpectedEOF` in place of `io.EOF`. Either of these shows the cut:
+
+- The stream ends inside a frame or its header. A single byte that could start a header does not count, since an ID3v1 tag after the audio can end with the same one.
+- The frames end before the length that STREAMINFO gives. Nothing else shows a cut between two frames. The length does not count once the numbers of the frames have started again, as they do where one file follows another.
+
+### Positions
+
+`Position`, `Len` and `Seek` count samples from the start of the stream, and a sample of every channel counts as one. The coded numbers of the frames decide the count. The decoder does not add up what it has decoded, so damage never moves a later sample. A stream that is joined midway starts at the index its first frame gives.
+
+A coded number counts either samples or frames. A header that marks a variable block size counts samples. Any other header can count either, since old streams with a variable block size do not mark it. The first frames settle it:
+
+- A number that grows by less than the block size of the frame before it counts frames, each as long as that one.
+- A number that grows by exactly that block size counts samples, unless many frames are missing between the two. The decoder takes it to count samples. It settles on that only when STREAMINFO or the next frame says the same.
+
+STREAMINFO alone cannot settle it, since its block sizes can be wrong. It only serves until frames do. A minimum block size below the maximum then means that the numbers count samples, as it does in libFLAC. `Open` decodes up to two more frames for this before it searches the file. A stream that cannot seek settles it while it plays, so `Position` can jump once near the start when frames are missing there.
+
+The numbers can start again, as they do where one file follows another. The second file can have another block size, so the decoder settles again what its numbers count.
+
+A frame whose number is one above that of the frame before it lacks nothing before it, even when the block sizes suggest a gap.
+
+### Gaps
+
+A damaged frame leaves a gap between the whole frames around it. So do frames that are missing. The coded number of the next whole frame shows how long the gap is, and the decoder gives that many silent samples.
+
+A header can be damaged although its CRC-8 matches, and its number can then claim a gap of years. One gap therefore gives silence for at most 5 seconds and at most 50 blocks, the limits of libFLAC. `Position` skips the rest.
+
+| Case | flac | libFLAC 1.5.0 |
+| --- | --- | --- |
+| Frames are damaged or missing between two whole ones | Gives silence up to the limits | Gives silence up to the same limits |
+| The first frames are damaged or missing | Gives silence from sample 0 when the stream has STREAMINFO and the gap is within the limits. Starts at the first whole frame otherwise | Starts at the first whole frame |
+| The last frames are damaged or cut | Gives silence up to the same limits when the header of the last one is whole | Leaves them out |
+| A seek leads into a gap | Moves there, and `Read` gives the rest of the silence | Fails |
+
+A last frame that was cut looks the same as one whose damage leads the decoding past the end of the stream. Both therefore give silence.
+
+### Length
+
+`Open` finds the last whole frame and takes the length from its number and block size. Silence for a damaged frame after it counts too. STREAMINFO also has a length, but it can be 0 or wrong, and it does not change when a file is cut.
+
+The length is where `Read` ends, except in two rare kinds of file. In one, the format changes midway and later changes back, so `Read` ends at the first change. In the other, the numbers of the frames go down, as they do where one file follows another. Only a decode of the whole file would show either.
+
+A stream that cannot seek has no known length, so `Len` reports false.
+
+### Seeking
+
+A seek narrows down which part of the file holds the sample. It starts with the whole of the audio. Each probe then decodes the first whole frame after an offset, and the index of that frame rules out the bytes before it or after it. The decoder relies only on frames that it has decoded.
+
+- The first probe looks where the seek table says. Tables can be wrong, so a table never does more than save probes.
+- Every other probe estimates the offset, as if each sample in the part that is left took the same number of bytes. It looks a little before the estimate, so that the frame it finds mostly starts before the sample.
+- Two probes in a row can each rule out less than a quarter of the bytes. The next one then looks in the middle. Every probe rules out bytes, so a seek ends even when the numbers of the frames make no sense.
+- A probe reads no further than the part that is left. Data after the last frame, such as the zeros of a download that never finished, is searched when the file opens. A seek into the audio then leaves it out.
+
+The decoder then decodes from the last frame known to start before the sample, and leaves out what comes before the sample. A seek into a gap therefore gives the same silence as a decode from the start.
+
+Where one file follows another, the same index comes more than once, and a seek finds any of them. It takes every number to count what the numbers at the start of the file count. When the second file has another block size, the seek can therefore land elsewhere in it. The place does not depend on what was decoded before.
+
+A seek to `Len` moves to the end. A seek that fails or is canceled leaves the decoder where it was. The seek decodes into samples of its own for that, so those that `Read` has yet to give are still there.
+
+### Work on Failed Frames
+
+A frame that fails costs its decoding, and the search for the next header goes on one byte later. In damaged audio that is rare. A crafted stream can hold a header every few bytes, each leading to a long decode of the same bytes. One `Read` would then take minutes for a file of a few megabytes.
+
+The decoder counts the work on failed frames in bytes read and samples decoded. Bytes that it moves past and frames that decode make up for that work. The first 16 million units cost nothing, which real damage does not reach. Above that, the decoder passes over bytes without looking for a header until they have made up for the work. The time a stream takes is then in proportion to its size. The count starts again with every move in a file. Work in one part of the file then never costs a frame in another.
 
 ### Buffering
 
-The buffer is a `bytes.Buffer` that holds the bytes from the start of the current frame. Each read has room for at least 32 KiB. The buffer moves its bytes to the front when they and the next read fill at most half of it, and doubles otherwise. The cost of moving stays in proportion to the bytes read.
+The buffer is a `bytes.Buffer` that holds the bytes from the start of the current frame. A read asks for at most 32 KiB, or for as many bytes as the buffer holds when that is more. A long frame then takes few reads, and a seek reads little that it does not use. The buffer moves its bytes to the front when they and the next read fill at most half of it, and doubles otherwise. The cost of moving stays in proportion to the bytes read.
 
-Damage can make a frame look endless. The decoder gives a frame up once it holds 16 MiB, the largest frame size that STREAMINFO can state. The samples of a frame take at most 4 MiB, which is 65,535 samples of 8 channels. Once the first frames have sized both, decoding allocates nothing.
+Damage can make a frame look endless. The decoder gives a frame up once it holds 16 MiB, the largest frame size that STREAMINFO can state. The samples of a frame take at most 4 MiB, which is 65,535 samples of 8 channels. A decoder that has moved with `Seek` holds those of two frames. Silence is only a count. Once the first frames have sized both, decoding allocates nothing.
 
 ## Conformance
 
-`internal/conformance` lists the files of the FLAC decoder testbench and fetches them. Its test decodes each one and compares the MD5 of the samples. [Conformance](conformance.md) describes the measurement and has the results.
+`internal/conformance` lists the files of the FLAC decoder testbench and fetches them. Its test decodes each one, compares the MD5 of the samples and checks the length and seeks. [Conformance](conformance.md) describes the measurement and has the results.

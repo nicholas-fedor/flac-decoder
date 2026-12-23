@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +26,14 @@ import (
 
 // resultsPath is the document that records the results.
 const resultsPath = "../../docs/conformance.md"
+
+// What the test compares after seeks.
+const (
+	// seeks is the number of seeks in each file.
+	seeks = 16
+	// window is the number of samples of each channel that are compared after a seek.
+	window = 5000
+)
 
 // The markers around the results in the document.
 const (
@@ -104,6 +113,8 @@ func measure(t *testing.T, file conformance.File, data []byte) (string, bool) {
 		decoder, err := flac.OpenStream(t.Context(), bytes.NewReader(stream))
 		require.NoError(t, err)
 
+		checkSeeks(t, stream)
+
 		info := decoder.Info()
 		sum, samples, err := flactest.Digest(decoder.Read, info.Channels, info.BitDepth)
 		result := "exact"
@@ -121,6 +132,49 @@ func measure(t *testing.T, file conformance.File, data []byte) (string, bool) {
 	}
 
 	return rows.String(), exact
+}
+
+// checkSeeks checks that the length of a file is where a decode from its start ends, and that seeks
+// give the samples of that decode.
+func checkSeeks(t *testing.T, stream []byte) {
+	t.Helper()
+
+	decoder, err := flac.Open(t.Context(), bytes.NewReader(stream))
+	require.NoError(t, err)
+
+	length, known := decoder.Len()
+	require.True(t, known)
+
+	channels, step := decoder.Info().Channels, (length-decoder.Position())/seeks
+	buffer := make([]int32, window*channels)
+	parts := map[int64][]int32{}
+
+	for target := decoder.Position(); err == nil; {
+		if at := decoder.Position(); at >= target {
+			target = at + step
+
+			var read int
+
+			part := make([]int32, window*channels)
+			read, err = decoder.Read(part)
+			parts[at] = part[:read]
+
+			continue
+		}
+
+		_, err = decoder.Read(buffer[:min(window, target-decoder.Position())*int64(channels)])
+	}
+
+	assert.Equal(t, length, decoder.Position())
+
+	// The order of a map differs in every run, so the seeks go both ways over any distance.
+	for target, part := range parts {
+		require.NoError(t, decoder.Seek(t.Context(), target))
+		assert.Equal(t, target, decoder.Position())
+
+		read, _ := decoder.Read(buffer)
+		assert.True(t, slices.Equal(part, buffer[:read]), "the samples differ after a seek to %d", target)
+	}
 }
 
 // split cuts a file into the runs of frames of the same format. The first run has the metadata.

@@ -72,6 +72,36 @@ var (
 	brokenStream = slices.Concat([]byte(flactest.Marker), infoBlock.Bytes(), frameHead)
 )
 
+// TestFindMarker checks where the marker of a stream is found, and where the search of a longer window
+// starts again when it is not. A marker with anything but STREAMINFO after it does not count.
+func TestFindMarker(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		window string
+		at     int
+		found  bool
+	}{
+		{"", 0, false},
+		{"fLaC\x00\x00\x00\x22", 0, true},
+		{"ffLafLaC\x80\x00\x00\x22fLaC", 4, true},
+		{"fLaC\x00\x00\x00\x00fLaC\x00\x00\x00\x22", 8, true},
+		{"other fLaC\x00\x00\x00", 6, false},
+		{"fLaC\x00\x00\x00\x00", 5, false},
+		{"fLaC\x04\x00\x00\x22 other", 11, false},
+		{"other bytes", 8, false},
+		{"other fLa", 6, false},
+		{"other fLf", 6, false},
+		{"fL", 0, false},
+	}
+
+	for _, tt := range tests {
+		at, found := FindMarker([]byte(tt.window))
+		assert.Equal(t, tt.at, at, tt.window)
+		assert.Equal(t, tt.found, found, tt.window)
+	}
+}
+
 // TestReadReaders reads one stream through readers that seek, do not seek, fail to seek and return
 // one byte at a time. Each must give the same blocks and stop at the first byte of the audio.
 func TestReadReaders(t *testing.T) {

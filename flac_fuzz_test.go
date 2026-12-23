@@ -5,10 +5,9 @@ package flac
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"io"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 	"testing/iotest"
@@ -19,8 +18,13 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
-// maxBytewise is the size of the largest stream that the fuzz target also reads one byte at a time.
-const maxBytewise = 1 << 12
+// Limits of what the fuzz targets do with one input.
+const (
+	// maxBytewise is the size of the largest stream that is also read one byte at a time.
+	maxBytewise = 1 << 12
+	// maxGroups is the most samples of each channel that a seek is compared over.
+	maxGroups = 1 << 12
+)
 
 // FuzzRead checks that any stream decodes to its end in whole groups of samples within the bit
 // depth, and to the same samples when it comes one byte at a time.
@@ -28,13 +32,7 @@ const maxBytewise = 1 << 12
 // The seed corpus holds the fixtures and small streams with stereo, junk, damage and a change of
 // format.
 func FuzzRead(f *testing.F) {
-	names, err := filepath.Glob("testdata/*.flac")
-	require.NoError(f, err)
-	require.NotEmpty(f, names)
-
-	for _, name := range names {
-		data, err := os.ReadFile(name)
-		require.NoError(f, err)
+	for _, data := range fixtures(f) {
 		f.Add(data)
 	}
 
@@ -76,5 +74,59 @@ func FuzzRead(f *testing.F) {
 		again, endAgain := readAll(t, decoder, info.Channels)
 		assert.Equal(t, end, endAgain)
 		assert.Equal(t, samples, again)
+	})
+}
+
+// FuzzSeek checks that any file opens or fails, and that every seek within its length ends. In a file
+// whose numbers go up, a seek gives what is left of a decode from the start.
+//
+// The seed corpus holds the fixtures and small files with a seek table, damage, a gap and a cut.
+func FuzzSeek(f *testing.F) {
+	for _, data := range fixtures(f) {
+		f.Add(data, uint32(1000))
+	}
+
+	made := fixedStream(50, 2, 8, 20)
+	point := flactest.SeekPoint{Sample: 40, Offset: uint64(2 * len(made.frames[0])), BlockSize: 20}
+
+	f.Add(append(seekTable(point), made.from(0)...), uint32(70))
+	f.Add(slices.Concat(fixedInfo(20, 200), made.frames[0], damaged(made.frames[1]), made.from(4)), uint32(50))
+	f.Add(slices.Concat(streamInfo(44100, 2, 16), made.from(1)[:300]), uint32(30))
+
+	f.Fuzz(func(t *testing.T, data []byte, place uint32) {
+		decoder, err := Open(t.Context(), bytes.NewReader(data))
+		if err != nil {
+			require.Nil(t, decoder)
+
+			return
+		}
+
+		length, known := decoder.Len()
+		require.True(t, known)
+		require.GreaterOrEqual(t, length, int64(0))
+
+		indexes, samples, err := decodeGroups(decoder, maxGroups)
+		require.True(t, err == nil || decoder.end != nil, "%v", err)
+
+		rising := slices.IsSortedFunc(indexes, func(after, before int64) int { return cmp.Compare(after, before+1) })
+		target := int64(place) % (length + 1)
+
+		require.NoError(t, decoder.Seek(t.Context(), target))
+		require.GreaterOrEqual(t, decoder.Position(), int64(0))
+
+		next, _ := slices.BinarySearch(indexes, target)
+
+		// A seek point can lead to a frame inside the audio of another one.
+		if !rising || decoder.seekTable != nil || next == len(indexes) {
+			return
+		}
+
+		channels := decoder.Info().Channels
+		want := samples[next*channels:]
+		got := make([]int32, len(want))
+
+		read, err := decoder.Read(got)
+		require.True(t, err == nil || decoder.end != nil, "%v", err)
+		assert.Equal(t, want, got[:read])
 	})
 }

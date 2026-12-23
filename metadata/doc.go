@@ -12,6 +12,8 @@
 // content, or only blocks of the types it is given. It steps over the others by seeking when the
 // reader can seek, so reading the tags of a file does not load its pictures.
 //
+// A stream can come after bytes that are not part of it. [FindMarker] finds where it starts.
+//
 // # Tags
 //
 // A [VorbisComment] holds the tags as fields in the order of the file, repeated names included.

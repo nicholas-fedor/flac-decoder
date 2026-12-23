@@ -92,7 +92,9 @@ Samples are interleaved `int32` values:
 - `Read` only returns whole groups, so the buffer needs room for at least one. A smaller one gives `io.ErrShortBuffer`.
 - Values keep the stream's bit depth. 16-bit audio runs from -32,768 to 32,767.
 
-A stream that ends inside a frame gives `io.ErrUnexpectedEOF` after the last whole frame. The decoder does not close the reader you pass it.
+A stream that ends inside a frame, or before the length in its STREAMINFO, gives `io.ErrUnexpectedEOF` in place of `io.EOF`. You still get everything before the cut. Without that length, a stream that was cut between two frames looks complete and gives `io.EOF`.
+
+The decoder does not close the reader you pass it.
 
 ### Decoding a File
 
@@ -111,6 +113,30 @@ if err != nil {
     return err
 }
 ```
+
+Seeks land on the exact sample, with or without a seek table. The length comes from the audio itself, so it is right even when the metadata is not.
+
+### Handling Damage
+
+Damage never ends a stream. Frames are numbered, so the whole ones show where others are damaged or missing. Those become silence of the same length, and the audio after them stays in time. `Stats` says what the damage cost:
+
+```go
+stats := decoder.Stats()
+
+if stats.Silenced > 0 {
+    log.Printf("%d of %d samples were damaged", stats.Silenced, decoder.Position())
+}
+```
+
+- `Frames` counts the frames decoded.
+- `Resyncs` counts the times the decoder passed over bytes to find the next frame.
+- `Silenced` counts the samples replaced by silence, with each group of channels as one.
+
+Some gaps give less silence or none:
+
+- One gap gives at most 5 seconds and at most 50 blocks of silence. After a longer one, `Position` jumps ahead.
+- Before the first whole frame, silence needs STREAMINFO and a gap within those limits. The stream otherwise starts at that frame.
+- After the last whole frame, only damaged frames with a whole header give silence. Nothing shows how many others are missing.
 
 ### Converting Samples
 

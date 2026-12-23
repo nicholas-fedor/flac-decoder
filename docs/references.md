@@ -15,6 +15,9 @@ These are the sources behind the decoder. [Provenance](provenance.md) says which
 | Name | Source | Licence |
 | --- | --- | --- |
 | libFLAC | <https://github.com/xiph/flac>, src/libFLAC | BSD-3-Clause |
+| dr_flac | <https://github.com/mackron/dr_libs>, dr_flac.h | Public domain or MIT-0 |
+| FFmpeg | <https://github.com/FFmpeg/FFmpeg>, libavcodec/flac_parser.c and libavformat/flacdec.c | LGPL-2.1-or-later. Studied only |
+| Symphonia | <https://github.com/pdeljanov/Symphonia>, symphonia-bundle-flac | MPL-2.0. Studied only |
 
 ## Test Files
 

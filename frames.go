@@ -1,0 +1,286 @@
+// Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
+// SPDX-License-Identifier: Apache-2.0
+
+package flac
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"io"
+
+	"github.com/nicholas-fedor/flac-decoder/frame"
+)
+
+// crcWidth is the number of bits in the CRC-16 that ends a frame.
+const crcWidth = 16
+
+// Limits of the work on frames that fail. The unit is one byte read or one sample of one channel.
+// Real damage stays far below them. Without them, a crafted stream could make the decoder read the
+// same bytes over and over.
+const (
+	// maxWaste is the work that costs nothing. It is enough for 2,000 stereo frames of 4,096 samples
+	// in a row.
+	maxWaste = 1 << 24
+	// wastePerByte is the work that each byte passed over makes up for.
+	wastePerByte = 8
+)
+
+// errDamaged means that the bytes after a header are not a whole frame.
+var errDamaged = errors.New("damaged frame")
+
+// accept takes a whole frame as the next one of the stream.
+//
+// A frame whose audio differs in kind from that of the frames before it ends the stream.
+//
+// Parameters:
+//   - header: the frame's header.
+func (d *Decoder) accept(header frame.Header) {
+	info := infoOf(header)
+
+	if d.info.Channels == 0 {
+		d.info = info
+		d.position.guess(header, d.streamInfo)
+	}
+
+	if info != d.info {
+		d.block.drop()
+
+		d.block.silence, d.end = d.position.finish(), io.EOF
+
+		return
+	}
+
+	d.block.silence = d.position.pass(header)
+}
+
+// advance moves to the next samples that Read gives. No samples are left when the stream has ended.
+//
+// Parameters:
+//   - ctx: cancels the search for the next frame.
+//
+// Returns:
+//   - error: a read or seek error, or the context's error.
+func (d *Decoder) advance(ctx context.Context) error {
+	resynced := false
+
+	for d.block.left() == 0 || d.position.next <= d.from {
+		after := d.current + d.size
+
+		err := d.nextFrame(ctx, unknown)
+		if err != nil || d.block.left() == 0 {
+			return err
+		}
+
+		resynced = d.current > after
+	}
+
+	d.block.skip(max(d.from-d.Position(), 0))
+
+	d.from = 0
+
+	d.stats.Silenced += d.block.silence
+
+	if d.end == nil {
+		d.stats.Frames++
+	}
+
+	if resynced {
+		d.stats.Resyncs++
+	}
+
+	return nil
+}
+
+// charge counts the work on a frame that failed. Once it is over its limit, the search for the next
+// frame leaves out the bytes that make up for it.
+//
+// Parameters:
+//   - header: the frame's header.
+func (d *Decoder) charge(header frame.Header) {
+	d.waste += int64(header.BlockSize*header.Channels + d.reader.Offset())
+
+	skipped := min((d.waste-maxWaste)/wastePerByte, int64(d.source.buffer.Len()-1))
+	if skipped > 0 {
+		d.source.pass(int(skipped))
+
+		d.waste -= skipped * wastePerByte
+	}
+}
+
+// decodeFrame decodes the frame that the unused bytes start with into the block, and moves past it.
+//
+// Parameters:
+//   - header: the frame's header.
+//
+// Returns:
+//   - error: [io.ErrUnexpectedEOF] when the stream ends inside the frame, an error for damage, or a
+//     read error, after which the frame can be decoded again.
+func (d *Decoder) decodeFrame(header frame.Header) error {
+	err := d.readFrame(header)
+	if err == nil {
+		d.current, d.size = d.source.offset, int64(d.reader.Offset())
+		d.largest = max(d.largest, d.size)
+		d.source.pass(d.reader.Offset())
+
+		// Work that gave samples makes up for work that gave none.
+		d.waste = max(d.waste-d.size*wastePerByte-int64(header.BlockSize*header.Channels), 0)
+
+		return nil
+	}
+
+	d.block.drop()
+
+	if errors.Is(err, errRead) {
+		return err
+	}
+
+	d.charge(header)
+
+	// A frame of another format is none of the stream's.
+	if infoOf(header) == d.info {
+		d.position.miss(header)
+	}
+
+	// Damage can also lead the decoding of a whole frame past the end of the stream.
+	if errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+
+	return errDamaged
+}
+
+// finish ends the stream, after silence for the damaged frames that no whole frame follows.
+//
+// Parameters:
+//   - end: [io.EOF], or [io.ErrUnexpectedEOF] when the stream ends inside a frame.
+func (d *Decoder) finish(end error) {
+	d.block.silence = d.position.finish()
+
+	// Only the length in STREAMINFO shows that a stream was cut between two frames. It says nothing of
+	// a stream whose numbers start again.
+	if d.position.opening == 0 && d.position.next < d.streamInfo.Samples {
+		end = io.ErrUnexpectedEOF
+	}
+
+	d.end = end
+}
+
+// nextFrame decodes the next whole frame into the block, with silence for the samples that the stream
+// lacks before it.
+//
+// Bytes that are not a whole frame are passed over. When no whole frame is left, the stream ends and
+// the block holds only the silence for damaged frames.
+//
+// Parameters:
+//   - ctx: cancels the search for the frame.
+//   - until: the offset in the stream before which the frame has to start.
+//
+// Returns:
+//   - error: a read or seek error, or the context's error.
+func (d *Decoder) nextFrame(ctx context.Context, until int64) error {
+	d.block.drop()
+
+	if d.end != nil {
+		return nil //nolint:nilerr // The end of the stream is no failure.
+	}
+
+	end := io.EOF
+
+	for {
+		header, err := d.nextHeader(ctx, until)
+		if err == nil {
+			err = d.decodeFrame(header)
+		}
+
+		switch {
+		case err == nil:
+			d.accept(header)
+
+			return nil
+		case errors.Is(err, errRead):
+			// A stream can fail with the errors that mark its end below.
+			return err
+		case errors.Is(err, io.EOF):
+			d.finish(end)
+
+			return nil
+		case errors.Is(err, io.ErrUnexpectedEOF):
+			end = io.ErrUnexpectedEOF
+		case !errors.Is(err, errDamaged):
+			return err
+		default:
+		}
+
+		d.source.pass(1)
+	}
+}
+
+// nextHeader moves to the next frame header.
+//
+// Parameters:
+//   - ctx: cancels the search.
+//   - until: the offset in the stream before which the header has to start.
+//
+// Returns:
+//   - frame.Header: the header, with what it leaves to STREAMINFO.
+//   - error: [io.EOF] when no header is left, [io.ErrUnexpectedEOF] when the stream ends inside one, a
+//     read or seek error, or the context's error.
+func (d *Decoder) nextHeader(ctx context.Context, until int64) (frame.Header, error) {
+	header, err := d.source.findHeader(ctx, until)
+	if err != nil {
+		return header, err
+	}
+
+	header.SampleRate = cmp.Or(header.SampleRate, d.streamInfo.SampleRate)
+	header.BitDepth = cmp.Or(header.BitDepth, d.streamInfo.BitDepth)
+
+	return header, nil
+}
+
+// readFrame decodes a frame into the block and checks it.
+//
+// Parameters:
+//   - header: the frame's header.
+//
+// Returns:
+//   - error: why the bytes are not a whole frame, [io.EOF] when the stream ends inside it, or a read
+//     error.
+func (d *Decoder) readFrame(header frame.Header) error {
+	// Neither the header nor STREAMINFO gives the bit depth.
+	if header.BitDepth == 0 {
+		return errDamaged
+	}
+
+	d.reader.Reset(d.source.buffer.Bytes(), header.Size, &d.source)
+
+	err := d.block.decode(&d.reader, header)
+	if err != nil {
+		return err
+	}
+
+	d.reader.Align()
+	d.reader.Unsigned(crcWidth)
+
+	err = d.reader.Err()
+	if err != nil {
+		return err //nolint:wrapcheck // The caller tells the errors apart and drops them.
+	}
+
+	if !frame.CheckCRC(d.source.buffer.Bytes()[:d.reader.Offset()]) {
+		return errDamaged
+	}
+
+	return nil
+}
+
+// infoOf returns the format of a frame.
+//
+// Parameters:
+//   - header: the frame's header, with what STREAMINFO fills in.
+//
+// Returns:
+//   - Info: the format.
+func infoOf(header frame.Header) Info {
+	return Info{SampleRate: header.SampleRate, Channels: header.Channels, BitDepth: header.BitDepth}
+}

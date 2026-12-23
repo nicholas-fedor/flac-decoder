@@ -4,6 +4,7 @@
 package metadata
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -53,6 +54,41 @@ const (
 	bufferGrowth = 4
 )
 
+// FindMarker finds the marker that starts a stream in window.
+//
+// Other bytes can come before a stream. A program that expects them can search for the marker and
+// give [Read] the stream from there. Other data can hold the same four bytes, as an MP4 file does, so
+// the header of a STREAMINFO block has to follow them.
+//
+// Parameters:
+//   - window: the bytes to search.
+//
+// Returns:
+//   - int: the offset of the marker, or else the offset where a search of a longer window starts
+//     again.
+//   - bool: whether the marker was found.
+func FindMarker(window []byte) (int, bool) {
+	for at := 0; ; at += len(marker) {
+		skipped := bytes.Index(window[at:], []byte(marker))
+		if skipped < 0 {
+			// The window can end inside the marker.
+			return max(len(window)-len(marker)+1, at), false
+		}
+
+		at += skipped
+
+		head := window[at+len(marker):]
+		if len(head) < blockHeaderSize {
+			return at, false
+		}
+
+		// STREAMINFO has type 0, so without the last-block flag only the size is left.
+		if binary.BigEndian.Uint32(head)&^(1<<lastShift) == streamInfoSize {
+			return at, true
+		}
+	}
+}
+
 // Read reads the metadata blocks at the start of a stream.
 //
 // It steps over ID3v2 tags before the stream's marker, and over blocks of types it is not asked for.
@@ -79,7 +115,7 @@ func Read(r io.Reader, types ...Type) (Blocks, error) {
 
 	source := input{reader: r, head: nil}
 
-	err := source.findMarker()
+	err := source.readMarker()
 	if err != nil {
 		blocks.Excess = source.head
 
@@ -160,11 +196,41 @@ func (i *input) extendHead(size int) error {
 	return readError(err)
 }
 
-// findMarker reads the stream's marker and the ID3v2 tags before it.
+// header reads a block header.
+//
+// Returns:
+//   - blockHeader: the header.
+//   - error: [ErrMalformed] for the forbidden type, [io.ErrUnexpectedEOF], or an error from the
+//     reader.
+func (i *input) header() (blockHeader, error) {
+	var none blockHeader
+
+	err := i.extendHead(blockHeaderSize)
+	if err != nil {
+		return none, err
+	}
+
+	word := binary.BigEndian.Uint32(i.head)
+	parsed := blockHeader{
+		size: int64(word & sizeBits),
+		kind: Type(word >> typeShift & typeBits),
+		last: word>>lastShift == 1,
+	}
+
+	if parsed.kind == typeForbidden {
+		return none, fmt.Errorf("metadata block of type %d: %w", typeForbidden, ErrMalformed)
+	}
+
+	i.head = i.head[:0]
+
+	return parsed, nil
+}
+
+// readMarker reads the stream's marker and the ID3v2 tags before it.
 //
 // Returns:
 //   - error: [ErrNoMarker] when something else comes first, or an error from the reader.
-func (i *input) findMarker() error {
+func (i *input) readMarker() error {
 	for {
 		err := i.extendHead(len(marker))
 		if errors.Is(err, io.ErrUnexpectedEOF) {
@@ -202,36 +268,6 @@ func (i *input) findMarker() error {
 			return err
 		}
 	}
-}
-
-// header reads a block header.
-//
-// Returns:
-//   - blockHeader: the header.
-//   - error: [ErrMalformed] for the forbidden type, [io.ErrUnexpectedEOF], or an error from the
-//     reader.
-func (i *input) header() (blockHeader, error) {
-	var none blockHeader
-
-	err := i.extendHead(blockHeaderSize)
-	if err != nil {
-		return none, err
-	}
-
-	word := binary.BigEndian.Uint32(i.head)
-	parsed := blockHeader{
-		size: int64(word & sizeBits),
-		kind: Type(word >> typeShift & typeBits),
-		last: word>>lastShift == 1,
-	}
-
-	if parsed.kind == typeForbidden {
-		return none, fmt.Errorf("metadata block of type %d: %w", typeForbidden, ErrMalformed)
-	}
-
-	i.head = i.head[:0]
-
-	return parsed, nil
 }
 
 // skip moves past bytes of the stream.

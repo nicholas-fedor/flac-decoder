@@ -21,5 +21,11 @@ Each part of the decoder gets a row here in the change that adds it. The row nam
 | `internal/subframe`: a first partition with no residual | libFLAC, src/libFLAC/stream_decoder.c (`read_residual_partitioned_rice_`) |
 | Root package: stereo and the extra bit of a difference | RFC 9639, section 4.2 |
 | Root package: rejecting samples outside the bit depth | libFLAC, src/libFLAC/stream_decoder.c (`read_frame_`) |
+| Root package: what the coded numbers count | RFC 9639, sections 9.1.5 and 11 and appendix B.1. Frames with numbers in a row, from FFmpeg, libavcodec/flac_parser.c |
+| Root package: silence for gaps and its limits | libFLAC, src/libFLAC/stream_decoder.c (`read_frame_`) |
+| Root package and `metadata`: the marker after other bytes | RFC 9639, section 8.2. libFLAC, src/libFLAC/stream_decoder.c (`find_metadata_`) |
+| Root package: the length from the last frame | libFLAC, src/libFLAC/stream_decoder.c (`FLAC__stream_decoder_find_total_samples`) |
+| Root package: seeking | RFC 9639, sections 8.5 and 11. libFLAC, src/libFLAC/stream_decoder.c (`seek_to_absolute_sample_`). dr_flac (`drflac__seek_to_approximate_flac_frame_to_byte`), which trusts only whole frames |
+| Root package: the limit of the work on failed frames | RFC 9639, section 11. FFmpeg, libavcodec/flac_parser.c, and Symphonia, symphonia-bundle-flac/src/parser.rs, which both limit the headers they try for one frame |
 | `internal/conformance`: the list of files | FLAC decoder testbench, commit `aa7b0c6` |
 | `internal/conformance`: the MD5 of the audio that a file does not hold | Computed from the output of libFLAC 1.5.0 |

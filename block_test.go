@@ -29,7 +29,7 @@ func decodeBlock(t *testing.T, data []byte, bitDepth int) (*block, error) {
 	header.BitDepth = bitDepth
 
 	reader := new(bits.Reader)
-	reader.Reset(data, header.Size, &source{reader: nil, err: io.EOF, buffer: bytes.Buffer{}})
+	reader.Reset(data, header.Size, newSource(bytes.NewReader(nil)))
 
 	decoded := new(block)
 
@@ -123,12 +123,12 @@ func TestInterleave(t *testing.T) {
 
 	for _, size := range []int{3, 11, 5, 100} {
 		dst := make([]int32, size)
-		got = append(got, dst[:decoded.interleave(dst)]...)
+		got = append(got, dst[:decoded.interleave(dst, 3)]...)
 	}
 
 	assert.Equal(t, made.interleaved(), got)
 	assert.Zero(t, decoded.left())
-	assert.Zero(t, decoded.interleave(make([]int32, 3)))
+	assert.Zero(t, decoded.interleave(make([]int32, 3), 3))
 }
 
 // TestDrop checks that a dropped block has nothing left.
@@ -137,7 +137,7 @@ func TestDrop(t *testing.T) {
 
 	decoded, err := decodeBlock(t, noise(4, 2, 10, 16).frame(0), 16)
 	require.NoError(t, err)
-	assert.Equal(t, 10, decoded.left())
+	assert.Equal(t, int64(10), decoded.left())
 
 	decoded.drop()
 	assert.Zero(t, decoded.left())

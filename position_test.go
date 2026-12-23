@@ -1,0 +1,106 @@
+// Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
+// SPDX-License-Identifier: Apache-2.0
+
+package flac
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/nicholas-fedor/flac-decoder/frame"
+	"github.com/nicholas-fedor/flac-decoder/metadata"
+)
+
+// numbered returns the header of a frame.
+func numbered(number int64, blockSize int, variable bool) frame.Header {
+	return frame.Header{
+		Number: number, SampleRate: 44100, BlockSize: blockSize, Channels: 2, BitDepth: 16, Size: 8,
+		Decorrelation: frame.Independent, Variable: variable,
+	}
+}
+
+// TestPosition follows the numbers of frames in a row and checks what each one says of the samples
+// before it.
+func TestPosition(t *testing.T) {
+	t.Parallel()
+
+	// met is a frame, the samples missing before it and the index after it.
+	type met struct {
+		number        int64
+		blockSize     int
+		missing, next int64
+	}
+
+	tests := []struct {
+		name     string
+		variable bool
+		smallest int
+		largest  int
+		start    int64
+		frames   []met
+	}{
+		{"fixed", false, 100, 100, 0, []met{{0, 100, 0, 100}, {1, 100, 0, 200}, {4, 100, 200, 500}, {5, 7, 0, 507}}},
+		{"variable", true, 16, 100, 0, []met{{0, 100, 0, 100}, {100, 50, 0, 150}, {170, 30, 20, 200}}},
+		{"old variable", false, 16, 100, 0, []met{{0, 100, 0, 100}, {100, 50, 0, 150}, {170, 30, 20, 200}}},
+		{"old variable without STREAMINFO", false, 0, 0, 0, []met{{0, 100, 0, 100}, {100, 50, 0, 150}, {170, 30, 20, 200}}},
+		{"first frame lost", false, 100, 100, 0, []met{{1, 100, 100, 200}, {2, 100, 0, 300}}},
+		{"only the last frame", false, 100, 100, 0, []met{{3, 40, 300, 340}}},
+		{"joined", false, 0, 0, unknown, []met{{7, 100, 0, 800}, {8, 100, 0, 900}, {10, 100, 100, 1100}}},
+		{"wrong STREAMINFO", false, 20, 20, 0, []met{{0, 100, 0, 100}, {2, 100, 100, 300}}},
+		{"wrong STREAMINFO when joined", false, 200, 200, unknown, []met{{7, 100, 0, 1500}, {8, 100, 0, 900}}},
+		{"frame numbers that STREAMINFO denies", false, 16, 100, 0, []met{{0, 100, 0, 100}, {3, 100, 200, 400}}},
+		{"blocks of one sample", false, 1, 1, 0, []met{{0, 1, 0, 1}, {1, 1, 0, 2}, {5, 1, 3, 6}}},
+		{"numbers that start again", false, 100, 100, 0, []met{{0, 100, 0, 100}, {1, 100, 0, 200}, {0, 30, 0, 30}, {1, 30, 0, 60}, {3, 30, 30, 120}}},
+		{"numbers that start again midway", false, 100, 100, 0, []met{{8, 100, 800, 900}, {9, 100, 0, 1000}, {4, 30, 0, 430}, {5, 30, 0, 180}, {7, 30, 30, 240}}},
+		{"last frame twice", false, 100, 100, 0, []met{{0, 100, 0, 100}, {1, 100, 0, 200}, {2, 40, 0, 240}, {2, 40, 0, 240}}},
+		{"old variable frame twice", false, 16, 100, 0, []met{{0, 100, 0, 100}, {100, 50, 0, 150}, {100, 50, 0, 150}, {150, 30, 0, 180}, {200, 9, 20, 209}}},
+		{"gap as long as a block", false, 16, 16, 0, []met{{0, 16, 0, 16}, {16, 16, 0, 32}, {17, 16, 0, 288}, {20, 16, 32, 336}}},
+		{"later gap as long as a block", false, 16, 16, 0, []met{{0, 16, 0, 16}, {1, 16, 0, 32}, {17, 16, 240, 288}, {18, 16, 0, 304}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var (
+				place position
+				info  metadata.StreamInfo
+			)
+
+			info.MinBlockSize, info.MaxBlockSize = tt.smallest, tt.largest
+
+			place.moveTo(tt.start)
+			place.guess(numbered(tt.frames[0].number, tt.frames[0].blockSize, tt.variable), info)
+
+			for _, want := range tt.frames {
+				missing := place.pass(numbered(want.number, want.blockSize, tt.variable))
+				assert.Equal(t, want, met{want.number, want.blockSize, missing, place.next})
+			}
+		})
+	}
+}
+
+// TestMaxSilence checks which of the two limits of a silence holds, and which block size counts.
+func TestMaxSilence(t *testing.T) {
+	t.Parallel()
+
+	noRate := numbered(0, 4096, false)
+	noRate.SampleRate = 0
+
+	tests := []struct {
+		name         string
+		last, header frame.Header
+		want         int64
+	}{
+		{"blocks", numbered(0, 4096, false), numbered(1, 16, false), 50 * 4096},
+		{"seconds", numbered(0, 16384, false), numbered(1, 16, false), 5 * 44100},
+		{"no sample rate", noRate, noRate, 50 * 4096},
+		{"no frame before", numbered(0, 0, false), numbered(1, 16, false), 50 * 16},
+	}
+
+	for _, tt := range tests {
+		place := position{last: tt.last, lost: numbered(0, 0, false), next: 0, step: 1, opening: 0, settled: true}
+		assert.Equal(t, tt.want, place.maxSilence(tt.header), tt.name)
+	}
+}

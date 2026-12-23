@@ -4,6 +4,7 @@
 package flac_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -81,4 +82,75 @@ func ExampleDecoder_Info() {
 
 	fmt.Printf("%d Hz, %d channels, %d bits\n", info.SampleRate, info.Channels, info.BitDepth)
 	// Output: 48000 Hz, 6 channels, 16 bits
+}
+
+// ExampleDecoder_Seek opens a file, moves to its middle and decodes one sample of each channel.
+func ExampleDecoder_Seek() {
+	file, err := os.Open("testdata/stereo-16.flac")
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	defer file.Close()
+
+	decoder, err := flac.Open(context.Background(), file)
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	length, _ := decoder.Len()
+
+	err = decoder.Seek(context.Background(), length/2)
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	group := make([]int32, decoder.Info().Channels)
+
+	_, err = decoder.Read(group)
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	fmt.Println(length, decoder.Position(), group)
+	// Output: 22050 11026 [-123 12985]
+}
+
+// ExampleDecoder_Stats decodes a file with a damaged byte and prints what the damage cost.
+func ExampleDecoder_Stats() {
+	data, err := os.ReadFile("testdata/stereo-16.flac")
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	data[len(data)/2] ^= 0xff
+
+	decoder, err := flac.OpenStream(context.Background(), bytes.NewReader(data))
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	for buffer := make([]int32, 4096*decoder.Info().Channels); err == nil; {
+		_, err = decoder.Read(buffer)
+	}
+
+	stats := decoder.Stats()
+
+	fmt.Println(err)
+	fmt.Printf("%d frames, %d resyncs, %d samples silenced\n", stats.Frames, stats.Resyncs, stats.Silenced)
+	// Output:
+	// EOF
+	// 5 frames, 1 resyncs, 4096 samples silenced
 }
