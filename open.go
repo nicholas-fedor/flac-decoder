@@ -107,7 +107,7 @@ func (d *Decoder) rewind(ctx context.Context) error {
 
 	d.moveTo(d.audio)
 
-	err := d.advance(ctx, 0)
+	err := d.advance(ctx, -1)
 
 	d.first = d.current
 

@@ -162,7 +162,8 @@ func TestSeek(t *testing.T) {
 	}
 }
 
-// TestSeekStats checks that the frames that a seek decodes on its way are not counted.
+// TestSeekStats checks that what a seek passes over on its way is not counted, wherever it starts. Silence
+// that it leads into is.
 func TestSeekStats(t *testing.T) {
 	t.Parallel()
 
@@ -176,8 +177,19 @@ func TestSeekStats(t *testing.T) {
 	require.NoError(t, decoder.Seek(t.Context(), 100*500+3))
 	assert.Equal(t, Stats{Frames: 2, Resyncs: 0, Silenced: 0}, decoder.Stats())
 
+	for at, start := range []int64{0, 150, 199, 201, 250} {
+		require.NoError(t, decoder.Seek(t.Context(), start*500))
+		require.NoError(t, decoder.Seek(t.Context(), 201*500+3))
+		assert.Equal(t, Stats{Frames: int64(4 + 2*at), Resyncs: 0, Silenced: 0}, decoder.Stats(), "from frame %d", start)
+	}
+
 	require.NoError(t, decoder.Seek(t.Context(), 200*500+100))
-	assert.Equal(t, Stats{Frames: 3, Resyncs: 1, Silenced: 400}, decoder.Stats())
+	assert.Equal(t, Stats{Frames: 13, Resyncs: 1, Silenced: 400}, decoder.Stats())
+
+	// Nothing before the first sample is left out.
+	decoder, err = Open(t.Context(), bytes.NewReader(append(make([]byte, 99), made.from(0)...)))
+	require.NoError(t, err)
+	assert.Equal(t, Stats{Frames: 1, Resyncs: 1, Silenced: 0}, decoder.Stats())
 }
 
 // TestSeekErrors checks which seeks a decoder refuses.

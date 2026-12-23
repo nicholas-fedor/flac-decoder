@@ -221,7 +221,7 @@ func (d *Decoder) Read(dst []int32) (int, error) {
 
 	for len(dst)-decoded >= d.info.Channels {
 		if d.block.left() == 0 {
-			err := d.advance(context.Background(), 0)
+			err := d.advance(context.Background(), -1)
 			if err != nil {
 				return decoded, err
 			}
@@ -285,7 +285,7 @@ func (d *Decoder) Seek(ctx context.Context, sample int64) error {
 
 // Stats returns the counts of what decoding has met since the stream was opened.
 //
-// The frames that a seek decodes before its sample are not counted.
+// What comes before the sample that a seek goes to is not counted.
 //
 // Returns:
 //   - Stats: the counts.

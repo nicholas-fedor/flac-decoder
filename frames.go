@@ -71,7 +71,7 @@ func (d *Decoder) accept(header frame.Header) {
 //
 // Parameters:
 //   - ctx: cancels the search for the next frame.
-//   - from: the index.
+//   - from: the index, or -1 to leave out nothing.
 //
 // Returns:
 //   - error: a read or seek error, or the context's error.
@@ -97,7 +97,9 @@ func (d *Decoder) advance(ctx context.Context, from int64) error {
 		d.stats.Frames++
 	}
 
-	if resynced {
+	// The bytes passed over come before the frame, or before the silence for them. An index after both leaves
+	// them out.
+	if resynced && d.Position()+d.block.silence > from {
 		d.stats.Resyncs++
 	}
 
