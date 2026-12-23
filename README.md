@@ -1,0 +1,183 @@
+<!-- markdownlint-disable MD033 MD041 -->
+<div align="center">
+
+<img src=".github/assets/logo.svg" alt="flac-decoder logo" width="160">
+
+# flac-decoder
+
+[![Go Reference](https://pkg.go.dev/badge/github.com/nicholas-fedor/flac-decoder.svg)](https://pkg.go.dev/github.com/nicholas-fedor/flac-decoder)
+[![Coverage](https://codecov.io/gh/nicholas-fedor/flac-decoder/graph/badge.svg)](https://codecov.io/gh/nicholas-fedor/flac-decoder)
+[![License](https://img.shields.io/github/license/nicholas-fedor/flac-decoder)](LICENSE)
+
+A pure-Go decoder for FLAC, the Free Lossless Audio Codec.
+
+</div>
+
+## Features
+
+- Lossless output at every bit depth
+- Up to 8 channels
+- Sample-exact seeking, with or without a seek table
+- Recovery from corrupt data, with damage statistics
+- Tolerance for streams with wrong or missing metadata
+- Tags, pictures and cue sheets, read without decoding audio
+- No cgo, assembly or dependencies beyond the standard library
+- No allocations per frame
+
+## Supported Formats
+
+| Property | Range |
+| --- | --- |
+| Bit depth | 4 to 32 bits |
+| Channels | 1 to 8 |
+| Sample rate | 1 Hz to 1,048,575 Hz |
+| Block size | Up to 65,535 samples, fixed or variable |
+| Prediction | Fixed orders 0 to 4 and linear orders 1 to 32 |
+| Container | Native FLAC |
+
+These are the full ranges of the format, so streams outside its streamable subset decode too.
+
+## Usage
+
+### Prerequisites
+
+- Requires Go 1.27+.
+
+### Installation
+
+To add the module:
+
+```sh
+go get github.com/nicholas-fedor/flac-decoder
+```
+
+Add the following import:
+
+```go
+import "github.com/nicholas-fedor/flac-decoder"
+```
+
+> [!NOTE]
+> The import path ends in `flac-decoder`, but the package is named `flac`.
+
+### Decoding a Stream
+
+`flac.OpenStream` decodes from any `io.Reader`, such as an HTTP response body. `Read` fills the buffer and returns a bare `io.EOF` after the last sample. In this example, `play` stands in for your audio output.
+
+```go
+decoder, err := flac.OpenStream(ctx, response.Body)
+if err != nil {
+    return err
+}
+
+buffer := make([]int32, 4096*decoder.Info().Channels)
+
+for {
+    read, err := decoder.Read(buffer)
+    play(buffer[:read])
+
+    if errors.Is(err, io.EOF) {
+        return nil
+    }
+
+    if err != nil {
+        return err
+    }
+}
+```
+
+Samples are interleaved `int32` values:
+
+- Each group holds one value per channel, in the stream's channel order.
+- `Read` only returns whole groups, so the buffer needs room for at least one.
+- Values keep the stream's bit depth. 16-bit audio runs from -32,768 to 32,767.
+
+The decoder does not close the reader you pass it.
+
+### Decoding a File
+
+`flac.Open` takes an `io.ReadSeeker`, such as an `*os.File`. It also reports the length in samples and supports seeking. Lengths and positions count each group of channels as one sample.
+
+```go
+decoder, err := flac.Open(ctx, file)
+if err != nil {
+    return err
+}
+
+length, _ := decoder.Len() // Always known for a decoder from flac.Open.
+
+err = decoder.Seek(ctx, length/2)
+if err != nil {
+    return err
+}
+```
+
+### Converting Samples
+
+Many audio APIs expect floating-point PCM. This function scales each value by the stream's bit depth, so that full scale is ±1.
+
+```go
+// toFloat32 appends samples of the given bit depth to pcm as floating-point values.
+func toFloat32(pcm []float32, samples []int32, bitDepth int) []float32 {
+    fullScale := float32(int64(1) << (bitDepth - 1))
+
+    for _, sample := range samples {
+        pcm = append(pcm, float32(sample)/fullScale)
+    }
+
+    return pcm
+}
+```
+
+## API
+
+| Method | Does |
+| --- | --- |
+| `Info` | Returns the sample rate, channel count and bit depth |
+| `Read` | Decodes the next samples into a buffer |
+| `Len` | Returns the length in samples, for a decoder from `flac.Open` |
+| `Seek` | Moves to any sample, for a decoder from `flac.Open` |
+| `Position` | Returns the index of the next sample `Read` returns |
+| `Stats` | Returns the frame count and counts of the damage the decoder recovered from |
+
+Besides errors from the reader and the context, the package returns these sentinel errors. Check for them with `errors.Is`, since `Seek` wraps `ErrOutOfRange`.
+
+| Error | Returned when |
+| --- | --- |
+| `ErrNoStream` | `Open` or `OpenStream` finds no FLAC stream |
+| `ErrNotSeekable` | `Seek` is called on a decoder from `flac.OpenStream` |
+| `ErrOutOfRange` | `Seek` is given a sample below 0 or above `Len` |
+
+## Packages
+
+| Package | Contents |
+| --- | --- |
+| [flac](https://pkg.go.dev/github.com/nicholas-fedor/flac-decoder) | The decoder (`Open`, `OpenStream` and `Decoder`) |
+| [frame](https://pkg.go.dev/github.com/nicholas-fedor/flac-decoder/frame) | Header parsing (`Parse` and `Header`) and frame sync (`Find`) |
+| [metadata](https://pkg.go.dev/github.com/nicholas-fedor/flac-decoder/metadata) | Every metadata block the format defines, including STREAMINFO, the seek table, Vorbis comments, pictures and cue sheets |
+
+`frame` and `metadata` don't import the decoder. Use them on their own to read a stream's format, length, tags or pictures without decoding any audio.
+
+## Out of Scope
+
+- Encoding audio or writing metadata
+- Resampling
+- Demuxing MP4 or Matroska
+
+## Versioning
+
+Releases follow [Semantic Versioning](https://semver.org).
+
+## Documentation
+
+- [References](docs/references.md) lists the documents, decoders and test files the code draws on.
+- [Provenance](docs/provenance.md) gives the source of each part of the code.
+- [Design](docs/design.md) explains how the decoder is built and why.
+
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) covers setup, testing and the rules for changes.
+
+## License
+
+flac-decoder is licensed under the [Apache License 2.0](LICENSE).

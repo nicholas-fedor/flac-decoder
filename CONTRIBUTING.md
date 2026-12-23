@@ -1,0 +1,174 @@
+# Contributing to flac-decoder
+
+Thank you for helping with the decoder. This guide explains how to work on it and test it. Coding agents also follow [AGENTS.md](AGENTS.md).
+
+## Contents
+
+- [Contents](#contents)
+- [Setup](#setup)
+- [The Gate](#the-gate)
+- [Other Tasks](#other-tasks)
+- [Decoder Rules](#decoder-rules)
+  - [Dependencies](#dependencies)
+  - [Damage](#damage)
+  - [Allocations](#allocations)
+  - [Sources](#sources)
+- [Code Style](#code-style)
+- [Tests](#tests)
+- [Documentation](#documentation)
+- [Commit Messages](#commit-messages)
+- [Pull Requests](#pull-requests)
+- [AI-Assisted Contributions](#ai-assisted-contributions)
+- [License](#license)
+
+## Setup
+
+| Tool | Needed for |
+| --- | --- |
+| [Go](https://go.dev/dl/), the version in `go.mod` | Building and testing |
+| [Task](https://taskfile.dev) | Running the tasks |
+| [golangci-lint](https://golangci-lint.run) v2 | `task fmt` and `task lint` |
+| [betteralign](https://github.com/dkorunic/betteralign) | Aligning struct fields in `task fmt` and `task lint` |
+| [govulncheck](https://pkg.go.dev/golang.org/x/vuln/cmd/govulncheck) | `task vuln` |
+
+```sh
+git clone https://github.com/nicholas-fedor/flac-decoder.git
+cd flac-decoder
+task check
+```
+
+The race detector needs cgo and a C toolchain. Where there is none, set `FLAC_DECODER_RACE` to an empty value.
+
+## The Gate
+
+Every change must pass `task check`. It runs these tasks in order:
+
+1. `fmt` formats the code with golangci-lint and aligns struct fields with betteralign.
+2. `vet` runs go vet for the host, then for linux/arm64, darwin/arm64 and windows/amd64.
+3. `modernize` fails when `go fix` suggests a change. `FIX=true task modernize` applies them.
+4. `test` runs every test with the race detector and fails below 80% coverage.
+5. `lint` checks that `go.mod` is tidy, then runs golangci-lint and betteralign. It must report 0 issues.
+6. `vuln` reports known vulnerabilities with govulncheck.
+
+CI runs the tests on Linux, macOS and Windows. It also runs golangci-lint, gosec and govulncheck. It has no coverage gate, so only `task check` runs the whole gate.
+
+## Other Tasks
+
+| Task | What it does |
+| --- | --- |
+| `task bench` | Runs the benchmarks with allocation counts |
+| `task fuzz` | Runs each fuzz target for 30 seconds. `FUZZTIME=10m` sets another length |
+| `task update` | Updates every dependency to its latest release and tidies `go.mod` |
+| `task clean` | Removes the coverage profile |
+
+## Decoder Rules
+
+These rules keep the decoder's goals. [Design](docs/design.md) gives the reasons for each.
+
+### Dependencies
+
+Production code imports only the standard library and the module's own packages. Tests may also import testify. depguard enforces both rules. The decoder is scalar Go with no assembly.
+
+### Damage
+
+Damage in a bitstream never ends a stream. The decoder turns a damaged frame into silence of the same length.
+
+### Allocations
+
+No allocation is sized by a header field alone. Bound it by the format's own limits or by the data that is there.
+
+### Sources
+
+Code comments cite no sources. [References](docs/references.md) lists every source, and [Provenance](docs/provenance.md) says what each part was written from. Code adapted from another decoder gets a row in Provenance with its licence. Any source may be studied for how it behaves. Code and data are adapted only from sources in the public domain or under a permissive licence, such as MIT, BSD, Apache-2.0 or CC0. Code under the GPL, LGPL or MPL is never adapted.
+
+## Code Style
+
+- Every Go file starts with the copyright line and `SPDX-License-Identifier: Apache-2.0`.
+- Every package has a `doc.go`. Every declaration has a doc comment, with `Parameters:` and `Returns:` sections on functions and methods.
+- A doc comment opens with a one-sentence summary. Details go in a paragraph of their own.
+- Comments describe what the code does now and why, never its history.
+- Names follow the bitstream's vocabulary. A type is named for the data it holds, never for an operation or a feature.
+- Errors are package sentinels such as `ErrOutOfRange`, wrapped with `%w` and checked with `errors.Is`.
+- Struct literals set every field, and every `switch` has a `default`.
+- Lines stay within 120 columns, and files within 400 lines.
+- Imports form three groups: the standard library, third-party modules, then `github.com/nicholas-fedor/flac-decoder`.
+- Every `//nolint` names the linter and gives a reason.
+
+## Tests
+
+Each production file has a white-box test file. A package that decodes or parses also has the other files below.
+
+| File | Holds |
+| --- | --- |
+| `<file>_test.go` | White-box tests of one production file |
+| `<pkg>_integration_test.go` | Black-box tests that use only the package's exported API |
+| `<pkg>_fuzz_test.go` | Fuzz targets |
+| `<pkg>_benchmark_test.go` | Benchmarks of the stages on the decoding path |
+| `<pkg>_example_test.go` | Examples of a public package's API |
+
+- **Style:** tests are table-driven with `t.Run` and call `t.Parallel()` wherever it is safe. Every test, table and helper has a doc comment. testify's `require` makes fatal checks and `assert` the rest.
+- **Fuzzing:** a crasher stays as a regression seed under the package's `testdata/fuzz/<FuzzName>/`.
+- **Network:** `go test` never reaches the network.
+- **Bugs:** a test that exposes a bug stays in the suite. Fix the bug rather than weaken the test.
+
+## Documentation
+
+- [README.md](README.md) is for users of the module.
+- [Design](docs/design.md) records the decisions behind each part. A change of behavior updates its section and the contents list in the same commit.
+- [References](docs/references.md) and [Provenance](docs/provenance.md) gain a row for each new source.
+- Markdown is never hard-wrapped, and headings capitalize every major word.
+
+## Commit Messages
+
+The project uses [Conventional Commits](https://www.conventionalcommits.org) with the Angular types:
+
+```text
+<type>(<scope>): <subject>
+
+- <bullet point 1>
+- <bullet point 2>
+- <bullet point 3>
+```
+
+- **Types:** `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore` and `revert`.
+- **Scope** names the package the change lives in, such as `frame`. A change to the root package, or one across packages, has no scope.
+- **Subject:** imperative, lower case, no trailing period.
+- **Body:** up to 5 bullet points, most significant first, each imperative and starting with a capital letter. No prose body.
+- Add a footer only for a breaking change or an issue reference.
+
+## Pull Requests
+
+- Open pull requests against `main`. Keep each one to a single change.
+- The title uses the commit format.
+- The body follows this layout:
+
+  ```markdown
+  This PR <brief 2-3 sentence description>
+
+  ## Problem
+
+  <prose>
+
+  ## Solution
+
+  <prose>
+
+  ## Changes
+
+  - <flat bullet>
+  - <flat bullet>
+  ```
+
+- State in the body that `task check` passes. Every CI check must pass too.
+
+## AI-Assisted Contributions
+
+AI tools are welcome, on the same terms as any other code:
+
+- You review and understand every line you submit.
+- You can explain what it does and why.
+- It passes the gate and the review like any other change.
+
+## License
+
+By contributing, you agree that your contributions are licensed under the [Apache License 2.0](LICENSE).
