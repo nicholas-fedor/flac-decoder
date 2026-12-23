@@ -28,6 +28,19 @@ func BenchmarkParse(b *testing.B) {
 	}
 }
 
+// BenchmarkCheckCRC measures checking a frame of 9 KB, the usual size at 16 bits and 44.1 kHz.
+func BenchmarkCheckCRC(b *testing.B) {
+	whole := cdHead.Frame(noise()[:9<<10])
+
+	b.SetBytes(int64(len(whole)))
+
+	for b.Loop() {
+		if !CheckCRC(whole) {
+			b.Fatal("the CRC-16 does not match")
+		}
+	}
+}
+
 // BenchmarkFind measures a search through random bytes to the header after them.
 func BenchmarkFind(b *testing.B) {
 	window := slices.Concat(noise(), cdHead.Bytes())

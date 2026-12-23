@@ -12,6 +12,7 @@ Each part of the decoder gets a row here in the change that adds it. The row nam
 | `frame`: coded numbers in more bytes than they need | libFLAC, src/libFLAC/bitreader.c (`FLAC__bitreader_read_utf8_uint32` and `FLAC__bitreader_read_utf8_uint64`) |
 | `frame`: coded numbers of old variable block size streams | RFC 9639, appendix B.1. libFLAC, src/libFLAC/stream_decoder.c (`read_frame_header_`) |
 | `frame`: CRC-16 and the end of a frame | RFC 9639, section 9.3 |
+| `frame`: folding the data of a CRC-16 | The method of "Chorba", with a multiple of the polynomial in RFC 9639, section 9.3 |
 | `metadata`: block headers and the fields of every block | RFC 9639, section 8 |
 | `metadata`: tags before the stream marker | ID3v2.4, sections 3.1 and 3.4. libFLAC, src/libFLAC/stream_decoder.c (`find_metadata_` and `skip_id3v2_tag_`) |
 | `metadata`: limit of 100,000 tags | libFLAC, src/libFLAC/stream_decoder.c (`read_metadata_vorbiscomment_`). RFC 9639, section 11 |

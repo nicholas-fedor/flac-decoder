@@ -7,6 +7,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
 // checkInput is the input that the published check values of CRC algorithms are computed from.
@@ -20,14 +23,29 @@ func TestCRC(t *testing.T) {
 	assert.Equal(t, uint16(0xfee8), updateCRC16(0, []byte(checkInput)))
 }
 
-// TestUpdateCRC16 checks that adding bytes in parts gives the CRC-16 of the whole.
+// TestUpdateCRC16 checks the CRC-16 of every length up to 700 bytes against one computed bit by bit.
+//
+// Inputs of at least 256 bytes are taken in blocks of 128 bytes, and what is left in single bytes. These
+// lengths reach every mix of the two.
 func TestUpdateCRC16(t *testing.T) {
 	t.Parallel()
 
-	whole := updateCRC16(0, []byte(checkInput))
+	data := noise()
 
-	for at := range checkInput {
-		assert.Equal(t, whole, updateCRC16(updateCRC16(0, []byte(checkInput[:at])), []byte(checkInput[at:])))
+	for size := range 700 {
+		require.Equal(t, flactest.CRC16(data[:size]), updateCRC16(0, data[:size]), "%d bytes", size)
+	}
+}
+
+// TestUpdateCRC16Parts checks that adding bytes in two parts gives the CRC-16 of the whole.
+func TestUpdateCRC16Parts(t *testing.T) {
+	t.Parallel()
+
+	data := noise()[:700]
+	whole := updateCRC16(0, data)
+
+	for at := range data {
+		require.Equal(t, whole, updateCRC16(updateCRC16(0, data[:at]), data[at:]), "parted after %d bytes", at)
 	}
 }
 

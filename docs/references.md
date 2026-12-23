@@ -19,6 +19,12 @@ These are the sources behind the decoder. [Provenance](provenance.md) says which
 | FFmpeg | <https://github.com/FFmpeg/FFmpeg>, libavcodec/flac_parser.c and libavformat/flacdec.c | LGPL-2.1-or-later. Studied only |
 | Symphonia | <https://github.com/pdeljanov/Symphonia>, symphonia-bundle-flac | MPL-2.0. Studied only |
 
+## Papers
+
+| Name | Document | Role |
+| --- | --- | --- |
+| Chorba | Sam Russell, "Chorba: A novel CRC32 implementation", December 2024. <https://arxiv.org/abs/2412.16398> | Shows how to compute a CRC by adding multiples of its polynomial, without tables |
+
 ## Test Files
 
 | Name | Source | Licence |

@@ -10,6 +10,7 @@ This document explains how the decoder is built and why.
 - [Stream Structure](#stream-structure)
   - [Frame Headers](#frame-headers)
   - [Finding Frames](#finding-frames)
+  - [Checksums](#checksums)
   - [Metadata](#metadata)
     - [Reading Only What Is Asked For](#reading-only-what-is-asked-for)
     - [Damaged Metadata](#damaged-metadata)
@@ -74,6 +75,14 @@ A header does not give the size of its frame. Without decoding, the end of a fra
 - `frame.Size` finds the end of a frame. That is the first header where the CRC-16 of the bytes before it matches. The two checks together leave almost no room for chance.
 
 Find stops at a header that its window ends inside. The answer therefore does not depend on how the stream is split into windows. The last frame has no header after it, so `frame.CheckCRC` checks whether the bytes left are one whole frame.
+
+### Checksums
+
+The CRC-16 covers every byte of a frame, so its speed counts. The decoder folds the data, which takes 128 bytes at a time and needs no table.
+
+A CRC is the remainder of a division by a polynomial, so adding a multiple of the polynomial to the data does not change it. The coefficients are 0 or 1, so squaring a polynomial doubles its exponents and adds no terms. The 64th power of x^16 + x^15 + x^2 + 1 is therefore x^1024 + x^960 + x^128 + 1. These exponents are whole words of 64 bits apart, so adding a word to the words 1, 14 and 16 places after it clears it. Only the last 128 bytes are left in the end.
+
+Data of at least 256 bytes is folded. The bytes that are left go through a table one at a time. So do those of a CRC-8, which covers at most 15.
 
 ### Metadata
 
