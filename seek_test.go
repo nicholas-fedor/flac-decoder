@@ -66,22 +66,6 @@ func seekTable(points ...flactest.SeekPoint) []byte {
 	return fixedInfo(seekBlock, 0, flactest.Block{Type: flactest.TypeSeekTable, Last: true, Body: body})
 }
 
-// variableStream returns frames of many sizes whose numbers count samples.
-func variableStream(marked bool) []byte {
-	stream := make([]byte, 0, 2*2*seekFrames*seekBlock)
-	index := uint64(0)
-
-	for at := range seekFrames {
-		part := noise(uint64(at), 2, 100+at*7%seekBlock, 16)
-		header := part.header(index)
-		header.Variable = marked
-		stream = append(stream, header.Frame(part.subframes())...)
-		index += uint64(len(part.channels[0]))
-	}
-
-	return stream
-}
-
 // TestSeek checks that a seek gives the samples that a decode from the start gives, in files of every
 // kind.
 //
@@ -119,8 +103,8 @@ func TestSeek(t *testing.T) {
 		"seek table of zeros":    append(seekTable(make([]flactest.SeekPoint, 20)...), made.from(0)...),
 		"seek table backward":    append(seekTable(backward...), made.from(0)...),
 		"point outside the file": append(seekTable(outside), made.from(0)...),
-		"variable block size":    append(streamInfo(44100, 2, 16), variableStream(true)...),
-		"old variable":           append(streamInfo(44100, 2, 16), variableStream(false)...),
+		"variable block size":    append(streamInfo(44100, 2, 16), variableStream(true).from(0)...),
+		"old variable":           append(streamInfo(44100, 2, 16), variableStream(false).from(0)...),
 		"damaged frames":         append(slices.Clone(info), slices.Concat(harmed...)...),
 		"long gap":               slices.Concat(info, slices.Concat(made.frames[:100]...), made.from(180)),
 		"joined midway":          made.from(60),

@@ -40,7 +40,8 @@ type Decoder struct {
 	// audio is the place where the search for the first frame starts, and the index of the first
 	// sample there is.
 	audio place
-	// limit is the end of the last frame, or the zero place for a stream that cannot seek.
+	// limit is the end of the stream that the file starts with, or the zero place for a stream that cannot
+	// seek.
 	limit place
 	// first is the offset of the first whole frame, from which seek points count.
 	first int64
@@ -50,8 +51,6 @@ type Decoder struct {
 	size int64
 	// largest is the size in bytes of the largest frame decoded.
 	largest int64
-	// from is the index of the first sample wanted. The samples before it are left out.
-	from int64
 	// waste is the work spent on frames that failed, less what the bytes and the frames since have
 	// made up for.
 	waste int64
@@ -94,10 +93,10 @@ var (
 //
 // It finds the audio as [OpenStream] does. When the metadata does not lead to a frame, such as when a
 // block has a wrong size, it searches the whole file for the first one. The length comes from the
-// frames at the end of the file, since STREAMINFO can be wrong. The decoder does not close src.
+// frames, since STREAMINFO can be wrong. The decoder does not close src.
 //
 // Parameters:
-//   - ctx: cancels the search for the first frame and for the last one.
+//   - ctx: cancels the search for the first frame and for the end of the stream.
 //   - src: the file.
 //
 // Returns:
@@ -164,12 +163,11 @@ func (d *Decoder) Info() Info {
 	return d.info
 }
 
-// Len returns the length of a file.
+// Len returns the length of the stream that a file starts with.
 //
 // It counts each group of channels as one sample. Only [Open] finds it.
 //
-// It is where Read ends, with two rare exceptions. The format can change midway and later change back.
-// The numbers of the frames can also start again, as where one file follows another.
+// Read goes on past it when another stream of the same format follows, as where one file follows another.
 //
 // Returns:
 //   - int64: the number of samples from the start of the stream to its end.
@@ -181,7 +179,8 @@ func (d *Decoder) Len() (int64, bool) {
 // Position returns the index of the sample that Read gives next.
 //
 // It counts each group of channels as one sample. The frames say where they belong, so a stream that
-// is joined midway starts at the index that its first frame gives.
+// is joined midway starts at the index that its first frame gives. Where another stream follows, the index
+// starts again with its numbers.
 //
 // Returns:
 //   - int64: the index, from 0 for the first sample of the stream.
@@ -201,8 +200,9 @@ func (d *Decoder) Position() int64 {
 // One gap gives silence for at most 5 seconds and at most 50 blocks. [Decoder.Position] then skips
 // the rest of the gap.
 //
-// The stream ends where its sample rate, number of channels or bit depth changes. After a read
-// error, the next Read goes on from the same place.
+// Read goes on with another stream that follows in the same format. It ends where the sample rate, the
+// number of channels or the bit depth changes. After a read error, the next Read goes on from the same
+// place.
 //
 // Parameters:
 //   - dst: where the samples go. It needs room for one group.
@@ -221,7 +221,7 @@ func (d *Decoder) Read(dst []int32) (int, error) {
 
 	for len(dst)-decoded >= d.info.Channels {
 		if d.block.left() == 0 {
-			err := d.advance(context.Background())
+			err := d.advance(context.Background(), 0)
 			if err != nil {
 				return decoded, err
 			}
@@ -245,8 +245,8 @@ func (d *Decoder) Read(dst []int32) (int, error) {
 //
 // The samples Read gives from there are those that a Read from the start gives. A seek into the part
 // of a gap that Read skips moves to the next sample that Read gives. Seeking to the length that
-// [Decoder.Len] gives moves to the end. In a file whose frame numbers start again, an index does not name
-// a single sample, and Seek can move to another one than expected.
+// [Decoder.Len] gives moves to the end. When another stream follows in the file, an index still names a
+// sample of the first one. Read goes on past its end when the other one has the same format.
 //
 // It uses the seek table when there is one and searches the file otherwise. It relies on frames that
 // it has decoded, never on the seek table alone. When a seek fails, the decoder stays where it was.

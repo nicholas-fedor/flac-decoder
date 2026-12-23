@@ -138,11 +138,13 @@ func TestFormatFromStreamInfo(t *testing.T) {
 	require.ErrorIs(t, err, ErrNoStream)
 }
 
-// TestOpenFailure checks that Open gives the error of a file, whichever read or seek fails first.
+// TestOpenFailure checks that Open gives the error of a file, whichever read or seek fails first. A second
+// stream in the file takes more of them.
 func TestOpenFailure(t *testing.T) {
 	t.Parallel()
 
 	data := append(fixedInfo(500, 0), fixedStream(35, 2, 100, 500).from(0)...)
+	data = append(data, fixedStream(36, 2, 30, 300).from(0)...)
 
 	for _, seeks := range []bool{false, true} {
 		for whole := 0; ; whole++ {
@@ -155,7 +157,7 @@ func TestOpenFailure(t *testing.T) {
 
 			decoder, err := Open(t.Context(), file)
 			if err == nil {
-				assert.Greater(t, whole, 2)
+				assert.Greater(t, whole, 10)
 
 				break
 			}
@@ -221,65 +223,6 @@ func TestOpenMarker(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestLen checks that the frames give the length, whatever STREAMINFO says and whatever follows them.
-func TestLen(t *testing.T) {
-	t.Parallel()
-
-	made := fixedStream(24, 2, 50, 80)
-	audio := made.from(0)
-
-	for name, file := range map[string][]byte{
-		"right total":     append(fixedInfo(80, 50*80), audio...),
-		"no total":        append(fixedInfo(80, 0), audio...),
-		"total too small": append(fixedInfo(80, 100), audio...),
-		"no metadata":     audio,
-		"tag at the end":  slices.Concat(fixedInfo(80, 50*80), audio, make([]byte, 3*minLead)),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			decoder, err := Open(t.Context(), bytes.NewReader(file))
-			require.NoError(t, err)
-
-			length, known := decoder.Len()
-			assert.True(t, known)
-			assert.Equal(t, int64(50*80), length)
-			assert.Zero(t, decoder.Position())
-			assert.Equal(t, Stats{Frames: 1, Resyncs: 0, Silenced: 0}, decoder.Stats())
-
-			got, err := readAll(t, decoder, 1000)
-			require.Equal(t, io.EOF, err)
-			assert.Equal(t, made.samples, got)
-			assert.Equal(t, length, decoder.Position())
-		})
-	}
-
-	decoder, err := OpenStream(t.Context(), bytes.NewReader(append(fixedInfo(80, 50*80), audio...)))
-	require.NoError(t, err)
-
-	length, known := decoder.Len()
-	assert.False(t, known)
-	assert.Zero(t, length)
-}
-
-// TestLenFormatChange checks that the length ends where the format changes, however much audio of
-// other formats follows.
-func TestLenFormatChange(t *testing.T) {
-	t.Parallel()
-
-	first, second, third := fixedStream(25, 2, 400, 80), fixedStream(26, 1, 700, 80), fixedStream(27, 3, 300, 80)
-
-	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(first.from(0), second.from(0), third.from(0))))
-	require.NoError(t, err)
-
-	length, _ := decoder.Len()
-	assert.Equal(t, int64(400*80), length)
-
-	got, err := readAll(t, decoder, 1000)
-	require.Equal(t, io.EOF, err)
-	assert.Equal(t, first.samples, got)
 }
 
 // TestFirstFrameMissing checks that a stream whose first frames are gone keeps its place, and that

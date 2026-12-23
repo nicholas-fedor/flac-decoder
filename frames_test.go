@@ -313,16 +313,18 @@ func TestEarlyGap(t *testing.T) {
 }
 
 // TestRestart checks that a stream whose numbers start again plays on, with silence as long as the
-// damaged frames of each part. It does not count as cut when it ends at a lower index than the length in
-// the first STREAMINFO.
+// damaged frames of each part, the last one of a part included. It does not count as cut when it ends at a
+// lower index than the length in the first STREAMINFO.
 func TestRestart(t *testing.T) {
 	t.Parallel()
 
 	first, second := fixedStream(32, 2, 5, 80), fixedStream(33, 2, 4, 30)
 	first.frames[2], second.frames[2] = damaged(first.frames[2]), damaged(second.frames[2])
+	first.frames[4] = damaged(first.frames[4])
 
 	want := append(slices.Clone(first.samples), second.samples...)
 	clear(want[2*2*80 : 2*3*80])
+	clear(want[2*4*80 : 2*5*80])
 	clear(want[2*(5*80+2*30) : 2*(5*80+3*30)])
 
 	for _, decoder := range openBoth(t, slices.Concat(fixedInfo(80, 5*80), first.from(0), second.from(0))) {
@@ -330,7 +332,7 @@ func TestRestart(t *testing.T) {
 		require.Equal(t, io.EOF, err)
 		assert.Equal(t, want, got)
 		assert.Equal(t, int64(4*30), decoder.Position())
-		assert.Equal(t, Stats{Frames: 7, Resyncs: 2, Silenced: 80 + 30}, decoder.Stats())
+		assert.Equal(t, Stats{Frames: 6, Resyncs: 3, Silenced: 2*80 + 30}, decoder.Stats())
 
 		err = decoder.Seek(t.Context(), 0)
 		if errors.Is(err, ErrNotSeekable) {

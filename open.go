@@ -12,44 +12,8 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
-// Limits of what opening a stream reads.
-const (
-	// headSize is the size in bytes of the marker and the STREAMINFO block after it.
-	headSize = 42
-	// maxSettling is the most frames after the first one that are decoded to find out what the coded
-	// numbers count. With no frame missing, two always show it.
-	maxSettling = 2
-)
-
-// measure finds the length of the file, then goes back to the first sample.
-//
-// Parameters:
-//   - ctx: cancels the search for the last frame.
-//   - size: the size of the file in bytes.
-//
-// Returns:
-//   - error: a read or seek error, or the context's error.
-func (d *Decoder) measure(ctx context.Context, size int64) error {
-	d.limit = place{offset: size, sample: unknown}
-
-	// The next frames show what the coded numbers count, before any search relies on them.
-	for met := 0; met < maxSettling && !d.position.settled; met++ {
-		err := d.nextFrame(ctx, unknown)
-		if err != nil {
-			return err
-		}
-	}
-
-	err := d.locate(ctx, unknown)
-	if err != nil {
-		return err
-	}
-
-	// A search has no use for what comes after the last frame.
-	d.limit = place{offset: d.current + d.size, sample: d.position.next}
-
-	return d.rewind(ctx)
-}
+// headSize is the size in bytes of the marker and the STREAMINFO block after it.
+const headSize = 42
 
 // readBlocks reads the metadata blocks that the decoder uses, from the unused bytes onward.
 //
@@ -143,7 +107,10 @@ func (d *Decoder) rewind(ctx context.Context) error {
 
 	d.moveTo(d.audio)
 
-	err := d.advance(ctx)
+	err := d.advance(ctx, 0)
+
+	d.first = d.current
+
 	if err != nil || d.block.left() == 0 {
 		return err
 	}
@@ -152,7 +119,7 @@ func (d *Decoder) rewind(ctx context.Context) error {
 		d.block.silence, d.stats.Silenced = 0, 0
 	}
 
-	d.audio.sample, d.first = d.Position(), d.current
+	d.audio.sample = d.Position()
 
 	return nil
 }

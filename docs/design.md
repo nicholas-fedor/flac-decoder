@@ -194,7 +194,7 @@ A coded number counts either samples or frames. A header that marks a variable b
 
 STREAMINFO alone cannot settle it, since its block sizes can be wrong. It only serves until frames do. A minimum block size below the maximum then means that the numbers count samples, as it does in libFLAC. `Open` decodes up to two more frames for this before it searches the file. A stream that cannot seek settles it while it plays, so `Position` can jump once near the start when frames are missing there.
 
-The numbers can start again, as they do where one file follows another. The second file can have another block size, so the decoder settles again what its numbers count.
+The numbers can start again, as they do where one file follows another. The second file can have another block size, so the decoder settles again what its numbers count. `Read` plays on into the second one when its format is the same, and `Position` starts again there. It ends where the [format](#format) changes.
 
 A frame whose number is one above that of the frame before it lacks nothing before it, even when the block sizes suggest a gap.
 
@@ -211,13 +211,36 @@ A header can be damaged although its CRC-8 matches, and its number can then clai
 | The last frames are damaged or cut | Gives silence up to the same limits when the header of the last one is whole | Leaves them out |
 | A seek leads into a gap | Moves there, and `Read` gives the rest of the silence | Fails |
 
-A last frame that was cut looks the same as one whose damage leads the decoding past the end of the stream. Both therefore give silence.
+A last frame that was cut looks the same as one whose damage leads the decoding past the end of the stream. Both therefore give silence. So do damaged frames at the end of a stream that another one follows.
 
 ### Length
 
 `Open` finds the last whole frame and takes the length from its number and block size. Silence for a damaged frame after it counts too. STREAMINFO also has a length, but it can be 0 or wrong, and it does not change when a file is cut.
 
-The length is where `Read` ends, except in two rare kinds of file. In one, the format changes midway and later changes back, so `Read` ends at the first change. In the other, the numbers of the frames go down, as they do where one file follows another. Only a decode of the whole file would show either.
+Another stream can follow in the same file, as where one file was appended to another. `Len` and `Seek` then count the samples of the stream that the file starts with. STREAMINFO describes that stream alone, and libFLAC takes its length for that of the file too.
+
+The numbers in one stream only go up. `Open` therefore looks for a frame with a lower number than one before it:
+
+- It checks every frame in the first 32 KiB. Each place it checks after that is a quarter further from the first frame than the one before it. The last frame of the file comes last.
+- It compares the indexes of the samples and the numbers. The blocks of another stream can have another size, so its index can go down where its number does not. Two headers in a row show what the numbers there count. The number can also go down where the index does not, when the other stream lacks its first frames.
+- When an index goes down, it halves the bytes between the two places down to 32 KiB. It then checks every frame that is left, up to the one before the index goes down.
+- A frame of another format ends the length there, since `Read` ends there.
+
+A damaged stream can also repeat some of its own frames, and its numbers go down there too. STREAMINFO and the first frame after that place tell which of the two it is:
+
+| Case | Meaning |
+| --- | --- |
+| The length in STREAMINFO ends at that place | Another stream starts |
+| The length in STREAMINFO ends at the last frame of the file | The stream repeats frames |
+| Neither, and the number is 0 after one above 0 | Another stream starts |
+| Neither, and any other number | The stream repeats frames |
+
+The length ends where another stream starts. After a repeat, the check goes on from there. It stops after eight of them. Numbers that go down so often are no guide, and following each one would cost a crafted file many decodes for every frame.
+
+These places can miss another stream that takes less than a quarter of the bytes for a sample, such as silence after music. They can also miss a short part in another format when the first format comes back after it. Only a decode of the whole file would show every one. The length then comes from the last frame of the file. So it does in these cases:
+
+- The other stream lacks its first frames, and its numbers go on above those of the first one. The two then look like one stream with a gap.
+- STREAMINFO has no right length, and the other stream lacks its first frame or the first one has only a single frame.
 
 A stream that cannot seek has no known length, so `Len` reports false.
 
@@ -232,9 +255,9 @@ A seek narrows down which part of the file holds the sample. It starts with the 
 
 The decoder then decodes from the last frame known to start before the sample, and leaves out what comes before the sample. A seek into a gap therefore gives the same silence as a decode from the start.
 
-Where one file follows another, the same index comes more than once, and a seek finds any of them. It takes every number to count what the numbers at the start of the file count. When the second file has another block size, the seek can therefore land elsewhere in it. The place does not depend on what was decoded before.
+When another stream follows in the file, a seek stays in the first one. The same index can come again in the other stream, and the search leaves those bytes out.
 
-A seek to `Len` moves to the end. A seek that fails or is canceled leaves the decoder where it was. The seek decodes into samples of its own for that, so those that `Read` has yet to give are still there.
+A seek to `Len` moves to the end. When another stream of the same format follows, `Read` then gives its first sample. A seek that fails or is canceled leaves the decoder where it was. The seek decodes into samples of its own for that, so those that `Read` has yet to give are still there.
 
 ### Work on Failed Frames
 

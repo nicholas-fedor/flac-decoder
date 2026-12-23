@@ -129,20 +129,40 @@ func (a audio) subframes() []byte {
 	return flactest.Audio(subframes...)
 }
 
+// add puts a frame at the end.
+func (m *madeStream) add(part audio, frame []byte) {
+	m.frames = append(m.frames, frame)
+	m.samples = append(m.samples, part.interleaved()...)
+}
+
 // from returns the bytes from a frame onward.
-func (m madeStream) from(index int) []byte {
+func (m *madeStream) from(index int) []byte {
 	return slices.Concat(m.frames[index:]...)
 }
 
 // fixedStream returns a stream of 16-bit noise in frames of the same size.
-func fixedStream(seed uint64, channels, frames, size int) madeStream {
-	var made madeStream
+func fixedStream(seed uint64, channels, frames, size int) *madeStream {
+	made := &madeStream{frames: nil, samples: nil}
 
 	for number := range uint64(frames) {
 		part := noise(seed<<32+number, channels, size, 16)
 
-		made.frames = append(made.frames, part.frame(number))
-		made.samples = append(made.samples, part.interleaved()...)
+		made.add(part, part.frame(number))
+	}
+
+	return made
+}
+
+// variableStream returns frames of many sizes whose numbers count samples.
+func variableStream(marked bool) *madeStream {
+	made := &madeStream{frames: nil, samples: nil}
+
+	for at := range seekFrames {
+		part := noise(uint64(at), 2, 100+at*7%seekBlock, 16)
+		header := part.header(uint64(len(made.samples) / 2))
+		header.Variable = marked
+
+		made.add(part, header.Frame(part.subframes()))
 	}
 
 	return made

@@ -99,9 +99,7 @@ func (d *Decoder) locate(ctx context.Context, sample int64) error {
 		return err
 	}
 
-	d.from = sample
-
-	return d.advance(ctx)
+	return d.advance(ctx, sample)
 }
 
 // moveTo moves to a place in the file and forgets what was decoded.
@@ -114,7 +112,7 @@ func (d *Decoder) moveTo(to place) {
 	d.block.drop()
 
 	d.current, d.size = to.offset, 0
-	d.end, d.from = nil, 0
+	d.end = nil
 
 	// Work done elsewhere in the file must not cost a frame here.
 	d.waste = 0

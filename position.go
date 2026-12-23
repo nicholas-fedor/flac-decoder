@@ -53,7 +53,7 @@ func (p *position) after(header frame.Header) int64 {
 	return header.FirstSample(p.step) + int64(header.BlockSize)
 }
 
-// finish moves past the damaged frames that no whole frame follows.
+// finish moves past the damaged frames that no whole frame of the stream follows.
 //
 // Returns:
 //   - int64: the number of silent samples in their place.
@@ -136,7 +136,7 @@ func (p *position) moveTo(sample int64) {
 	}
 }
 
-// pass moves past a frame.
+// pass moves past a frame whose index is above that of the frame before it.
 //
 // Parameters:
 //   - header: the frame's header.
@@ -145,10 +145,6 @@ func (p *position) moveTo(sample int64) {
 //   - int64: the number of silent samples in the place of those that the stream lacks before the frame.
 func (p *position) pass(header frame.Header) int64 {
 	var none frame.Header
-
-	if p.last.BlockSize > 0 && header.Number <= p.last.Number {
-		p.restart(header)
-	}
 
 	if !p.settled {
 		p.settle(header)
@@ -166,18 +162,39 @@ func (p *position) pass(header frame.Header) int64 {
 	return silence
 }
 
-// restart leaves open again what the coded numbers count, since the frames of another stream can
-// start here.
+// restart forgets the frame before, since the frames of another stream can start here. What the coded
+// numbers count is open again.
 //
 // Parameters:
-//   - header: the header of a frame whose number is not above that of the frame before.
+//   - header: the header of a frame whose index is not above that of the frame before it.
 func (p *position) restart(header frame.Header) {
+	var none frame.Header
+
 	p.opening = cmp.Or(p.opening, p.step)
-	p.settled = false
+	p.last, p.settled = none, false
 
 	// Any other number can also come from a frame that the stream repeats.
 	if header.Number == 0 {
 		p.step = header.BlockSize
+	}
+}
+
+// restarts reports whether the index of a frame is not above that of the frame before it.
+//
+// Parameters:
+//   - header: the frame's header.
+//
+// Returns:
+//   - bool: whether it is not.
+func (p *position) restarts(header frame.Header) bool {
+	switch {
+	case p.last.BlockSize == 0:
+		return false
+	case header.Variable == p.last.Variable:
+		// Both numbers count the same, whatever that is. The first frames have yet to show it.
+		return header.Number <= p.last.Number
+	default:
+		return header.FirstSample(p.step) <= p.last.FirstSample(p.step)
 	}
 }
 

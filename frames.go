@@ -29,9 +29,11 @@ const (
 // errDamaged means that the bytes after a header are not a whole frame.
 var errDamaged = errors.New("damaged frame")
 
-// accept takes a whole frame as the next one of the stream.
+// accept takes the frame in the block as the next one of the stream, and moves past it.
 //
-// A frame whose audio differs in kind from that of the frames before it ends the stream.
+// A frame whose audio differs in kind from that of the frames before it ends the stream. When the index
+// goes back, the frame can start another stream. The decoder then stays before the frame and gives only
+// silence, for the damaged frames before it. It takes the frame when it decodes it again.
 //
 // Parameters:
 //   - header: the frame's header.
@@ -43,10 +45,20 @@ func (d *Decoder) accept(header frame.Header) {
 		d.position.guess(header, d.streamInfo)
 	}
 
-	if info != d.info {
-		d.block.drop()
+	if info == d.info && d.position.restarts(header) {
+		d.silenceRest()
+		d.position.restart(header)
 
-		d.block.silence, d.end = d.position.finish(), io.EOF
+		return
+	}
+
+	d.current, d.size = d.source.offset, int64(d.reader.Offset())
+
+	d.source.pass(d.reader.Offset())
+
+	if info != d.info {
+		d.end = io.EOF
+		d.silenceRest()
 
 		return
 	}
@@ -54,34 +66,34 @@ func (d *Decoder) accept(header frame.Header) {
 	d.block.silence = d.position.pass(header)
 }
 
-// advance moves to the next samples that Read gives. No samples are left when the stream has ended.
+// advance moves to the next samples that Read gives and leaves out those before an index. No samples are
+// left when the stream has ended, or when the index is the end of the stream that the file starts with.
 //
 // Parameters:
 //   - ctx: cancels the search for the next frame.
+//   - from: the index.
 //
 // Returns:
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) advance(ctx context.Context) error {
+func (d *Decoder) advance(ctx context.Context, from int64) error {
 	resynced := false
 
-	for d.block.left() == 0 || d.position.next <= d.from {
+	for d.block.left() == 0 || d.position.next <= from && !d.atLimit() {
 		after := d.current + d.size
 
 		err := d.nextFrame(ctx, unknown)
-		if err != nil || d.block.left() == 0 {
+		if err != nil || d.end != nil && d.block.left() == 0 {
 			return err
 		}
 
 		resynced = d.current > after
 	}
 
-	d.block.skip(max(d.from-d.Position(), 0))
-
-	d.from = 0
+	d.block.skip(max(from-d.Position(), 0))
 
 	d.stats.Silenced += d.block.silence
 
-	if d.end == nil {
+	if d.block.left() > d.block.silence {
 		d.stats.Frames++
 	}
 
@@ -90,6 +102,16 @@ func (d *Decoder) advance(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// atLimit reports whether the decoder has moved past the stream that the file starts with.
+//
+// The index alone does not show it, since the stream can repeat its last frames.
+//
+// Returns:
+//   - bool: whether it has.
+func (d *Decoder) atLimit() bool {
+	return d.position.next >= d.limit.sample && d.current+d.size >= d.limit.offset
 }
 
 // charge counts the work on a frame that failed. Once it is over its limit, the search for the next
@@ -108,7 +130,7 @@ func (d *Decoder) charge(header frame.Header) {
 	}
 }
 
-// decodeFrame decodes the frame that the unused bytes start with into the block, and moves past it.
+// decodeFrame decodes the frame that the unused bytes start with into the block.
 //
 // Parameters:
 //   - header: the frame's header.
@@ -119,12 +141,12 @@ func (d *Decoder) charge(header frame.Header) {
 func (d *Decoder) decodeFrame(header frame.Header) error {
 	err := d.readFrame(header)
 	if err == nil {
-		d.current, d.size = d.source.offset, int64(d.reader.Offset())
-		d.largest = max(d.largest, d.size)
-		d.source.pass(d.reader.Offset())
+		size := int64(d.reader.Offset())
+
+		d.largest = max(d.largest, size)
 
 		// Work that gave samples makes up for work that gave none.
-		d.waste = max(d.waste-d.size*wastePerByte-int64(header.BlockSize*header.Channels), 0)
+		d.waste = max(d.waste-size*wastePerByte-int64(header.BlockSize*header.Channels), 0)
 
 		return nil
 	}
@@ -155,7 +177,7 @@ func (d *Decoder) decodeFrame(header frame.Header) error {
 // Parameters:
 //   - end: [io.EOF], or [io.ErrUnexpectedEOF] when the stream ends inside a frame.
 func (d *Decoder) finish(end error) {
-	d.block.silence = d.position.finish()
+	d.silenceRest()
 
 	// Only the length in STREAMINFO shows that a stream was cut between two frames. It says nothing of
 	// a stream whose numbers start again.
@@ -272,6 +294,14 @@ func (d *Decoder) readFrame(header frame.Header) error {
 	}
 
 	return nil
+}
+
+// silenceRest replaces the block with silence for the damaged frames that no whole frame of the stream
+// follows.
+func (d *Decoder) silenceRest() {
+	d.block.drop()
+
+	d.block.silence = d.position.finish()
 }
 
 // infoOf returns the format of a frame.

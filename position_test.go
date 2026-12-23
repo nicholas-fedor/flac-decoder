@@ -4,9 +4,11 @@
 package flac
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
@@ -76,7 +78,12 @@ func TestPosition(t *testing.T) {
 			place.guess(numbered(tt.frames[0].number, tt.frames[0].blockSize, tt.variable), info)
 
 			for _, want := range tt.frames {
-				missing := place.pass(numbered(want.number, want.blockSize, tt.variable))
+				header := numbered(want.number, want.blockSize, tt.variable)
+				if place.restarts(header) {
+					place.restart(header)
+				}
+
+				missing := place.pass(header)
 				assert.Equal(t, want, met{want.number, want.blockSize, missing, place.next})
 			}
 		})
@@ -104,5 +111,43 @@ func TestMaxSilence(t *testing.T) {
 	for _, tt := range tests {
 		place := position{last: tt.last, lost: numbered(0, 0, false), next: 0, step: 1, opening: 0, settled: true}
 		assert.Equal(t, tt.want, place.maxSilence(tt.header), tt.name)
+	}
+}
+
+// TestJoinedBelow31Bits checks the positions in an old stream that is joined at a number that could count
+// frames, right before one that is too large for that.
+func TestJoinedBelow31Bits(t *testing.T) {
+	t.Parallel()
+
+	const (
+		start  = 1<<31 - 100
+		frames = 40
+		size   = 500
+	)
+
+	file, want := make([]byte, 0, 5*frames*size), make([]int32, 0, 2*frames*size)
+
+	for at := range uint64(frames) {
+		part := noise(at, 2, size, 16)
+		file = append(file, part.frame(start+at*size)...)
+		want = append(want, part.interleaved()...)
+	}
+
+	decoder, err := Open(t.Context(), bytes.NewReader(file))
+	require.NoError(t, err)
+	assert.Equal(t, int64(start), decoder.Position())
+
+	length, _ := decoder.Len()
+	assert.Equal(t, int64(start+frames*size), length)
+
+	got := make([]int32, 2)
+
+	for sample := int64(0); sample < frames*size; sample += 333 {
+		require.NoError(t, decoder.Seek(t.Context(), start+sample))
+		require.Equal(t, start+sample, decoder.Position())
+
+		_, err = decoder.Read(got)
+		require.NoError(t, err)
+		require.Equal(t, want[2*sample:2*sample+2], got, "sample %d", sample)
 	}
 }

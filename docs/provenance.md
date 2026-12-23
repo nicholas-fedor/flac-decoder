@@ -25,6 +25,7 @@ Each part of the decoder gets a row here in the change that adds it. The row nam
 | Root package: silence for gaps and its limits | libFLAC, src/libFLAC/stream_decoder.c (`read_frame_`) |
 | Root package and `metadata`: the marker after other bytes | RFC 9639, section 8.2. libFLAC, src/libFLAC/stream_decoder.c (`find_metadata_`) |
 | Root package: the length from the last frame | libFLAC, src/libFLAC/stream_decoder.c (`FLAC__stream_decoder_find_total_samples`) |
+| Root package: the end of a stream that another one follows | RFC 9639, sections 9.1.5 and 11. libFLAC, src/libFLAC/stream_decoder.c (`seek_to_absolute_sample_`), which rejects numbers that go down. FFmpeg, libavcodec/flac_parser.c, which counts each frame in blocks of its own size |
 | Root package: seeking | RFC 9639, sections 8.5 and 11. libFLAC, src/libFLAC/stream_decoder.c (`seek_to_absolute_sample_`). dr_flac (`drflac__seek_to_approximate_flac_frame_to_byte`), which trusts only whole frames |
 | Root package: the limit of the work on failed frames | RFC 9639, section 11. FFmpeg, libavcodec/flac_parser.c, and Symphonia, symphonia-bundle-flac/src/parser.rs, which both limit the headers they try for one frame |
 | `internal/conformance`: the list of files | FLAC decoder testbench, commit `aa7b0c6` |
