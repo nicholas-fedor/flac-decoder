@@ -10,6 +10,7 @@ The decoder is measured against the FLAC decoder testbench of the IETF's cellar 
 - [Measurement](#measurement)
   - [Files Without an MD5](#files-without-an-md5)
   - [Files That Change Their Format](#files-that-change-their-format)
+  - [Files in Ogg](#files-in-ogg)
 - [Results](#results)
 
 ## Files
@@ -42,6 +43,10 @@ The test decodes every file as a stream for this. It then opens the file with `O
 
 `uncommon` 01 to 04 change their sample rate, channels or bit depth midway. The decoder ends a stream where that happens. The test cuts these files where the format changes and decodes each run of frames on its own, so every frame is measured. A run after the first starts at a frame header, with no metadata before it.
 
+### Files in Ogg
+
+The testbench has no files in Ogg. The test therefore puts each file whose metadata can be read into Ogg pages of about 5 KiB, so that most frames go on in the next page. Such a file has to decode to the same samples as the native one, with the same length and the same damage counts. The seeks in it are checked as well.
+
 ## Results
 
 The conformance test records these results and fails when one changes. This rewrites them, with `FLAC_DECODER_CONFORMANCE` set:
@@ -56,7 +61,7 @@ Two files are not exact:
 - `faulty` 11 has a metadata block with a wrong length that leads into the audio, past the first three frames. A stream cannot go back, so those frames become silence. `Open` goes back and decodes all of it.
 
 <!-- results start -->
-84 of 86 files decode bit for bit.
+84 of 86 files decode bit for bit. 83 files also decode to the same samples in Ogg.
 
 | Group | File | Sample rate | Channels | Bits | Samples | Result |
 | --- | --- | --- | --- | --- | --- | --- |

@@ -35,6 +35,10 @@ const (
 	window = 5000
 )
 
+// segments is the most segments of a page when the test puts a file into Ogg. It makes pages of about 5 KiB, so most
+// frames go on in the next one.
+const segments = 20
+
 // The markers around the results in the document.
 const (
 	// resultsStart comes before the results.
@@ -42,6 +46,30 @@ const (
 	// resultsEnd comes after the results.
 	resultsEnd = "<!-- results end -->\n"
 )
+
+// outcome is what the test finds out about a file.
+type outcome struct {
+	// rows holds a table row for each run of frames of the same format.
+	rows string
+	// exact reports whether every run matches.
+	exact bool
+	// wrapped reports whether the file was also decoded in Ogg. That takes metadata that can be read.
+	wrapped bool
+}
+
+// decoded is what a stream decodes to.
+type decoded struct {
+	// end is the error that ended the decode, or nil at the end of the stream.
+	end error
+	// samples is the number of samples of each channel.
+	samples int64
+	// stats counts the frames and the damage.
+	stats flac.Stats
+	// info is the format.
+	info flac.Info
+	// sum is the MD5 of the samples.
+	sum [16]byte
+}
 
 // update rewrites the results in the document instead of checking them.
 var update = flag.Bool("update", false, "rewrite the results in docs/conformance.md")
@@ -59,12 +87,12 @@ func TestConformance(t *testing.T) {
 	}
 
 	rows := make([]string, len(conformance.Files))
-	matches := new(atomic.Int64)
+	matches, wrapped := new(atomic.Int64), new(atomic.Int64)
 
 	// Cleanups run once every subtest has finished.
 	t.Cleanup(func() {
 		if !t.Failed() {
-			record(t, rows, matches.Load())
+			record(t, rows, matches.Load(), wrapped.Load())
 		}
 	})
 
@@ -75,12 +103,16 @@ func TestConformance(t *testing.T) {
 			data, err := os.ReadFile(file.Path(dir))
 			require.NoError(t, err)
 
-			row, exact := measure(t, file, data)
+			got := measure(t, file, data)
 
-			rows[at] = row
+			rows[at] = got.rows
 
-			if exact {
+			if got.exact {
 				matches.Add(1)
+			}
+
+			if got.wrapped {
+				wrapped.Add(1)
 			}
 		})
 	}
@@ -88,8 +120,8 @@ func TestConformance(t *testing.T) {
 
 // measure decodes a file and compares the MD5 of its audio.
 //
-// It returns a table row for each run of frames of the same format, and whether every run matches.
-func measure(t *testing.T, file conformance.File, data []byte) (string, bool) {
+// Each run of frames of the same format is measured on its own.
+func measure(t *testing.T, file conformance.File, data []byte) outcome {
 	t.Helper()
 
 	streams, sums := [][]byte{data}, file.Audio
@@ -107,31 +139,47 @@ func measure(t *testing.T, file conformance.File, data []byte) (string, bool) {
 
 	var rows strings.Builder
 
-	exact := true
+	exact, wrapped := true, false
 
 	for at, stream := range streams {
-		decoder, err := flac.OpenStream(t.Context(), bytes.NewReader(stream))
-		require.NoError(t, err)
-
-		checkSeeks(t, stream)
-
-		info := decoder.Info()
-		sum, samples, err := flactest.Digest(decoder.Read, info.Channels, info.BitDepth)
+		got := decode(t, stream)
 		result := "exact"
 
+		pages := wrap(stream)
+		if pages != nil {
+			assert.Equal(t, got, decode(t, pages), "the stream differs in Ogg")
+
+			wrapped = true
+		}
+
 		switch {
-		case err != nil:
-			result, exact = "ends with an error, "+err.Error(), false
-		case hex.EncodeToString(sum[:]) != sums[at]:
+		case got.end != nil:
+			result, exact = "ends with an error, "+got.end.Error(), false
+		case hex.EncodeToString(got.sum[:]) != sums[at]:
 			result, exact = fmt.Sprintf("differs, %d samples expected", blocks.StreamInfo.Samples), false
 		default:
 		}
 
 		fmt.Fprintf(&rows, "| `%s` | %s | %d Hz | %d | %d | %d | %s |\n", file.Group, strings.TrimSuffix(file.Name, ".flac"),
-			info.SampleRate, info.Channels, info.BitDepth, samples, result)
+			got.info.SampleRate, got.info.Channels, got.info.BitDepth, got.samples, result)
 	}
 
-	return rows.String(), exact
+	return outcome{rows: rows.String(), exact: exact, wrapped: wrapped}
+}
+
+// decode decodes a stream, and checks the seeks in it.
+func decode(t *testing.T, stream []byte) decoded {
+	t.Helper()
+
+	checkSeeks(t, stream)
+
+	decoder, err := flac.OpenStream(t.Context(), bytes.NewReader(stream))
+	require.NoError(t, err)
+
+	info := decoder.Info()
+	sum, samples, err := flactest.Digest(decoder.Read, info.Channels, info.BitDepth)
+
+	return decoded{end: err, samples: samples, stats: decoder.Stats(), info: info, sum: sum}
 }
 
 // checkSeeks checks that the length of a file is where a decode from its start ends, and that seeks
@@ -177,6 +225,34 @@ func checkSeeks(t *testing.T, stream []byte) {
 	}
 }
 
+// wrap puts a stream into Ogg, or returns nil when its metadata cannot be read.
+func wrap(stream []byte) []byte {
+	reader := bytes.NewReader(stream)
+
+	_, err := metadata.Read(reader)
+	if err != nil {
+		return nil
+	}
+
+	start := len(stream) - reader.Len()
+
+	return slices.Concat(flactest.OggStream{Segments: segments, Serial: 1}.Pages(stream[:start], cut(stream[start:])...)...)
+}
+
+// cut cuts audio into its frames.
+func cut(audio []byte) [][]byte {
+	var frames [][]byte
+
+	for {
+		size, more := frame.Size(audio)
+		if !more {
+			return append(frames, audio)
+		}
+
+		frames, audio = append(frames, audio[:size]), audio[size:]
+	}
+}
+
 // split cuts a file into the runs of frames of the same format. The first run has the metadata.
 func split(t *testing.T, data []byte) [][]byte {
 	t.Helper()
@@ -186,29 +262,28 @@ func split(t *testing.T, data []byte) [][]byte {
 	at, first, found := frame.Find(data, nil)
 	require.True(t, found)
 
-	for start := 0; ; {
-		size, more := frame.Size(data[at:])
-		if !more {
-			return append(streams, data[start:])
-		}
+	start := 0
 
-		at += size
-
-		next, err := frame.Parse(data[at:])
+	for _, whole := range cut(data[at:]) {
+		next, err := frame.Parse(whole)
 		require.NoError(t, err)
 
 		if next.SampleRate != first.SampleRate || next.Channels != first.Channels || next.BitDepth != first.BitDepth {
 			streams = append(streams, data[start:at])
 			start, first = at, next
 		}
+
+		at += len(whole)
 	}
+
+	return append(streams, data[start:])
 }
 
 // record checks the results against those the document records, or with -update records them there.
 //
 // It runs in a cleanup, where a failure that stops the test would lose the test's report, so it
 // reports failures and returns.
-func record(t *testing.T, rows []string, matches int64) {
+func record(t *testing.T, rows []string, matches, wrapped int64) {
 	t.Helper()
 
 	document, err := os.ReadFile(resultsPath)
@@ -218,7 +293,8 @@ func record(t *testing.T, rows []string, matches int64) {
 		return
 	}
 
-	results := fmt.Sprintf("%d of %d files decode bit for bit.\n\n", matches, len(rows)) +
+	results := fmt.Sprintf("%d of %d files decode bit for bit. %d files also decode to the same samples in Ogg.\n\n",
+		matches, len(rows), wrapped) +
 		"| Group | File | Sample rate | Channels | Bits | Samples | Result |\n" +
 		"| --- | --- | --- | --- | --- | --- | --- |\n" + strings.Join(rows, "")
 
