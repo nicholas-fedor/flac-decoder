@@ -8,6 +8,7 @@ Thank you for helping with the decoder. This guide explains how to work on it an
 - [Setup](#setup)
 - [The Gate](#the-gate)
 - [Other Tasks](#other-tasks)
+- [Packages](#packages)
 - [Decoder Rules](#decoder-rules)
   - [Dependencies](#dependencies)
   - [Damage](#damage)
@@ -61,13 +62,21 @@ CI runs the tests on Linux, macOS and Windows. It also runs golangci-lint, gosec
 | `task update` | Updates every dependency to its latest release and tidies `go.mod` |
 | `task clean` | Removes the coverage profile |
 
+## Packages
+
+The public packages are `flac` at the root, [frame](frame) and [metadata](metadata). The [README](README.md#packages) lists them, and their package documentation describes them.
+
+| Internal package | Role |
+| --- | --- |
+| [internal/flactest](internal/flactest) | Builds bitstreams for tests, from its own field definitions |
+
 ## Decoder Rules
 
 These rules keep the decoder's goals. [Design](docs/design.md) gives the reasons for each.
 
 ### Dependencies
 
-Production code imports only the standard library and the module's own packages. Tests may also import testify. depguard enforces both rules. The decoder is scalar Go with no assembly.
+Production code imports only the standard library and the module's own packages. `frame` and `metadata` import nothing of the module. Tests may also import testify. depguard enforces these rules. The decoder is scalar Go with no assembly.
 
 ### Damage
 
@@ -108,6 +117,7 @@ Each production file has a white-box test file. A package that decodes or parses
 
 - **Style:** tests are table-driven with `t.Run` and call `t.Parallel()` wherever it is safe. Every test, table and helper has a doc comment. testify's `require` makes fatal checks and `assert` the rest.
 - **Fuzzing:** a crasher stays as a regression seed under the package's `testdata/fuzz/<FuzzName>/`.
+- **Fixtures:** files under `testdata/` come from the `generate.sh` beside them. Tests that need a damaged or unusual stream build it with `internal/flactest`.
 - **Network:** `go test` never reaches the network.
 - **Bugs:** a test that exposes a bug stays in the suite. Fix the bug rather than weaken the test.
 

@@ -8,6 +8,7 @@ These are the sources behind the decoder. [Provenance](provenance.md) says which
 | --- | --- | --- |
 | RFC 9639 | "Free Lossless Audio Codec (FLAC)", December 2024. <https://www.rfc-editor.org/rfc/rfc9639.html> | Defines the format |
 | RFC 9639 errata | <https://www.rfc-editor.org/errata/rfc9639> | Corrects the RFC. Verified errata 8256 and 8810 change no decoding rule |
+| ID3v2.4 | "ID3 tag version 2.4.0 - Main Structure", November 2000. <https://id3.org/id3v2.4.0-structure> | Defines the tags that can come before a stream |
 
 ## Decoders
 

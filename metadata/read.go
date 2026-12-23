@@ -1,0 +1,258 @@
+// Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
+// SPDX-License-Identifier: Apache-2.0
+
+package metadata
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+)
+
+// blockHeader is a parsed metadata block header.
+type blockHeader struct {
+	// size is the size of the block's body in bytes.
+	size int64
+	// kind is the block's type.
+	kind Type
+	// last reports whether the audio follows the block.
+	last bool
+}
+
+// input reads metadata from the start of a stream.
+type input struct {
+	// reader is the stream.
+	reader io.Reader
+}
+
+// Metadata block headers.
+const (
+	// marker starts a stream.
+	marker = "fLaC"
+	// blockHeaderSize is the size of a block header in bytes.
+	blockHeaderSize = 4
+	// lastShift is the shift of the last-block flag in the 32-bit header.
+	lastShift = 31
+	// typeShift is the shift of the block type.
+	typeShift = 24
+	// typeBits masks the shifted block type.
+	typeBits = 0x7f
+	// sizeBits masks the size of the body.
+	sizeBits = 1<<typeShift - 1
+)
+
+// Buffers for the bodies of blocks.
+const (
+	// firstBuffer is the size in bytes of the first buffer, unless the body is smaller.
+	firstBuffer = 4096
+	// bufferGrowth is how many times larger the next buffer is than the full one before it.
+	bufferGrowth = 4
+)
+
+// Read reads the metadata blocks at the start of a stream.
+//
+// It steps over ID3v2 tags before the stream's marker, and over blocks of types it is not asked for.
+// It seeks past them when r is an [io.Seeker] that can seek, and reads past them otherwise. On
+// success it has read r up to the first audio frame.
+//
+// Damage costs as little as possible. A block with malformed contents is left out, and its type is
+// listed in Malformed. A stream can hold only one STREAMINFO, one seek table and one Vorbis comment,
+// so Read keeps the first good one of each. When the blocks cannot be followed to the last one, Read
+// returns what it has read along with an error.
+//
+// Parameters:
+//   - r: the stream, from its start.
+//   - types: the types of the blocks to read, or none to read every type.
+//
+// Returns:
+//   - Blocks: the contents of the blocks.
+//   - error: [ErrNoMarker], [ErrMalformed] when a block has the forbidden type 127,
+//     [io.ErrUnexpectedEOF] when r ends before the last block does, or an error from r.
+func Read(r io.Reader, types ...Type) (Blocks, error) {
+	var blocks Blocks
+
+	source := input{reader: r}
+
+	err := source.findMarker()
+	if err != nil {
+		return blocks, err
+	}
+
+	wanted := selectTypes(types)
+
+	for {
+		head, err := source.header()
+		if err != nil {
+			return blocks, err
+		}
+
+		if wanted[head.kind] {
+			var body []byte
+
+			body, err = source.body(head.size)
+			if err == nil {
+				wanted[head.kind] = blocks.add(head.kind, body)
+			}
+		} else {
+			err = source.skip(head.size)
+		}
+
+		if err != nil || head.last {
+			return blocks, err
+		}
+	}
+}
+
+// body reads the body of a block.
+//
+// Parameters:
+//   - size: the size of the body in bytes.
+//
+// Returns:
+//   - []byte: the body.
+//   - error: [io.ErrUnexpectedEOF], or an error from the reader.
+func (i input) body(size int64) ([]byte, error) {
+	var body []byte
+
+	// The buffer grows with the bytes that arrive, so a size that the stream does not hold
+	// allocates little.
+	for int64(len(body)) < size {
+		filled := len(body)
+		full := int(min(size, max(firstBuffer, int64(filled)*bufferGrowth)))
+
+		body = slices.Grow(body, full-filled)[:full]
+
+		err := i.fill(body[filled:])
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return body, nil
+}
+
+// fill reads bytes until a buffer is full.
+//
+// Parameters:
+//   - buffer: the buffer.
+//
+// Returns:
+//   - error: [io.ErrUnexpectedEOF] when the stream ends first, or an error from the reader.
+func (i input) fill(buffer []byte) error {
+	_, err := io.ReadFull(i.reader, buffer)
+
+	return readError(err)
+}
+
+// findMarker reads the stream's marker and the ID3v2 tags before it.
+//
+// Returns:
+//   - error: [ErrNoMarker] when something else comes first, or an error from the reader.
+func (i input) findMarker() error {
+	for {
+		var head [id3HeaderSize]byte
+
+		err := i.fill(head[:len(marker)])
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return ErrNoMarker
+		}
+
+		if err != nil || string(head[:len(marker)]) == marker {
+			return err
+		}
+
+		if string(head[:len(id3Magic)]) != id3Magic {
+			return ErrNoMarker
+		}
+
+		err = i.fill(head[len(marker):])
+		if err != nil {
+			return err
+		}
+
+		rest, ok := id3Rest(head[:])
+		if !ok {
+			return ErrNoMarker
+		}
+
+		err = i.skip(rest)
+		if err != nil {
+			return err
+		}
+	}
+}
+
+// header reads a block header.
+//
+// Returns:
+//   - blockHeader: the header.
+//   - error: [ErrMalformed] for the forbidden type, [io.ErrUnexpectedEOF], or an error from the
+//     reader.
+func (i input) header() (blockHeader, error) {
+	var (
+		none blockHeader
+		head [blockHeaderSize]byte
+	)
+
+	err := i.fill(head[:])
+	if err != nil {
+		return none, err
+	}
+
+	word := binary.BigEndian.Uint32(head[:])
+	parsed := blockHeader{
+		size: int64(word & sizeBits),
+		kind: Type(word >> typeShift & typeBits),
+		last: word>>lastShift == 1,
+	}
+
+	if parsed.kind == typeForbidden {
+		return none, fmt.Errorf("metadata block of type %d: %w", typeForbidden, ErrMalformed)
+	}
+
+	return parsed, nil
+}
+
+// skip moves past bytes of the stream.
+//
+// Parameters:
+//   - size: the number of bytes.
+//
+// Returns:
+//   - error: [io.ErrUnexpectedEOF] when the stream ends first, or an error from the reader.
+func (i input) skip(size int64) error {
+	// A seek past the end of a file succeeds, so the last byte is read to prove it is there. A pipe
+	// has a Seek method that fails and moves nothing.
+	seeker, ok := i.reader.(io.Seeker)
+	if ok && size > 1 {
+		_, err := seeker.Seek(size-1, io.SeekCurrent)
+		if err == nil {
+			size = 1
+		}
+	}
+
+	_, err := io.CopyN(io.Discard, i.reader, size)
+
+	return readError(err)
+}
+
+// readError describes an error of the stream.
+//
+// Parameters:
+//   - err: the error of a read, or nil.
+//
+// Returns:
+//   - error: [io.ErrUnexpectedEOF] when the stream ended, the error itself, or nil.
+func readError(err error) error {
+	if errors.Is(err, io.EOF) {
+		err = io.ErrUnexpectedEOF
+	}
+
+	if err != nil {
+		return fmt.Errorf("read metadata: %w", err)
+	}
+
+	return nil
+}

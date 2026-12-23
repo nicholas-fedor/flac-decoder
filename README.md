@@ -129,6 +129,35 @@ func toFloat32(pcm []float32, samples []int32, bitDepth int) []float32 {
 }
 ```
 
+### Reading Tags and Pictures
+
+`metadata.Read` reads the metadata at the start of a stream without decoding any audio. Name the block types you need, and it steps over the others. With an `*os.File` it seeks past them, so reading the tags never loads the pictures.
+
+```go
+import "github.com/nicholas-fedor/flac-decoder/metadata"
+```
+
+```go
+blocks, err := metadata.Read(file, metadata.TypeVorbisComment, metadata.TypePicture)
+if err != nil {
+    return err
+}
+
+title := blocks.VorbisComment.Get("TITLE")
+artists := blocks.VorbisComment.Values("ARTIST")
+
+for _, picture := range blocks.Pictures {
+    if picture.Type == metadata.PictureFrontCover {
+        show(picture.MediaType, picture.Data)
+    }
+}
+```
+
+- `Get` returns the first value of a tag, and `Values` returns all of them. Both match names in any case.
+- `Fields` holds every tag in the order of the file.
+- With no types named, `Read` reads every block.
+- A damaged block does not cost the others. `Malformed` lists the types of the blocks left out.
+
 ## API
 
 | Method | Does |
@@ -153,8 +182,8 @@ Besides errors from the reader and the context, the package returns these sentin
 | Package | Contents |
 | --- | --- |
 | [flac](https://pkg.go.dev/github.com/nicholas-fedor/flac-decoder) | The decoder (`Open`, `OpenStream` and `Decoder`) |
-| [frame](https://pkg.go.dev/github.com/nicholas-fedor/flac-decoder/frame) | Header parsing (`Parse` and `Header`) and frame sync (`Find`) |
-| [metadata](https://pkg.go.dev/github.com/nicholas-fedor/flac-decoder/metadata) | Every metadata block the format defines, including STREAMINFO, the seek table, Vorbis comments, pictures and cue sheets |
+| [frame](https://pkg.go.dev/github.com/nicholas-fedor/flac-decoder/frame) | Header parsing (`Parse` and `Header`) and finding frames (`Find` and `Size`) |
+| [metadata](https://pkg.go.dev/github.com/nicholas-fedor/flac-decoder/metadata) | Every metadata block the format defines (`Read` and `Blocks`), including STREAMINFO, the seek table, Vorbis comments, pictures and cue sheets |
 
 `frame` and `metadata` don't import the decoder. Use them on their own to read a stream's format, length, tags or pictures without decoding any audio.
 

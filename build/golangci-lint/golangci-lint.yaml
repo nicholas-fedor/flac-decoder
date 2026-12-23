@@ -68,6 +68,16 @@ linters:
             - $gostd
             - github.com/nicholas-fedor/flac-decoder
             - github.com/stretchr/testify
+        # The packages that read a stream's structure.
+        leaves:
+          list-mode: lax
+          files:
+            - "**/frame/*.go"
+            - "**/metadata/*.go"
+            - "!$test"
+          deny:
+            - pkg: github.com/nicholas-fedor/flac-decoder
+              desc: the parsing leaves import nothing of the module, so a package that imports them links no decoder
         # Banned across the house style.
         house:
           list-mode: lax
