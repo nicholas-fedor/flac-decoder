@@ -25,6 +25,9 @@ type Blocks struct {
 	Pictures []Picture
 	// Malformed holds the type of each block that was left out because its contents are damaged.
 	Malformed []Type
+	// Excess holds the bytes read last when they are not metadata, or is empty when there are none.
+	// The audio can start within them.
+	Excess []byte
 	// StreamInfo describes the audio, or is the zero StreamInfo when the stream does not hold it.
 	//
 	// Channels is never 0 in a StreamInfo that the stream holds.

@@ -16,6 +16,7 @@ Thank you for helping with the decoder. This guide explains how to work on it an
   - [Sources](#sources)
 - [Code Style](#code-style)
 - [Tests](#tests)
+  - [Conformance](#conformance)
 - [Documentation](#documentation)
 - [Commit Messages](#commit-messages)
 - [Pull Requests](#pull-requests)
@@ -38,7 +39,7 @@ cd flac-decoder
 task check
 ```
 
-The race detector needs cgo and a C toolchain. Where there is none, set `FLAC_DECODER_RACE` to an empty value.
+The first `task check` downloads about 296 MB of test files. The race detector needs cgo and a C toolchain. Where there is none, set `FLAC_DECODER_RACE` to an empty value.
 
 ## The Gate
 
@@ -47,16 +48,17 @@ Every change must pass `task check`. It runs these tasks in order:
 1. `fmt` formats the code with golangci-lint and aligns struct fields with betteralign.
 2. `vet` runs go vet for the host, then for linux/arm64, darwin/arm64 and windows/amd64.
 3. `modernize` fails when `go fix` suggests a change. `FIX=true task modernize` applies them.
-4. `test` runs every test with the race detector and fails below 80% coverage.
+4. `test` fills the conformance cache, then runs every test with the race detector and fails below 80% coverage.
 5. `lint` checks that `go.mod` is tidy, then runs golangci-lint and betteralign. It must report 0 issues.
 6. `vuln` reports known vulnerabilities with govulncheck.
 
-CI runs the tests on Linux, macOS and Windows. It also runs golangci-lint, gosec and govulncheck. It has no coverage gate, so only `task check` runs the whole gate.
+CI runs the tests on Linux, macOS and Windows. It also runs golangci-lint, gosec and govulncheck. It has no coverage gate and does not run the conformance test, so only `task check` runs the whole gate.
 
 ## Other Tasks
 
 | Task | What it does |
 | --- | --- |
+| `task conformance` | Fills the conformance cache, fetching only the files it lacks |
 | `task bench` | Runs the benchmarks with allocation counts |
 | `task fuzz` | Runs each fuzz target for 30 seconds. `FUZZTIME=10m` sets another length |
 | `task update` | Updates every dependency to its latest release and tidies `go.mod` |
@@ -68,6 +70,9 @@ The public packages are `flac` at the root, [frame](frame) and [metadata](metada
 
 | Internal package | Role |
 | --- | --- |
+| [internal/bits](internal/bits) | Reads numbers and Rice codes from the bits of a frame |
+| [internal/subframe](internal/subframe) | Decodes the subframe of a channel into its samples |
+| [internal/conformance](internal/conformance) | Proves the decoder against the FLAC decoder testbench, with the command that fetches it in `internal/conformance/fetch` |
 | [internal/flactest](internal/flactest) | Builds bitstreams for tests, from its own field definitions |
 
 ## Decoder Rules
@@ -118,13 +123,22 @@ Each production file has a white-box test file. A package that decodes or parses
 - **Style:** tests are table-driven with `t.Run` and call `t.Parallel()` wherever it is safe. Every test, table and helper has a doc comment. testify's `require` makes fatal checks and `assert` the rest.
 - **Fuzzing:** a crasher stays as a regression seed under the package's `testdata/fuzz/<FuzzName>/`.
 - **Fixtures:** files under `testdata/` come from the `generate.sh` beside them. Tests that need a damaged or unusual stream build it with `internal/flactest`.
-- **Network:** `go test` never reaches the network.
+- **Network:** `go test` never reaches the network. Only the fetch command does.
 - **Bugs:** a test that exposes a bug stays in the suite. Fix the bug rather than weaken the test.
+
+### Conformance
+
+The internal package [conformance](internal/conformance) proves the decoder against the FLAC decoder testbench. Its files are too large to commit. `task conformance` fetches them into a cache, by default `$XDG_CACHE_HOME/flac-decoder/conformance`, and checks their SHA-256.
+
+- `FLAC_DECODER_CONFORMANCE` names the cache. The tasks set it, and the conformance test reads it. Give `go test` an absolute path, since it runs each test in the directory of its package.
+- Without it, `go test` skips the conformance test. With it, a missing file fails the test.
+- `go test -run '^TestConformance$' ./internal/conformance -update` rewrites the results in [Conformance](docs/conformance.md).
 
 ## Documentation
 
 - [README.md](README.md) is for users of the module.
 - [Design](docs/design.md) records the decisions behind each part. A change of behavior updates its section and the contents list in the same commit.
+- [Conformance](docs/conformance.md) has its results written by its test. Never edit them by hand.
 - [References](docs/references.md) and [Provenance](docs/provenance.md) gain a row for each new source.
 - Markdown is never hard-wrapped, and headings capitalize every major word.
 

@@ -15,7 +15,7 @@ A pure-Go decoder for FLAC, the Free Lossless Audio Codec.
 
 ## Features
 
-- Lossless output at every bit depth
+- Lossless output at every bit depth, proven on the IETF's test files ([Conformance](docs/conformance.md))
 - Up to 8 channels
 - Sample-exact seeking, with or without a seek table
 - Recovery from corrupt data, with damage statistics
@@ -89,10 +89,10 @@ for {
 Samples are interleaved `int32` values:
 
 - Each group holds one value per channel, in the stream's channel order.
-- `Read` only returns whole groups, so the buffer needs room for at least one.
+- `Read` only returns whole groups, so the buffer needs room for at least one. A smaller one gives `io.ErrShortBuffer`.
 - Values keep the stream's bit depth. 16-bit audio runs from -32,768 to 32,767.
 
-The decoder does not close the reader you pass it.
+A stream that ends inside a frame gives `io.ErrUnexpectedEOF` after the last whole frame. The decoder does not close the reader you pass it.
 
 ### Decoding a File
 
@@ -199,6 +199,7 @@ Releases follow [Semantic Versioning](https://semver.org).
 
 ## Documentation
 
+- [Conformance](docs/conformance.md) has the results on the IETF's test files.
 - [References](docs/references.md) lists the documents, decoders and test files the code draws on.
 - [Provenance](docs/provenance.md) gives the source of each part of the code.
 - [Design](docs/design.md) explains how the decoder is built and why.

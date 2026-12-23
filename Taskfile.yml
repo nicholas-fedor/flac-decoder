@@ -12,6 +12,16 @@ vars:
   # where no C toolchain exists.
   RACE:
     sh: echo "${FLAC_DECODER_RACE--race}"
+  # CONFORMANCE is the cache of the FLAC decoder testbench, which the conformance test reads. Set
+  # FLAC_DECODER_CONFORMANCE to move it. A relative path starts at the repository root. It is made
+  # absolute here, since go test runs each test in the directory of its package.
+  CONFORMANCE:
+    sh: |
+      dir="${FLAC_DECODER_CONFORMANCE:-${XDG_CACHE_HOME:-$HOME/.cache}/flac-decoder/conformance}"
+      case "$dir" in
+        /* | [A-Za-z]:*) echo "$dir" ;;
+        *) echo "$PWD/$dir" ;;
+      esac
 
 tasks:
   default:
@@ -48,12 +58,19 @@ tasks:
           fi
         fi
 
+  conformance:
+    desc: "Fill the cache of the FLAC decoder testbench, fetching only the files it lacks"
+    cmds:
+      - go run ./internal/conformance/fetch -dir "{{.CONFORMANCE}}"
+
   test:
-    desc: "Run tests with race detection and a coverage gate"
+    desc: "Fetch the testbench, then run tests with race detection and a coverage gate"
     vars:
       COVERAGE_MIN: "80"
     cmds:
-      - go test {{.RACE}} -count=1 -coverprofile=coverage.out {{.PKGS}}
+      - task: conformance
+      # The variable is set on the command, since the shell's own value wins over a task's env.
+      - FLAC_DECODER_CONFORMANCE="{{.CONFORMANCE}}" go test {{.RACE}} -count=1 -coverprofile=coverage.out {{.PKGS}}
       - |
         go tool cover -func=coverage.out \
           | awk -v min={{.COVERAGE_MIN}} '/^total:/ { gsub(/%/, "", $3);

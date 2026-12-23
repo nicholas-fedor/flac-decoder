@@ -152,7 +152,7 @@ func TestReadNoMarker(t *testing.T) {
 		blocks, err := Read(bytes.NewReader(stream))
 
 		require.ErrorIs(t, err, ErrNoMarker, name)
-		assert.Zero(t, blocks, name)
+		assert.Equal(t, Blocks{Excess: blocks.Excess}, blocks, name)
 	}
 }
 
@@ -272,4 +272,35 @@ func TestReadClaimedSize(t *testing.T) {
 
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	assert.LessOrEqual(t, r.largest, 4096)
+}
+
+// TestReadExcess checks that Excess and the bytes left in the stream make up everything after the
+// metadata, whatever ends it.
+func TestReadExcess(t *testing.T) {
+	t.Parallel()
+
+	audio := slices.Concat(frameHead, make([]byte, 100))
+
+	for name, tt := range map[string]struct {
+		before []byte
+		after  []byte
+		want   error
+	}{
+		"last block":                    {flactest.Stream(infoBlock, paddingBlock), audio, nil},
+		"no marker":                     {nil, audio, ErrNoMarker},
+		"no marker after a tag":         {flactest.ID3v2{Body: 20, Footer: false}.Bytes(), audio, ErrNoMarker},
+		"start of a tag":                {nil, append([]byte(id3Magic), audio...), ErrNoMarker},
+		"end inside the marker":         {nil, []byte(flactest.Marker)[:3], ErrNoMarker},
+		"last block that says it isn't": {slices.Concat([]byte(flactest.Marker), infoBlock.Bytes(), paddingBlock.Bytes()), audio, ErrMalformed},
+		"end inside a block header":     {slices.Concat([]byte(flactest.Marker), infoBlock.Bytes()), []byte{0, 0}, io.ErrUnexpectedEOF},
+	} {
+		stream := bytes.NewReader(slices.Concat(tt.before, tt.after))
+
+		blocks, err := Read(stream)
+		require.ErrorIs(t, err, tt.want, name)
+
+		left, err := io.ReadAll(stream)
+		require.NoError(t, err, name)
+		assert.Equal(t, tt.after, slices.Concat(blocks.Excess, left), name)
+	}
 }

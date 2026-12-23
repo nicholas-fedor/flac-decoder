@@ -25,6 +25,8 @@ type blockHeader struct {
 type input struct {
 	// reader is the stream.
 	reader io.Reader
+	// head holds the bytes read of the next header, or nothing once they prove to be metadata.
+	head []byte
 }
 
 // Metadata block headers.
@@ -62,6 +64,8 @@ const (
 // so Read keeps the first good one of each. When the blocks cannot be followed to the last one, Read
 // returns what it has read along with an error.
 //
+// After [ErrNoMarker] or [ErrMalformed], the audio can start in Excess and go on in r.
+//
 // Parameters:
 //   - r: the stream, from its start.
 //   - types: the types of the blocks to read, or none to read every type.
@@ -73,10 +77,12 @@ const (
 func Read(r io.Reader, types ...Type) (Blocks, error) {
 	var blocks Blocks
 
-	source := input{reader: r}
+	source := input{reader: r, head: nil}
 
 	err := source.findMarker()
 	if err != nil {
+		blocks.Excess = source.head
+
 		return blocks, err
 	}
 
@@ -85,6 +91,8 @@ func Read(r io.Reader, types ...Type) (Blocks, error) {
 	for {
 		head, err := source.header()
 		if err != nil {
+			blocks.Excess = source.head
+
 			return blocks, err
 		}
 
@@ -113,7 +121,7 @@ func Read(r io.Reader, types ...Type) (Blocks, error) {
 // Returns:
 //   - []byte: the body.
 //   - error: [io.ErrUnexpectedEOF], or an error from the reader.
-func (i input) body(size int64) ([]byte, error) {
+func (i *input) body(size int64) ([]byte, error) {
 	var body []byte
 
 	// The buffer grows with the bytes that arrive, so a size that the stream does not hold
@@ -124,24 +132,30 @@ func (i input) body(size int64) ([]byte, error) {
 
 		body = slices.Grow(body, full-filled)[:full]
 
-		err := i.fill(body[filled:])
+		_, err := io.ReadFull(i.reader, body[filled:])
 		if err != nil {
-			return nil, err
+			return nil, readError(err)
 		}
 	}
 
 	return body, nil
 }
 
-// fill reads bytes until a buffer is full.
+// extendHead reads more bytes of the next header.
 //
 // Parameters:
-//   - buffer: the buffer.
+//   - size: the number of bytes.
 //
 // Returns:
 //   - error: [io.ErrUnexpectedEOF] when the stream ends first, or an error from the reader.
-func (i input) fill(buffer []byte) error {
-	_, err := io.ReadFull(i.reader, buffer)
+func (i *input) extendHead(size int) error {
+	filled := len(i.head)
+
+	i.head = slices.Grow(i.head, size)[:filled+size]
+
+	read, err := io.ReadFull(i.reader, i.head[filled:])
+
+	i.head = i.head[:filled+read]
 
 	return readError(err)
 }
@@ -150,32 +164,38 @@ func (i input) fill(buffer []byte) error {
 //
 // Returns:
 //   - error: [ErrNoMarker] when something else comes first, or an error from the reader.
-func (i input) findMarker() error {
+func (i *input) findMarker() error {
 	for {
-		var head [id3HeaderSize]byte
-
-		err := i.fill(head[:len(marker)])
+		err := i.extendHead(len(marker))
 		if errors.Is(err, io.ErrUnexpectedEOF) {
 			return ErrNoMarker
 		}
 
-		if err != nil || string(head[:len(marker)]) == marker {
-			return err
-		}
-
-		if string(head[:len(id3Magic)]) != id3Magic {
-			return ErrNoMarker
-		}
-
-		err = i.fill(head[len(marker):])
 		if err != nil {
 			return err
 		}
 
-		rest, ok := id3Rest(head[:])
+		if string(i.head) == marker {
+			i.head = i.head[:0]
+
+			return nil
+		}
+
+		if string(i.head[:len(id3Magic)]) != id3Magic {
+			return ErrNoMarker
+		}
+
+		err = i.extendHead(id3HeaderSize - len(marker))
+		if err != nil {
+			return err
+		}
+
+		rest, ok := id3Rest(i.head)
 		if !ok {
 			return ErrNoMarker
 		}
+
+		i.head = i.head[:0]
 
 		err = i.skip(rest)
 		if err != nil {
@@ -190,18 +210,15 @@ func (i input) findMarker() error {
 //   - blockHeader: the header.
 //   - error: [ErrMalformed] for the forbidden type, [io.ErrUnexpectedEOF], or an error from the
 //     reader.
-func (i input) header() (blockHeader, error) {
-	var (
-		none blockHeader
-		head [blockHeaderSize]byte
-	)
+func (i *input) header() (blockHeader, error) {
+	var none blockHeader
 
-	err := i.fill(head[:])
+	err := i.extendHead(blockHeaderSize)
 	if err != nil {
 		return none, err
 	}
 
-	word := binary.BigEndian.Uint32(head[:])
+	word := binary.BigEndian.Uint32(i.head)
 	parsed := blockHeader{
 		size: int64(word & sizeBits),
 		kind: Type(word >> typeShift & typeBits),
@@ -211,6 +228,8 @@ func (i input) header() (blockHeader, error) {
 	if parsed.kind == typeForbidden {
 		return none, fmt.Errorf("metadata block of type %d: %w", typeForbidden, ErrMalformed)
 	}
+
+	i.head = i.head[:0]
 
 	return parsed, nil
 }
@@ -222,7 +241,7 @@ func (i input) header() (blockHeader, error) {
 //
 // Returns:
 //   - error: [io.ErrUnexpectedEOF] when the stream ends first, or an error from the reader.
-func (i input) skip(size int64) error {
+func (i *input) skip(size int64) error {
 	// A seek past the end of a file succeeds, so the last byte is read to prove it is there. A pipe
 	// has a Seek method that fails and moves nothing.
 	seeker, ok := i.reader.(io.Seeker)
