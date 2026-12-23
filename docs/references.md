@@ -8,6 +8,8 @@ These are the sources behind the decoder. [Provenance](provenance.md) says which
 | --- | --- | --- |
 | RFC 9639 | "Free Lossless Audio Codec (FLAC)", December 2024. <https://www.rfc-editor.org/rfc/rfc9639.html> | Defines the format |
 | RFC 9639 errata | <https://www.rfc-editor.org/errata/rfc9639> | Corrects the RFC. Verified errata 8256 and 8810 change no decoding rule |
+| RFC 3533 | "The Ogg Encapsulation Format Version 0", May 2003. <https://www.rfc-editor.org/rfc/rfc3533.html> | Defines the pages of an Ogg file |
+| RFC 3533 errata | <https://www.rfc-editor.org/errata/rfc3533> | Corrects the RFC. Verified errata 6796 and 8825 change no rule for reading a page |
 | ID3v2.4 | "ID3 tag version 2.4.0 - Main Structure", November 2000. <https://id3.org/id3v2.4.0-structure> | Defines the tags that can come before a stream |
 
 ## Decoders
@@ -15,9 +17,10 @@ These are the sources behind the decoder. [Provenance](provenance.md) says which
 | Name | Source | Licence |
 | --- | --- | --- |
 | libFLAC | <https://github.com/xiph/flac>, src/libFLAC | BSD-3-Clause |
+| libogg | <https://github.com/xiph/ogg>, src/framing.c | BSD-3-Clause |
 | dr_flac | <https://github.com/mackron/dr_libs>, dr_flac.h | Public domain or MIT-0 |
-| FFmpeg | <https://github.com/FFmpeg/FFmpeg>, libavcodec/flac_parser.c and libavformat/flacdec.c | LGPL-2.1-or-later. Studied only |
-| Symphonia | <https://github.com/pdeljanov/Symphonia>, symphonia-bundle-flac | MPL-2.0. Studied only |
+| FFmpeg | <https://github.com/FFmpeg/FFmpeg>, libavcodec/flac_parser.c, libavformat/flacdec.c, libavformat/oggdec.c and libavformat/oggparseflac.c | LGPL-2.1-or-later. Studied only |
+| Symphonia | <https://github.com/pdeljanov/Symphonia>, symphonia-bundle-flac and symphonia-format-ogg | MPL-2.0. Studied only |
 
 ## Papers
 

@@ -73,6 +73,7 @@ linters:
           list-mode: lax
           files:
             - "**/frame/*.go"
+            - "**/internal/ogg/*.go"
             - "**/metadata/*.go"
             - "!$test"
           deny:

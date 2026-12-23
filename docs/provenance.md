@@ -16,6 +16,11 @@ Each part of the decoder gets a row here in the change that adds it. The row nam
 | `metadata`: block headers and the fields of every block | RFC 9639, section 8 |
 | `metadata`: tags before the stream marker | ID3v2.4, sections 3.1 and 3.4. libFLAC, src/libFLAC/stream_decoder.c (`find_metadata_` and `skip_id3v2_tag_`) |
 | `metadata`: limit of 100,000 tags | libFLAC, src/libFLAC/stream_decoder.c (`read_metadata_vorbiscomment_`). RFC 9639, section 11 |
+| `internal/ogg`: page headers and their checksum | RFC 3533, section 6 |
+| `internal/ogg`: the first page of a FLAC stream, and metadata that ends with its page | RFC 9639, section 10.1. FFmpeg, libavformat/oggparseflac.c (`old_flac_header`), for streams that start with the native marker |
+| `internal/ogg`: streams side by side and one after the other | RFC 3533, section 4. libFLAC, src/libFLAC/ogg_decoder_aspect.c, which also remembers the streams that start together |
+| `internal/ogg`: the end of a stream, and a stream whose first page is lost | RFC 3533, section 6, for the flag of the last page. FFmpeg, libavformat/oggdec.c (`ogg_read_page`), for a page with an unknown number |
+| `internal/ogg`: the search for the next page after damage | libogg, src/framing.c (`ogg_sync_pageseek`) |
 | `internal/bits`: Rice codes and the size limit of a residual sample | RFC 9639, sections 9.2.7.2 and 9.2.7.3 |
 | `internal/subframe`: subframe headers, wasted bits and the four types | RFC 9639, sections 9.2.1 to 9.2.6 |
 | `internal/subframe`: running sums for the fixed predictors | RFC 9639, section 9.2.5, whose predictors are repeated differences |

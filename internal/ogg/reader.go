@@ -1,0 +1,222 @@
+// Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
+// SPDX-License-Identifier: Apache-2.0
+
+package ogg
+
+import (
+	"bufio"
+	"bytes"
+	"io"
+)
+
+// Part is a run of bytes of the FLAC stream that lie next to each other in the file.
+type Part struct {
+	// Data holds the bytes, at least one. They stay valid until the next call of a method of the reader.
+	Data []byte
+	// Offset is the offset in the file of the first byte.
+	Offset int64
+}
+
+// Reader reads the FLAC stream inside an Ogg stream.
+//
+// Bytes outside the pages are given too, and so are those of a damaged page. They can hold whole frames.
+type Reader struct {
+	// rest holds the bytes of the metadata that Read has yet to give.
+	rest []byte
+	// links tells which pages belong to the FLAC stream.
+	links links
+	// pages cuts the Ogg stream into its pages.
+	pages pages
+	// from is the offset of the last move. Bytes before it are left out.
+	from int64
+	// loose reports whether the last part was outside the pages.
+	loose bool
+}
+
+// NewReader returns a reader of the FLAC stream inside an Ogg stream.
+//
+// Parameters:
+//   - source: the Ogg stream, after the bytes in head.
+//   - head: the bytes read of it before.
+//   - offset: the offset in the file of the first of them.
+//
+// Returns:
+//   - *Reader: the reader.
+func NewReader(source io.Reader, head []byte, offset int64) *Reader {
+	return &Reader{
+		rest:  nil,
+		links: links{current: nil, last: nil, met: nil, count: 0, opening: false},
+		pages: pages{
+			source: source, buffer: bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), source), bufferSize),
+			offset: offset, checked: 0, used: 0, mirror: [mirrorSize]byte{},
+		},
+		from:  offset,
+		loose: false,
+	}
+}
+
+// Confine makes the FLAC stream end where the link around an offset ends. It does nothing when that link has no FLAC
+// stream, as when the bytes there follow the pages of other streams.
+//
+// Parameters:
+//   - offset: the offset in the file of a byte that the reader has given.
+func (r *Reader) Confine(offset int64) {
+	if around := r.links.at(offset); around != nil && around.found {
+		r.links.last = around
+	}
+}
+
+// Joins reports whether two bytes are in the pages of the same link, as far as the reader has met them.
+//
+// Bytes after the last page can belong to another stream, as where a native file follows an Ogg file.
+//
+// Parameters:
+//   - before: the offset in the file of the first one.
+//   - after: the offset of the second one, which comes later.
+//
+// Returns:
+//   - bool: whether they are.
+func (r *Reader) Joins(before, after int64) bool {
+	joined := r.links.at(before)
+
+	return joined != nil && after < joined.end
+}
+
+// Metadata reads the next part of the metadata of the FLAC stream that the file starts with.
+//
+// It leaves out bytes outside the pages, since they would shift the blocks after them. When the last part was
+// outside the pages, the metadata has started there and goes on there.
+//
+// Returns:
+//   - Part: the part.
+//   - error: [io.EOF] when the audio starts, when the file starts with other streams, or at damage that hides
+//     what it starts with. Next then goes on from there. Otherwise an error from the source, after which the next
+//     call reads the same part again.
+func (r *Reader) Metadata() (Part, error) {
+	for {
+		next, part, err := r.look()
+		if err != nil {
+			return part, err
+		}
+
+		loose := next.stray && r.loose
+		if !loose && (r.links.lacks(next) || len(part.Data) > 0 && next.starts()) {
+			return Part{Data: nil, Offset: 0}, io.EOF
+		}
+
+		r.pages.used = next.size
+
+		if len(part.Data) > 0 && loose == next.stray {
+			r.loose = loose
+
+			return part, nil
+		}
+	}
+}
+
+// MoveTo goes to an offset in the file. The caller then has to move the source to the offset that it returns.
+//
+// That is as far before the other one as a page can start, since a page tells which stream its bytes belong
+// to.
+//
+// Parameters:
+//   - offset: the offset. The next part starts at the first byte of the FLAC stream that is not before it.
+//
+// Returns:
+//   - int64: the offset where the source has to go on.
+func (r *Reader) MoveTo(offset int64) int64 {
+	start := max(offset-maxPageSize+1, 0)
+
+	r.from, r.rest = offset, nil
+
+	r.pages.moveTo(start)
+	r.links.move(offset)
+
+	return start
+}
+
+// Next reads the next part of the FLAC stream.
+//
+// Parameters:
+//   - until: the offset in the file before which the page of the part has to start.
+//
+// Returns:
+//   - Part: the part.
+//   - error: [io.EOF] when the stream has ended or has no such page, or an error from the source, after which the
+//     next call reads the same part again.
+func (r *Reader) Next(until int64) (Part, error) {
+	for r.pages.offset+int64(r.pages.used) < until {
+		next, part, err := r.look()
+		if err != nil {
+			return part, err
+		}
+
+		r.pages.used = next.size
+
+		if len(part.Data) > 0 {
+			r.loose = next.stray
+
+			return part, nil
+		}
+	}
+
+	return Part{Data: nil, Offset: 0}, io.EOF
+}
+
+// Read reads bytes of the metadata, as Metadata does.
+//
+// Parameters:
+//   - dst: where the bytes go.
+//
+// Returns:
+//   - int: the number of bytes.
+//   - error: [io.EOF] after the metadata, or an error from the source.
+func (r *Reader) Read(dst []byte) (int, error) {
+	if len(r.rest) == 0 {
+		part, err := r.Metadata()
+		if err != nil {
+			return 0, err
+		}
+
+		r.rest = part.Data
+	}
+
+	count := copy(dst, r.rest)
+
+	r.rest = r.rest[count:]
+
+	return count, nil
+}
+
+// Release undoes Confine, so that the FLAC stream goes on in the next link.
+func (r *Reader) Release() {
+	r.links.last = nil
+}
+
+// look returns the next page and the part of the FLAC stream in it. The page stays the next one until its bytes are
+// used.
+//
+// Returns:
+//   - page: the page, or the bytes before the next one.
+//   - Part: the part, from the offset of the last move onward. It has no bytes when the page is of another stream.
+//   - error: [io.EOF] when neither this page nor a later one belongs to the stream, or an error from the source.
+func (r *Reader) look() (page, Part, error) {
+	var none Part
+
+	next, err := r.pages.next()
+
+	if err != nil || next.end <= r.from {
+		return next, none, err
+	}
+
+	ours, err := r.links.meet(next)
+	if err != nil || !ours {
+		return next, none, err
+	}
+
+	data := next.audio()
+
+	data = data[max(int64(len(data))-(next.end-r.from), 0):]
+
+	return next, Part{Data: data, Offset: next.end - int64(len(data))}, nil
+}

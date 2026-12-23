@@ -1,0 +1,219 @@
+// Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
+// SPDX-License-Identifier: Apache-2.0
+
+package ogg
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+)
+
+// pages cuts an Ogg stream into its pages.
+type pages struct {
+	// source is the Ogg stream.
+	source io.Reader
+	// buffer holds the bytes read of the stream, with room for the largest page and the start of the next.
+	buffer *bufio.Reader
+	// offset is the offset in the file of the first byte in the buffer.
+	offset int64
+	// checked is the offset after the bytes whose checksum has shown that they are no page.
+	checked int64
+	// used is the number of bytes at the start of the buffer that the reader has used.
+	used int
+	// mirror is where a checksum reverses bytes.
+	mirror [mirrorSize]byte
+}
+
+// bufferSize is the size of the buffer in bytes.
+const bufferSize = 64 << 10
+
+// extent reads the sizes of the page that the buffer starts with.
+//
+// Parameters:
+//   - segments: the number of its segments.
+//
+// Returns:
+//   - header: the size of its header in bytes.
+//   - whole: the size of the whole page in bytes.
+//   - err: an error from the source.
+//
+//nolint:nonamedreturns // Same-type returns need names.
+func (p *pages) extent(segments int) (header, whole int, err error) {
+	header = headerSize + segments
+
+	data, err := p.peek(header)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	whole = header
+
+	for _, segment := range data[headerSize:] {
+		whole += int(segment)
+	}
+
+	return header, whole, nil
+}
+
+// followed reports whether a page is followed directly by another page or by the end of the file. Bytes that reach
+// the end are no page when another one starts among them.
+//
+// Parameters:
+//   - size: the size of the page in bytes.
+//
+// Returns:
+//   - bool: whether one does.
+//   - error: an error from the source.
+func (p *pages) followed(size int) (bool, error) {
+	data, err := p.peek(size + len(Capture))
+	if len(data) <= size {
+		return !bytes.Contains(data[len(Capture):], []byte(Capture)), err
+	}
+
+	return bytes.HasPrefix(data[size:], []byte(Capture)), err
+}
+
+// moveTo goes to an offset in the file. The caller then has to move the source there.
+//
+// Parameters:
+//   - offset: the offset.
+func (p *pages) moveTo(offset int64) {
+	p.offset, p.checked, p.used = offset, 0, 0
+
+	p.buffer.Reset(p.source)
+}
+
+// next returns the next page. It stays the next one until its bytes are used.
+//
+// Returns:
+//   - page: the page, or the bytes before the next one.
+//   - error: [io.EOF] when no bytes are left, or an error from the source.
+func (p *pages) next() (page, error) {
+	var none page
+
+	_, _ = p.buffer.Discard(p.used) //nolint:errcheck // The buffer holds these bytes.
+
+	p.offset += int64(p.used)
+
+	p.used = 0
+
+	head, err := p.peek(headerSize)
+
+	switch {
+	case err != nil:
+		return none, err
+	case len(head) == 0:
+		return none, io.EOF
+	case len(head) < headerSize || !bytes.HasPrefix(head, []byte(Capture+version)):
+		return p.stray(head), nil
+	default:
+	}
+
+	header, size, err := p.extent(int(head[segmentsAt]))
+	if err != nil {
+		return none, err
+	}
+
+	intact, whole, err := p.prove(size)
+	if err != nil {
+		return none, err
+	}
+
+	data, err := p.peek(size)
+	if err != nil || !whole {
+		return p.stray(data), err
+	}
+
+	header = min(header, len(data))
+
+	return page{
+		segments: data[headerSize:header], body: data[header:], end: p.offset + int64(len(data)), size: len(data),
+		serial: binary.LittleEndian.Uint32(data[serialAt:]), flags: data[flagsAt], intact: intact, stray: false,
+	}, nil
+}
+
+// peek returns the next bytes without using them. They stay valid until the next call, which can move them.
+//
+// Parameters:
+//   - count: the number of bytes, at most the size of the buffer.
+//
+// Returns:
+//   - []byte: the bytes. There are fewer only at the end of the file.
+//   - error: an error from the source.
+func (p *pages) peek(count int) ([]byte, error) {
+	data, err := p.buffer.Peek(count)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return data, fmt.Errorf("read page: %w", err)
+	}
+
+	return data, nil
+}
+
+// prove finds out whether bytes that look like a page are one.
+//
+// The checksum of a page shows it. So does another page right after it, even when the page is damaged. Bytes
+// whose checksum has failed once are not checked again unless another page comes after them. Without that, a
+// crafted file could make the reader check the same bytes thousands of times.
+//
+// Parameters:
+//   - size: the size of the page in bytes, by its header.
+//
+// Returns:
+//   - intact: whether the checksum matches.
+//   - whole: whether the bytes are a page.
+//   - err: an error from the source.
+//
+//nolint:nonamedreturns // Same-type returns need names.
+func (p *pages) prove(size int) (intact, whole bool, err error) {
+	failed := p.offset < p.checked
+	if failed {
+		whole, err = p.followed(size)
+		if err != nil || !whole {
+			return false, false, err
+		}
+	}
+
+	data, err := p.peek(size)
+	if err != nil {
+		return false, false, err
+	}
+
+	intact = len(data) == size && checksum(data, &p.mirror) == binary.LittleEndian.Uint32(data[checksumAt:])
+	if intact || failed {
+		return intact, true, nil
+	}
+
+	whole, err = p.followed(size)
+	if err == nil && !whole {
+		p.checked = p.offset + int64(size)
+	}
+
+	return false, whole, err
+}
+
+// stray returns the bytes up to where the next page can start.
+//
+// Parameters:
+//   - head: the first of the bytes. They are the last ones of the file when they are fewer than a header.
+//
+// Returns:
+//   - page: the bytes, at least one.
+func (p *pages) stray(head []byte) page {
+	size := len(head)
+
+	if size >= headerSize {
+		head, _ = p.buffer.Peek(p.buffer.Buffered()) //nolint:errcheck // The buffer holds these bytes.
+
+		size, _ = Find(head[1:])
+		size++
+	}
+
+	return page{
+		segments: nil, body: head[:size], end: p.offset + int64(size), size: size, serial: 0, flags: flagContinued,
+		intact: false, stray: true,
+	}
+}
