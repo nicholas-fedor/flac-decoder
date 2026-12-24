@@ -11,7 +11,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -86,13 +85,12 @@ func TestConformance(t *testing.T) {
 		t.Skip("FLAC_DECODER_CONFORMANCE names no cache of the testbench")
 	}
 
-	rows := make([]string, len(conformance.Files))
-	matches, wrapped := new(atomic.Int64), new(atomic.Int64)
+	outcomes := make([]outcome, len(conformance.Files))
 
 	// Cleanups run once every subtest has finished.
 	t.Cleanup(func() {
 		if !t.Failed() {
-			record(t, rows, matches.Load(), wrapped.Load())
+			record(t, outcomes)
 		}
 	})
 
@@ -103,17 +101,7 @@ func TestConformance(t *testing.T) {
 			data, err := os.ReadFile(file.Path(dir))
 			require.NoError(t, err)
 
-			got := measure(t, file, data)
-
-			rows[at] = got.rows
-
-			if got.exact {
-				matches.Add(1)
-			}
-
-			if got.wrapped {
-				wrapped.Add(1)
-			}
+			outcomes[at] = measure(t, file, data)
 		})
 	}
 }
@@ -279,11 +267,38 @@ func split(t *testing.T, data []byte) [][]byte {
 	return append(streams, data[start:])
 }
 
+// summarize counts the files that decode bit for bit, and puts the rows of every file into one table.
+func summarize(outcomes []outcome) string {
+	var rows strings.Builder
+
+	files, exact, wrapped := map[bool]int{}, map[bool]int{}, 0
+
+	for at, got := range outcomes {
+		valid := conformance.Files[at].Valid()
+		files[valid]++
+
+		if got.exact {
+			exact[valid]++
+		}
+
+		if got.wrapped {
+			wrapped++
+		}
+
+		rows.WriteString(got.rows)
+	}
+
+	return fmt.Sprintf("%d of %d valid files and %d of %d faulty files decode bit for bit. %d files also decode to the same samples in Ogg.\n\n",
+		exact[true], files[true], exact[false], files[false], wrapped) +
+		"| Group | File | Sample rate | Channels | Bits | Samples | Result |\n" +
+		"| --- | --- | --- | --- | --- | --- | --- |\n" + rows.String()
+}
+
 // record checks the results against those the document records, or with -update records them there.
 //
 // It runs in a cleanup, where a failure that stops the test would lose the test's report, so it
 // reports failures and returns.
-func record(t *testing.T, rows []string, matches, wrapped int64) {
+func record(t *testing.T, outcomes []outcome) {
 	t.Helper()
 
 	document, err := os.ReadFile(resultsPath)
@@ -293,10 +308,7 @@ func record(t *testing.T, rows []string, matches, wrapped int64) {
 		return
 	}
 
-	results := fmt.Sprintf("%d of %d files decode bit for bit. %d files also decode to the same samples in Ogg.\n\n",
-		matches, len(rows), wrapped) +
-		"| Group | File | Sample rate | Channels | Bits | Samples | Result |\n" +
-		"| --- | --- | --- | --- | --- | --- | --- |\n" + strings.Join(rows, "")
+	results := summarize(outcomes)
 
 	before, rest, started := strings.Cut(string(document), resultsStart)
 	recorded, after, ended := strings.Cut(rest, resultsEnd)

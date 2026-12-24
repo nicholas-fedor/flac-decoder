@@ -15,7 +15,7 @@ The decoder is measured against the FLAC decoder testbench of the IETF's cellar 
 
 ## Files
 
-The testbench holds 86 files in three groups. `subset` has 64 files that any user might play. `uncommon` has 11 valid files that are rare, such as 32-bit audio. `faulty` has 11 files with wrong or missing metadata, or with a block size that the format forbids.
+The testbench holds 86 files in three groups. `subset` has 64 files that any user might play. `uncommon` has 11 valid files that are rare, such as 32-bit audio. `faulty` has 11 files with wrong or missing metadata, or with a block size that the format forbids. The format leaves it to the decoder what to do with invalid files. This one plays what it can.
 
 The files take up about 296 MB, so they are not committed. The package `internal/conformance` lists each one with its SHA-256, as of commit `aa7b0c6` of the testbench.
 
@@ -55,13 +55,13 @@ The conformance test records these results and fails when one changes. This rewr
 go test -run '^TestConformance$' ./internal/conformance -update
 ```
 
-Two files are not exact:
+Every valid file is exact. Two of the faulty files are not:
 
-- `faulty` 08 has blocks of 65,536 samples, which the format forbids. Only its last block is smaller and decodes. The samples end before the length in STREAMINFO, so the stream counts as cut.
+- `faulty` 08 has blocks of 65,536 samples, which the format forbids, since STREAMINFO cannot describe them. The decoder refuses these frames, as libFLAC does. Only the last block is smaller and decodes. The samples end before the length in STREAMINFO, so the stream counts as cut.
 - `faulty` 11 has a metadata block with a wrong length that leads into the audio, past the first three frames. A stream cannot go back, so those frames become silence. `Open` goes back and decodes all of it.
 
 <!-- results start -->
-84 of 86 files decode bit for bit. 83 files also decode to the same samples in Ogg.
+75 of 75 valid files and 9 of 11 faulty files decode bit for bit. 83 files also decode to the same samples in Ogg.
 
 | Group | File | Sample rate | Channels | Bits | Samples | Result |
 | --- | --- | --- | --- | --- | --- | --- |

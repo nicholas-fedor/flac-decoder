@@ -32,3 +32,11 @@ const BaseURL = "https://raw.githubusercontent.com/ietf-wg-cellar/flac-test-file
 func (f File) Path(dir string) string {
 	return filepath.Join(dir, f.Group, f.Name)
 }
+
+// Valid reports whether the file keeps to the format.
+//
+// Returns:
+//   - bool: whether it does.
+func (f File) Valid() bool {
+	return f.Group != faulty
+}
