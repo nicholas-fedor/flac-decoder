@@ -46,7 +46,7 @@ The first `task check` downloads about 296 MB of test files. The race detector n
 Every change must pass `task check`. It runs these tasks in order:
 
 1. `fmt` formats the code with golangci-lint and aligns struct fields with betteralign.
-2. `vet` runs go vet for the host, then for linux/arm64, darwin/arm64 and windows/amd64.
+2. `vet` runs go vet for the host, then for linux/386, linux/arm64, darwin/arm64 and windows/amd64. On linux/386, it catches numbers that do not fit an `int` of 32 bits.
 3. `modernize` fails when `go fix` suggests a change. `FIX=true task modernize` applies them.
 4. `test` fills the conformance cache, then runs every test with the race detector and fails below 80% coverage.
 5. `lint` checks that `go.mod` is tidy, then runs golangci-lint and betteralign. It must report 0 issues.
