@@ -20,6 +20,19 @@ type imprint struct {
 	crc int
 }
 
+// likeness is what a comparison of two stretches shows.
+type likeness int
+
+// What a comparison shows.
+const (
+	// likenessNone means that the two have no frames with the same numbers.
+	likenessNone likeness = iota
+	// likenessSame means that those frames are the same.
+	likenessSame
+	// likenessOther means that one of them differs.
+	likenessOther
+)
+
 // Sizes of what is compared to tell another stream from a repeat.
 const (
 	// startSize is the size in bytes of a marker and the STREAMINFO after it.
@@ -29,110 +42,123 @@ const (
 	maxCompared = 8
 )
 
-// starts reports whether the frame decoded last starts another stream. A stream can also repeat some of
-// its frames, and its numbers then go back too.
+// starts reports whether the number of the frame decoded last or the length in STREAMINFO shows that another stream
+// starts with that frame.
 //
 // Parameters:
-//   - ctx: cancels the search for the frames to compare.
 //   - low: the frame before it.
-//   - end: where that frame ends, and the index of the first sample after it.
+//   - end: the index of the first sample after that frame.
 //
 // Returns:
-//   - bool: whether it does. The decoder stands after the frame when it does not.
-//   - error: a read or seek error, or the context's error.
-func (d *Decoder) starts(ctx context.Context, low mark, end place) (bool, error) {
-	// Another stream in an Ogg file starts with a page of its own.
-	if d.source.pages != nil && d.source.pages.Joins(end.offset-1, d.current) {
-		return false, nil
-	}
-
-	if d.streamInfo.Samples == end.sample {
-		return true, nil
+//   - bool: whether one does.
+func (d *Decoder) starts(low mark, end int64) bool {
+	if d.joined(low.offset, d.current) {
+		return false
 	}
 
 	// A stream seldom repeats its first frame. The length in STREAMINFO shows when it does.
-	if d.position.last.Number == 0 && low.header.Number > 0 && d.streamInfo.Samples != d.limit.sample {
-		return true, nil
-	}
+	first := d.position.last.Number == 0 && low.header.Number > 0 && !d.confirmed(d.limit.sample)
 
-	return d.differs(ctx, end)
+	return first || d.confirmed(end)
 }
 
-// differs reports whether the frame decoded last or one of the next few is another one than the stream has in its
-// place. They are then no repeat.
+// joined reports whether the pages of an Ogg file show that a frame belongs to the same stream as one before it.
+//
+// Another stream starts with a page of its own.
+//
+// Parameters:
+//   - before: where that one starts.
+//   - next: where the frame starts.
+//
+// Returns:
+//   - bool: whether they do. It is false in a native file.
+func (d *Decoder) joined(before, next int64) bool {
+	return d.source.pages != nil && d.source.pages.Joins(before, next)
+}
+
+// compare compares the first frames of the stretch that starts later with those that have the same numbers in the other
+// one.
 //
 // Parameters:
 //   - ctx: cancels the search for the frames.
-//   - end: where the frames before the one decoded last end, and the index of the first sample after them.
+//   - one: a stretch.
+//   - other: another one.
 //
 // Returns:
-//   - bool: whether one differs. The decoder stands after the frame decoded last again when none does.
+//   - likeness: what the first eight of them show.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) differs(ctx context.Context, end place) (bool, error) {
-	here, limit := d.here(), d.limit
+func (d *Decoder) compare(ctx context.Context, one, other *stretch) (likeness, error) {
+	if one.step != other.step {
+		return likenessOther, nil
+	}
 
-	others, err := d.imprints(ctx)
+	early, late := one, other
+	if one.first.sample > other.first.sample {
+		early, late = other, one
+	}
+
+	if late.first.sample >= early.next {
+		return likenessNone, nil
+	}
+
+	err := d.record(ctx, late)
 	if err != nil {
-		return false, err
+		return likenessNone, err
 	}
 
-	d.limit = end
+	err = d.enter(ctx, early, late.first.sample)
 
-	err = d.approach(ctx, here.sample)
+	shown := likenessNone
 
-	differs := false
-	for at := 0; at < len(others) && err == nil && !differs; at++ {
-		differs, err = d.replaces(ctx, others[at])
-	}
+	for at := 0; at < len(late.imprints) && err == nil; at++ {
+		var found bool
 
-	d.limit = limit
+		wanted := late.imprints[at]
 
-	if differs || err != nil {
-		return differs, err
-	}
+		found, err = d.reach(ctx, wanted.header.FirstSample(late.step))
 
-	d.moveTo(here)
-
-	return false, d.nextFrame(ctx, unknown)
-}
-
-// imprints returns what tells the frame decoded last and the next ones from other frames, up to where the numbers go
-// back again.
-//
-// Parameters:
-//   - ctx: cancels the search for the frames.
-//
-// Returns:
-//   - []imprint: the imprints of at most eight frames.
-//   - error: a read or seek error, or the context's error.
-func (d *Decoder) imprints(ctx context.Context) ([]imprint, error) {
-	var found []imprint
-
-	for len(found) < maxCompared && d.position.last.BlockSize > 0 {
-		found = append(found, imprint{header: d.position.last, crc: d.crc})
-
-		// No whole frame comes after the limit, and what does come can be long.
-		err := d.nextFrame(ctx, d.limit.offset)
-		if err != nil {
-			return nil, err
+		switch {
+		case !found:
+		case wanted != imprint{header: d.position.last, crc: d.crc}:
+			return likenessOther, err
+		default:
+			shown = likenessSame
 		}
 	}
 
-	return found, nil
+	return shown, err
 }
 
-// replaces moves on to the first sample of a frame, and reports whether the stream has another frame there.
+// enter moves to a sample in a stretch. The limits are then those of the stretch.
+//
+// Parameters:
+//   - ctx: cancels the search.
+//   - row: the stretch.
+//   - sample: the index of the sample.
+//
+// Returns:
+//   - error: a read or seek error, or the context's error.
+func (d *Decoder) enter(ctx context.Context, row *stretch, sample int64) error {
+	d.audio, d.limit = row.first.place, place{offset: row.last.offset + 1, sample: row.next}
+
+	// Every move goes back to what the numbers of the stretch count.
+	d.position.found, d.position.proven = row.step, true
+
+	d.moveTo(row.first.place)
+
+	return d.approach(ctx, sample)
+}
+
+// reach moves on to a sample.
 //
 // Parameters:
 //   - ctx: cancels the search for the sample.
-//   - other: the frame, whose index is above that of the frame that the last call looked for.
+//   - sample: its index, which is above that of the last call.
 //
 // Returns:
-//   - bool: whether it has. It is false when the stream lacks the sample.
+//   - bool: whether a whole frame has it. The decoder then stands after that frame.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) replaces(ctx context.Context, other imprint) (bool, error) {
-	sample := other.header.FirstSample(d.position.step)
-
+func (d *Decoder) reach(ctx context.Context, sample int64) (bool, error) {
 	// Decoding each frame on the way would let a crafted file make the check decode thousands of them many times.
 	for d.end == nil && d.position.bound(d.position.last) <= sample {
 		header, err := d.nextHeader(ctx, d.limit.offset)
@@ -154,9 +180,38 @@ func (d *Decoder) replaces(ctx context.Context, other imprint) (bool, error) {
 		break
 	}
 
-	covers := d.here().sample <= sample && sample < d.position.bound(d.position.last)
+	return d.here().sample <= sample && sample < d.position.bound(d.position.last), nil
+}
 
-	return covers && other != imprint{header: d.position.last, crc: d.crc}, nil
+// record sets the imprints of a stretch that has none yet.
+//
+// Parameters:
+//   - ctx: cancels the search for the frames.
+//   - row: the stretch.
+//
+// Returns:
+//   - error: a read or seek error, or the context's error.
+func (d *Decoder) record(ctx context.Context, row *stretch) error {
+	if len(row.imprints) > 0 {
+		return nil
+	}
+
+	err := d.enter(ctx, row, row.first.sample)
+	if err != nil {
+		return err
+	}
+
+	for range maxCompared {
+		// No whole frame comes after the limit, and what does come can be long.
+		err = d.nextFrame(ctx, d.limit.offset)
+		if err != nil || d.end != nil {
+			return err
+		}
+
+		row.imprints = append(row.imprints, imprint{header: d.position.last, crc: d.crc})
+	}
+
+	return nil
 }
 
 // copied reports whether the marker that the unused bytes start with has the STREAMINFO of the stream itself after it.

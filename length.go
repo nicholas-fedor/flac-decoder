@@ -23,73 +23,25 @@ const (
 	// maxSettling is the most frames after the first one that are decoded to find out what the coded
 	// numbers count. With no frame missing, two always show it.
 	maxSettling = 2
-	// walkSize is the number of bytes in which every frame is checked, at the start of the audio and where
-	// a stream ends.
+	// walkSize is the number of bytes in which every frame is checked, at both ends of a part of the file and
+	// where a stream ends.
 	walkSize = 32 << 10
-	// stride divides the distance from the first frame to give how much further the next frame to check is.
-	stride = 4
-	// maxRepeats is the most places where a stream repeats frames that the check goes on from. In a stream
-	// with more, the numbers are no guide. Without a limit, numbers that go down at every frame would make
-	// the check decode each frame many times.
-	maxRepeats = 8
 	// maxHeaders is the most headers after a frame that are read to find out what its number counts. Without
 	// a limit, a crafted file could make the check read thousands of headers for each frame.
 	maxHeaders = 8
 )
 
-// cross finds the frame between two offsets where the index goes down, and moves the limit there when that
-// frame starts another stream.
+// confirmed reports whether the length in STREAMINFO ends at a sample.
+//
+// A length of 0 is an unknown one.
 //
 // Parameters:
-//   - ctx: cancels the search.
-//   - low: a frame of the stream.
-//   - high: an offset from which every frame has a lower index or number than that one.
+//   - end: the index of the first sample after the end.
 //
 // Returns:
-//   - mark: the frame that the stream goes on with, or one after every other place when it ends.
-//   - error: a read or seek error, or the context's error.
-func (d *Decoder) cross(ctx context.Context, low mark, high int64) (mark, error) {
-	low, err := d.split(ctx, low, high)
-	if err != nil {
-		return low, err
-	}
-
-	d.moveTo(low.place)
-
-	err = d.nextFrame(ctx, unknown)
-	if err != nil {
-		return low, err
-	}
-
-	limit := place{offset: d.current + d.size, sample: unknown}
-
-	err = d.nextFrame(ctx, unknown)
-	limit.sample = d.position.next
-
-	// The decoder stays before a frame whose index goes back.
-	back := len(d.block.channels) == 0
-	if err == nil && back {
-		err = d.nextFrame(ctx, unknown)
-	}
-
-	ends := d.end != nil
-	if err == nil && back && !ends {
-		ends, err = d.starts(ctx, low, limit)
-	}
-
-	if err != nil {
-		return low, err
-	}
-
-	if ends {
-		d.limit = limit
-
-		low.place = place{offset: unknown, sample: unknown}
-
-		return low, nil
-	}
-
-	return d.recount(ctx)
+//   - bool: whether it does.
+func (d *Decoder) confirmed(end int64) bool {
+	return end > 0 && d.streamInfo.Samples == end
 }
 
 // follow finds the first whole frame between two offsets, unless its index or its number is not above that
@@ -143,7 +95,7 @@ func (d *Decoder) measure(ctx context.Context, size int64) error {
 
 	defer d.source.release()
 
-	first := mark{offset: d.first, sample: d.audio.sample, header: d.position.last}
+	header := d.position.last
 
 	// The next frames show what the coded numbers count, before any search relies on them.
 	for met := 0; met < maxSettling && !d.position.settled; met++ {
@@ -162,13 +114,16 @@ func (d *Decoder) measure(ctx context.Context, size int64) error {
 	}
 
 	// A search has no use for what comes after the last frame.
-	d.limit = place{offset: d.current + d.size, sample: d.position.next}
+	d.limit = d.past()
 
 	// The marker of another stream can be all that damage has left of its start. It proves nothing when the length in
 	// STREAMINFO ends at the last frame, or when the stream has no STREAMINFO to tell a copy by.
-	if d.streamInfo.Channels > 0 && d.streamInfo.Samples != d.limit.sample {
+	if d.streamInfo.Channels > 0 && !d.confirmed(d.limit.sample) {
 		d.source.markers = d.first
 	}
+
+	// The first frame alone did not show what its number counts, but the ones since then can have.
+	first := mark{offset: d.first, sample: header.FirstSample(d.position.step), header: header}
 
 	return d.trim(ctx, first)
 }
@@ -247,41 +202,4 @@ func (d *Decoder) split(ctx context.Context, low mark, high int64) (mark, error)
 	}
 
 	return low, nil
-}
-
-// trim moves the limit to the end of the stream that the file starts with when another one follows it.
-//
-// At first it checks every frame in turn. Each frame that it checks after that is a quarter further from the
-// first one than the frame before it, and the last frame comes last. One of them then has a lower index in
-// the other stream, unless that one takes less than a quarter of the bytes for a sample. The limit stays
-// where it is when the stream repeats frames in more than 8 places.
-//
-// Parameters:
-//   - ctx: cancels the search for the end.
-//   - low: the first frame of the stream.
-//
-// Returns:
-//   - error: a read or seek error, or the context's error.
-func (d *Decoder) trim(ctx context.Context, low mark) error {
-	last := d.current
-
-	for at, repeats := low.offset+1, 0; low.offset < last && repeats <= maxRepeats; {
-		found, err := d.follow(ctx, low, at, last+1)
-		if err == nil && found.offset == unknown {
-			found, err = d.cross(ctx, low, at)
-			repeats++
-		}
-
-		if err != nil || found.offset == unknown {
-			return err
-		}
-
-		low, at = found, d.current+d.size
-
-		if passed := low.offset - d.first; passed > walkSize {
-			at = max(at, min(low.offset+passed/stride, last-d.largest))
-		}
-	}
-
-	return nil
 }

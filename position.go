@@ -22,17 +22,18 @@ type position struct {
 	// step is the number of samples that one step of a coded number stands for. It is 1 when the
 	// numbers count samples.
 	step int
-	// opening is the step of the frames before the numbers first started again, as they do where one
-	// file follows another. It is 0 while they have not.
-	opening int
-	// found is the step when Open had found the length, or 0 before that. Every move goes back to it.
+	// found is the step that every move goes back to. It is 0 until Open has found the length, but for a search inside
+	// some of the frames.
 	found int
 	// settled reports whether frames in a row have shown the step.
 	settled bool
-	// proven is the value that settled had then. Every move goes back to it too.
+	// proven is the value of settled that every move goes back to with it.
 	proven bool
 	// restarted reports whether the numbers have started again since the last move.
 	restarted bool
+	// followed reports whether they have started again where another stream can start, as where one file follows
+	// another. No move clears it.
+	followed bool
 }
 
 // The longest silence in the place of a gap. A longer gap can come from a header that is damaged
@@ -95,6 +96,13 @@ func (p *position) finish() int64 {
 	p.last = none
 
 	return silence
+}
+
+// goBack stands before a frame that the stream repeats or before a foreign one, once finish has ended those before it.
+//
+// The coded numbers go on counting what they did, since foreign frames can have blocks of another size.
+func (p *position) goBack() {
+	p.settled, p.restarted = true, true
 }
 
 // guess sets the step from what the first frame and STREAMINFO say, until frames in a row show it.
@@ -160,12 +168,8 @@ func (p *position) moveTo(sample int64) {
 	p.last, p.lost, p.next = none, none, sample
 	p.restarted = false
 
-	switch {
-	case p.found > 0:
+	if p.found > 0 {
 		p.step, p.settled = p.found, p.proven
-	case p.opening > 0:
-		p.step, p.settled = p.opening, true
-	default:
 	}
 }
 
@@ -201,8 +205,7 @@ func (p *position) pass(header frame.Header) int64 {
 // Parameters:
 //   - header: the header of a frame whose index is not above that of the frame before it.
 func (p *position) restart(header frame.Header) {
-	p.opening = cmp.Or(p.opening, p.step)
-	p.settled, p.restarted = false, true
+	p.settled, p.restarted, p.followed = false, true, true
 
 	// Any other number can also come from a frame that the stream repeats.
 	if header.Number == 0 {

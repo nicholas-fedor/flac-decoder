@@ -370,4 +370,20 @@ func TestWaste(t *testing.T) {
 			assert.Equal(t, made.samples[len(made.samples)-2*80*kept:], got[len(got)-2*80*kept:], "%d frames that fail", count)
 		}
 	}
+
+	// The first read passes over every whole frame here. A search still finds one, and its number counts frames.
+	head := append(fixedInfo(80, 0), bytes.Repeat(crafted, 40)...)
+	other := noise(174, 1, 160, 16).frame(3)
+
+	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(head, other, made.from(50))))
+	require.NoError(t, err)
+	require.Zero(t, decoder.Stats().Frames)
+
+	_, err = decoder.probe(t.Context(), int64(len(head)), unknown)
+	require.NoError(t, err)
+	require.Equal(t, io.EOF, decoder.end, "a frame of another format")
+
+	found, err := decoder.probe(t.Context(), int64(len(head)+len(other)), unknown)
+	require.NoError(t, err)
+	assert.Equal(t, int64(50*80), found.sample)
 }

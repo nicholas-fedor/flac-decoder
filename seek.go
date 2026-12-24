@@ -141,6 +141,15 @@ func (d *Decoder) moveTo(to place) {
 	d.waste = 0
 }
 
+// past returns the place right after the frame decoded last.
+//
+// Returns:
+//   - place: where the frame ends, and the index of the first sample after it. The index also counts the silence for
+//     damaged frames after that one when the stream has ended.
+func (d *Decoder) past() place {
+	return place{offset: d.current + d.size, sample: d.position.next}
+}
+
 // probe decodes the first whole frame that starts between two offsets.
 //
 // Parameters:

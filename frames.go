@@ -44,12 +44,21 @@ func (d *Decoder) accept(header frame.Header) {
 
 	if d.info.Channels == 0 {
 		d.info = info
-		d.position.guess(header, d.streamInfo)
 	}
 
 	if info == d.info && d.position.restarts(header) {
 		d.silenceRest()
-		d.position.restart(header)
+
+		// Open can miss another stream that starts before the limit. The number 0 still shows it, but proves nothing
+		// while Open looks for the limit.
+		missed := header.Number == 0 && d.position.found > 0 && !d.confirmed(d.limit.sample)
+
+		// The index of the frame does not show that it comes after the limit, since it starts again in another stream.
+		if missed || d.past().offset >= d.limit.offset {
+			d.position.restart(header)
+		} else {
+			d.position.goBack()
+		}
 
 		return
 	}
@@ -67,6 +76,10 @@ func (d *Decoder) accept(header frame.Header) {
 		d.silenceRest()
 
 		return
+	}
+
+	if d.position.step == 0 {
+		d.position.guess(header, d.streamInfo)
 	}
 
 	d.block.silence = d.position.pass(header)
@@ -165,8 +178,8 @@ func (d *Decoder) decodeFrame(header frame.Header) error {
 
 	d.charge(header)
 
-	// A frame of another format is none of the stream's.
-	if infoOf(header) == d.info {
+	// A frame of another format is none of the stream's. Nor is one after the end that STREAMINFO confirms.
+	if infoOf(header) == d.info && !d.confirmed(d.position.next) {
 		d.position.miss(header)
 	}
 
@@ -188,7 +201,7 @@ func (d *Decoder) finish(end error) {
 
 	// Only the length in STREAMINFO shows that a stream was cut between two frames. It says nothing of
 	// a stream whose numbers start again.
-	if d.position.opening == 0 && d.position.next < d.streamInfo.Samples {
+	if !d.position.followed && d.position.next < d.streamInfo.Samples {
 		end = io.ErrUnexpectedEOF
 	}
 

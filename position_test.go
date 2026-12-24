@@ -5,6 +5,7 @@ package flac
 
 import (
 	"bytes"
+	"io"
 	"slices"
 	"testing"
 
@@ -135,7 +136,7 @@ func TestMaxSilence(t *testing.T) {
 
 	for _, tt := range tests {
 		place := position{
-			last: tt.last, lost: numbered(0, 0, false), next: 0, step: 1, opening: 0, settled: true, restarted: false,
+			last: tt.last, lost: numbered(0, 0, false), next: 0, step: 1, settled: true, restarted: false, followed: false,
 		}
 		assert.Equal(t, tt.want, place.maxSilence(tt.header), tt.name)
 	}
@@ -203,6 +204,143 @@ func TestSeekAfterRepeat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, made.samples[2*5*size:2*6*size], samples)
 	assert.Zero(t, decoder.Stats().Silenced)
+}
+
+// TestSeekForeign checks that a read and a seek past foreign frames still come to the right samples. Those frames have
+// lower numbers and another block size, which must not change what the numbers of the stream count. They can even start
+// at 0 when the length in STREAMINFO shows that the stream goes on.
+func TestSeekForeign(t *testing.T) {
+	t.Parallel()
+
+	const frames, size = 600, 80
+
+	made := fixedStream(158, 2, frames, size)
+
+	for _, block := range []int{16, 40, 160} {
+		foreign := fixedStream(159, 2, 30, block)
+
+		for total, from := range map[uint64]int{0: 20, frames * size: 0} {
+			file := slices.Concat(fixedInfo(size, total), slices.Concat(made.frames[:50]...), foreign.from(from), made.from(60))
+
+			decoder, err := Open(t.Context(), bytes.NewReader(file))
+			require.NoError(t, err)
+
+			played := play(t, decoder)
+			require.Equal(t, io.EOF, played.end)
+			require.Equal(t, int64(frames*size), decoder.Position(), "blocks of %d samples", block)
+			require.Equal(t, made.samples[2*60*size:], played.samples[len(played.samples)-2*(frames-60)*size:], "blocks of %d samples", block)
+
+			got := make([]int32, 2)
+
+			for sample := int64(60 * size); sample < frames*size; sample += 397 {
+				require.NoError(t, decoder.Seek(t.Context(), 0))
+				require.NoError(t, decoder.Seek(t.Context(), sample))
+				require.Equal(t, sample, decoder.Position(), "blocks of %d samples", block)
+
+				_, err = decoder.Read(got)
+				require.NoError(t, err)
+				require.Equal(t, made.samples[2*sample:2*sample+2], got, "blocks of %d samples, sample %d", block, sample)
+			}
+		}
+	}
+}
+
+// TestReadRepeatOther checks that damaged frames in a second and a third stream give as many silent samples as in a
+// stream that cannot seek. The second one holds a repeat, and the third one lacks its first frame.
+func TestReadRepeatOther(t *testing.T) {
+	t.Parallel()
+
+	const size = 80
+
+	first := fixedStream(190, 2, 40, size)
+	second, third := fixedStream(191, 2, 40, 2*size).frames, fixedStream(192, 2, 40, size/2).frames
+	lost := make([]byte, 100)
+
+	for name, start := range map[string][]byte{"marked": fixedInfo(2*size, 0), "unmarked": nil} {
+		file := slices.Concat(fixedInfo(size, 0), first.from(0), start,
+			slices.Concat(second[:10]...), slices.Concat(second[5:8]...), lost, slices.Concat(second[9:12]...),
+			slices.Concat(third[1:8]...), lost, slices.Concat(third[9:]...))
+
+		decoder, err := Open(t.Context(), bytes.NewReader(file))
+		require.NoError(t, err, name)
+
+		length, _ := decoder.Len()
+		require.Equal(t, int64(40*size), length, name)
+
+		stream, err := OpenStream(t.Context(), bytes.NewReader(file))
+		require.NoError(t, err, name)
+
+		want, got := play(t, stream), play(t, decoder)
+		assert.Equal(t, int64(2*size+size/2), got.stats.Silenced, name)
+		assert.True(t, slices.Equal(want.samples, got.samples), name)
+	}
+}
+
+// TestReadMissedStart checks a second Ogg stream that lacks its first page, between two damaged pages with audio. Its
+// first frames then seem to be in the first stream, and the length cannot leave them out. The numbers still count
+// blocks of its own size.
+func TestReadMissedStart(t *testing.T) {
+	t.Parallel()
+
+	first, second := fixedStream(196, 2, 4, 80), fixedStream(197, 2, 40, 40)
+	second.frames[20] = damaged(second.frames[20])
+
+	pages := slices.Concat(
+		flactest.OggStream{Segments: 20, Serial: flacSerial}.Pages(fixedInfo(80, 0), first.frames...),
+		flactest.OggStream{Segments: 6, Serial: laterSerial}.Pages(fixedInfo(40, 0), second.frames...)[1:],
+	)
+
+	// The checksums of both pages do not match then, but their frames are whole.
+	pages[1][6]++
+	pages[2][6]++
+
+	for _, decoder := range openBoth(t, slices.Concat(pages...)) {
+		assert.Equal(t, int64(40), play(t, decoder).stats.Silenced)
+	}
+}
+
+// TestReadCutRepeat checks that a stream that repeats some of its frames still shows that it was cut before the length
+// in STREAMINFO.
+func TestReadCutRepeat(t *testing.T) {
+	t.Parallel()
+
+	const size = 80
+
+	made := fixedStream(193, 2, 60, size)
+	file := slices.Concat(fixedInfo(size, 100*size), slices.Concat(made.frames[:30]...), made.from(20))
+
+	decoder, err := Open(t.Context(), bytes.NewReader(file))
+	require.NoError(t, err)
+
+	length, _ := decoder.Len()
+	assert.Equal(t, int64(60*size), length)
+	assert.Equal(t, io.ErrUnexpectedEOF, play(t, decoder).end)
+}
+
+// TestSeekLenOther checks that a seek to the damaged end of a stream leaves the numbers of the next one to count blocks
+// of another size. A damaged frame in it then gives as many silent samples as without the seek.
+func TestSeekLenOther(t *testing.T) {
+	t.Parallel()
+
+	const frames, size, block = 100, 80, 160
+
+	first, second := fixedStream(165, 2, frames, size), fixedStream(166, 2, frames, block)
+
+	first.frames[frames-1], second.frames[30] = damaged(first.frames[frames-1]), damaged(second.frames[30])
+
+	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(fixedInfo(size, 0), first.from(0), second.from(0))))
+	require.NoError(t, err)
+
+	length, _ := decoder.Len()
+	require.Equal(t, int64(frames*size), length)
+
+	for _, left := range []int64{0, 10, size, 2 * size} {
+		require.NoError(t, decoder.Seek(t.Context(), length-left))
+
+		got, err := readAll(t, decoder, 1024)
+		require.ErrorIs(t, err, io.EOF)
+		assert.Len(t, got, int(2*(left+frames*block)), "%d samples before the end", left)
+	}
 }
 
 // TestSeekReplay checks that a file plays the same again after a seek, although the frames of its second stream have

@@ -1,0 +1,188 @@
+// Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
+// SPDX-License-Identifier: Apache-2.0
+
+package flac
+
+import (
+	"bytes"
+	"slices"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/nicholas-fedor/flac-decoder/frame"
+)
+
+// frameBytes is the size of each frame in the stretches that rowOf makes.
+const frameBytes = 100
+
+// rowOf returns a stretch of frames that take up 100 bytes each.
+//
+// Parameters:
+//   - offset: where the first one starts.
+//   - step: what one step of their numbers stands for.
+//   - headers: their headers.
+//
+// Returns:
+//   - stretch: the stretch.
+func rowOf(offset int64, step int, headers ...frame.Header) stretch {
+	row := stretch{step: step}
+	row.first = mark{offset: offset, sample: headers[0].FirstSample(step), header: headers[0]}
+
+	for at, header := range headers {
+		row.add(header, offset+int64(at)*frameBytes)
+	}
+
+	row.end.offset += frameBytes
+
+	return row
+}
+
+// TestStretchCount checks what the header right after the first frame of a stretch shows about their numbers.
+func TestStretchCount(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		first, next frame.Header
+		step        int
+		want        int
+	}{
+		"frames, as before":            {numbered(5, 80, false), numbered(6, 80, false), 80, 80},
+		"frames in the first blocks":   {numbered(5, 80, false), numbered(6, 80, false), 160, 160},
+		"frames after sample numbers":  {numbered(5, 80, false), numbered(6, 80, false), 1, 80},
+		"samples after frame numbers":  {numbered(400, 80, false), numbered(480, 80, false), 80, 1},
+		"nothing where one is missing": {numbered(5, 80, false), numbered(7, 80, false), 1, 1},
+		"nothing with marked ones":     {numbered(400, 80, true), numbered(480, 80, true), 80, 80},
+	} {
+		row := rowOf(0, test.step, test.first)
+		row.count(test.next)
+
+		assert.Equal(t, test.want, row.step, name)
+		assert.Equal(t, test.first.FirstSample(test.want), row.first.sample, name)
+		assert.Equal(t, row.first.sample, row.last.sample, name)
+	}
+
+	// The number of the next frame is a block above that of the first one here.
+	row := rowOf(0, 80, numbered(5, 80, false), numbered(84, 80, false))
+	row.count(numbered(85, 80, false))
+
+	assert.Equal(t, 80, row.step)
+	assert.Equal(t, int64(84), row.last.header.Number)
+}
+
+// TestStretchGoesOn checks which header is the next one of a stretch.
+func TestStretchGoesOn(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		row  stretch
+		next frame.Header
+		want bool
+	}{
+		"the next frame":            {rowOf(0, 80, numbered(5, 80, false)), numbered(6, 80, false), true},
+		"a missing frame":           {rowOf(0, 80, numbered(5, 80, false)), numbered(7, 80, false), false},
+		"a shorter last frame":      {rowOf(0, 80, numbered(5, 80, false)), numbered(6, 40, false), true},
+		"a longer frame":            {rowOf(0, 80, numbered(5, 80, false)), numbered(6, 81, false), false},
+		"one after a shorter frame": {rowOf(0, 80, numbered(5, 80, false), numbered(6, 40, false)), numbered(7, 40, false), false},
+		"the next sample":           {rowOf(0, 1, numbered(400, 80, false)), numbered(480, 200, false), true},
+		"a missing sample":          {rowOf(0, 1, numbered(400, 80, false)), numbered(481, 80, false), false},
+		"the next marked one":       {rowOf(0, 80, numbered(400, 80, true)), numbered(480, 200, true), true},
+		"unmarked after marked":     {rowOf(0, 1, numbered(400, 80, true)), numbered(480, 80, false), false},
+		"marked after unmarked":     {rowOf(0, 80, numbered(400, 80, false)), numbered(480, 80, true), false},
+	} {
+		assert.Equal(t, test.want, test.row.goesOn(test.next), name)
+	}
+}
+
+// TestStretchLeads checks when a stretch can go on where another one ends. The bytes that are lost between the two have
+// to be at least half of what the missing frames would take, apart from one that can be gone without a trace.
+func TestStretchLeads(t *testing.T) {
+	t.Parallel()
+
+	// Ten frames with the numbers 0 to 9.
+	frames := make([]frame.Header, 0, 10)
+	for number := range int64(10) {
+		frames = append(frames, numbered(number, 80, false))
+	}
+
+	whole := rowOf(0, 80, frames...)
+	ended := rowOf(0, 80, append(slices.Clone(frames[:9]), numbered(9, 40, false))...)
+
+	for name, test := range map[string]struct {
+		before stretch
+		next   stretch
+		lost   int64
+		want   bool
+	}{
+		"the next frame":                  {whole, rowOf(1000, 80, numbered(10, 80, false)), 0, true},
+		"a lower number":                  {whole, rowOf(1000, 80, numbered(9, 80, false)), 500, false},
+		"one gone without a trace":        {whole, rowOf(1000, 80, numbered(11, 80, false)), 0, true},
+		"two gone without a trace":        {whole, rowOf(1000, 80, numbered(12, 80, false)), 0, false},
+		"half the bytes of three":         {whole, rowOf(1150, 80, numbered(14, 80, false)), 150, true},
+		"fewer bytes than that":           {whole, rowOf(1149, 80, numbered(14, 80, false)), 149, false},
+		"one frame, then half of another": {rowOf(0, 80, frames[0]), rowOf(150, 80, numbered(3, 80, false)), 50, true},
+		"one frame, then less of another": {rowOf(0, 80, frames[0]), rowOf(149, 80, numbered(3, 80, false)), 49, false},
+		"numbers that count samples":      {whole, rowOf(1000, 1, numbered(800, 80, false)), 0, false},
+		"marked sample numbers":           {whole, rowOf(1000, 80, numbered(800, 80, true)), 0, false},
+		"marked ones on both sides": {
+			rowOf(0, 80, numbered(0, 200, true)), rowOf(150, 80, numbered(600, 80, true)), 50, true,
+		},
+		"a shorter last frame":        {whole, rowOf(1000, 80, numbered(10, 40, false)), 0, true},
+		"a longer frame":              {whole, rowOf(1000, 80, numbered(10, 160, false)), 0, false},
+		"shorter frames":              {whole, rowOf(1000, 80, numbered(10, 40, false), numbered(11, 40, false)), 0, false},
+		"a frame after a shorter one": {ended, rowOf(1000, 80, numbered(10, 80, false)), 0, false},
+	} {
+		assert.Equal(t, test.want, test.before.leads(&test.next, test.lost), name)
+	}
+}
+
+// TestLenStretches checks which frames make up a stretch, by the length of streams that repeat some of their frames.
+// More than 16 stretches are not told apart. The last of them then goes up to the end of the file.
+func TestLenStretches(t *testing.T) {
+	t.Parallel()
+
+	const frames, size = 600, 80
+
+	made := fixedStream(176, 2, frames, size).frames
+	repeat, zeros := made[10:20], make([]byte, len(made[0]))
+
+	// holes is the stream with 20 damaged frames.
+	holes := slices.Clone(made)
+	for at := 100; at < 500; at += 20 {
+		holes[at] = zeros
+	}
+
+	// Two constant subframes take six bytes, so this frame is far smaller than the others.
+	quiet := audio{channels: [][]int64{make([]int64, size), make([]int64, size)}, layout: 1, bitDepth: 16}
+	small := [][]byte{quiet.header(100).Frame(make([]byte, 6))}
+
+	// These frames have one channel.
+	mono := fixedStream(189, 1, 410, size).frames[400:]
+
+	// A copy of the start of the stream comes before another stream, which lacks its first frames.
+	late := fixedStream(196, 2, 800, size).frames[700:]
+	marked := slices.Concat([][]byte{fixedInfo(size, 0)}, made[400:], [][]byte{fixedInfo(size, 1)}, late)
+
+	// again returns the start of the stream with a frame of it again so many times.
+	again := func(times int) [][]byte { return slices.Concat(made[:300], slices.Repeat(made[5:6], times)) }
+
+	for name, test := range map[string]struct {
+		audio [][]byte
+		want  int64
+	}{
+		"damaged frames":                 {slices.Concat(holes, repeat), frames},
+		"a lost frame after a small one": {slices.Concat(made[:100], small, made[102:300], made[50:100], small), 300},
+		"another marker after a copy":    {slices.Concat(made[:300], made[100:400], marked), frames},
+		"another format":                 {slices.Concat(made[:300], made[200:400], mono, made[410:]), 400},
+		"the highest is number 16":       {slices.Concat(again(14), made[250:], repeat), frames},
+		"the highest is number 17":       {slices.Concat(again(15), made[250:], repeat), 300},
+		"the last goes up to the end":    {slices.Concat(again(20), made[250:]), frames},
+	} {
+		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, 0), slices.Concat(test.audio...)...)))
+		require.NoError(t, err, name)
+
+		length, _ := decoder.Len()
+		assert.Equal(t, test.want*size, length, name)
+	}
+}

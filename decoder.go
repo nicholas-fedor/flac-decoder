@@ -180,7 +180,8 @@ func (d *Decoder) Info() Info {
 //
 // It counts each group of channels as one sample. Only [Open] finds it.
 //
-// Read goes on past it when another stream of the same format follows, as where one file follows another.
+// Read goes on past it when another stream of the same format follows, as where one file follows another. It can also
+// do so when a damaged file ends with frames that the stream repeats.
 //
 // Returns:
 //   - int64: the number of samples from the start of the stream to its end.
@@ -258,8 +259,8 @@ func (d *Decoder) Read(dst []int32) (int, error) {
 //
 // The samples Read gives from there are those that a Read from the start gives. A seek into the part
 // of a gap that Read skips moves to the next sample that Read gives. Seeking to the length that
-// [Decoder.Len] gives moves to the end. When another stream follows in the file, an index still names a
-// sample of the first one. Read goes on past its end when the other one has the same format.
+// [Decoder.Len] gives moves to the end, and Read can go on past it as described there. When another stream
+// follows in the file, an index still names a sample of the first one.
 //
 // It uses the seek table when there is one and searches the file otherwise. It relies on frames that
 // it has decoded, never on the seek table alone. When a seek fails, the decoder stays where it was.

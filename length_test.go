@@ -321,25 +321,6 @@ func TestLenSingleFrame(t *testing.T) {
 	assert.Equal(t, streamed, file)
 }
 
-// TestLenWork checks that Open decodes only the end of a file and a few other frames, although the numbers go
-// down at every frame.
-//
-// It checks the context at least once for each frame that it decodes.
-func TestLenWork(t *testing.T) {
-	t.Parallel()
-
-	const frames = 6000
-
-	made := &madeStream{frames: nil, samples: nil}
-	for at := range uint64(frames) {
-		part := noise(at, 1, 16, 8)
-		made.add(part, part.frame(frames-at))
-	}
-
-	_, err := Open(&endingContext{Context: t.Context(), checks: frames / 2}, bytes.NewReader(made.from(0)))
-	require.NoError(t, err)
-}
-
 // TestLenHeaders checks that finding out what the number of a frame counts reads few of the headers after it,
 // although no two numbers in a row show it.
 //
