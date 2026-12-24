@@ -34,6 +34,12 @@ func Find(window []byte, accept func(Header) bool) (int, Header, bool) {
 
 		at += skipped
 
+		// A picture can hold long runs of 0xff. The byte after each one tells more cheaply than a parse that no
+		// header starts there.
+		if at+1 < len(window) && !validCodes(1, window[at+1]) {
+			continue
+		}
+
 		head, err := Parse(window[at:])
 		if errors.Is(err, ErrShortHeader) {
 			return at, none, false
