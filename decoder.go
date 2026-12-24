@@ -50,6 +50,8 @@ type Decoder struct {
 	// size is the number of bytes that the frame at current takes up in the file, or 0 when the decoder has not
 	// decoded it.
 	size int64
+	// crc is the CRC-16 of the frame decoded last.
+	crc int
 	// resynced reports whether bytes that are not a whole frame were passed over to reach that frame.
 	resynced bool
 	// largest is the size in bytes of the largest frame decoded.

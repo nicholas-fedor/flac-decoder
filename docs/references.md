@@ -19,7 +19,7 @@ These are the sources behind the decoder. [Provenance](provenance.md) says which
 | libFLAC | <https://github.com/xiph/flac>, src/libFLAC | BSD-3-Clause |
 | libogg | <https://github.com/xiph/ogg>, src/framing.c | BSD-3-Clause |
 | dr_flac | <https://github.com/mackron/dr_libs>, dr_flac.h | Public domain or MIT-0 |
-| FFmpeg | <https://github.com/FFmpeg/FFmpeg>, libavcodec/flac_parser.c, libavformat/flacdec.c, libavformat/oggdec.c and libavformat/oggparseflac.c | LGPL-2.1-or-later. Studied only |
+| FFmpeg | <https://github.com/FFmpeg/FFmpeg>, libavcodec/flac_parser.c, libavcodec/flacdec.c, libavformat/flacdec.c, libavformat/oggdec.c and libavformat/oggparseflac.c | LGPL-2.1-or-later. Studied only |
 | Symphonia | <https://github.com/pdeljanov/Symphonia>, symphonia-bundle-flac and symphonia-format-ogg | MPL-2.0. Studied only |
 
 ## Papers

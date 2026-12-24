@@ -37,7 +37,7 @@ func TestSourceHold(t *testing.T) {
 	} {
 		for _, reader := range []io.Reader{bytes.NewReader(tt.data), iotest.OneByteReader(bytes.NewReader(tt.data))} {
 			input := newSource(reader)
-			input.markers = true
+			input.markers = 0
 
 			got, err := io.ReadAll(input)
 			require.NoError(t, err)
@@ -94,7 +94,7 @@ func TestSourceHoldChance(t *testing.T) {
 		"a page":   flactest.OggPacket(flacSerial, flactest.OggFirst, "other"),
 	} {
 		input := newSource(io.MultiReader(bytes.NewReader(start), zeros))
-		input.markers = true
+		input.markers = 0
 
 		_, err := io.CopyN(io.Discard, input, 3*maxFrameSize)
 		require.NoError(t, err, name)
@@ -126,11 +126,11 @@ func TestSourceHoldNothing(t *testing.T) {
 		"wrong tag": append(wrong, slices.Concat(pages...)...),
 	} {
 		input := newSource(iotest.OneByteReader(bytes.NewReader(data)))
-		input.markers = true
+		input.markers = 0
 
 		_, err := metadata.Read(input, metadata.TypeStreamInfo)
 		require.NoError(t, err, name)
-		assert.False(t, input.markers, name)
+		assert.Equal(t, int64(unknown), input.markers, name)
 		assert.LessOrEqual(t, input.buffer.Len(), readSize, name)
 	}
 }
@@ -256,7 +256,7 @@ func TestSourceHoldsStart(t *testing.T) {
 
 		assert.False(t, input.holdsStart(latest), "%s, when the marker is found", name)
 
-		input.markers = true
+		input.markers = 0
 		assert.Equal(t, tt.want, input.holdsStart(latest), name)
 	}
 }

@@ -6,32 +6,15 @@ package flac
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
-
-// endingContext is a context that is canceled after some checks.
-type endingContext struct {
-	context.Context //nolint:containedctx // It stands in for the context.
-
-	// checks is the number of checks until it is canceled.
-	checks int
-}
-
-// Err counts the checks.
-func (c *endingContext) Err() error {
-	c.checks--
-	if c.checks < 0 {
-		return context.Canceled
-	}
-
-	return nil
-}
 
 // TestLen checks that the frames give the length, whatever STREAMINFO says and whatever follows them.
 func TestLen(t *testing.T) {
@@ -178,112 +161,6 @@ func TestLenOtherStream(t *testing.T) {
 	}
 }
 
-// TestLenRepeat checks that frames that a stream repeats do not end it. The length in STREAMINFO tells them
-// from another stream whose first frame does not have the number 0.
-func TestLenRepeat(t *testing.T) {
-	t.Parallel()
-
-	const (
-		frames = 600
-		size   = 80
-	)
-
-	made := fixedStream(117, 2, frames, size)
-	other := fixedStream(118, 2, 500, 2*size)
-
-	// again returns the stream with some of its frames twice.
-	again := func(from, to int) []byte {
-		return slices.Concat(slices.Concat(made.frames[:to]...), made.from(from))
-	}
-
-	unknownOrRight, right := []uint64{0, frames * size}, []uint64{frames * size}
-
-	for name, test := range map[string]struct {
-		file   []byte
-		totals []uint64
-	}{
-		"of a frame near the start":           {again(4, 5), unknownOrRight},
-		"of a frame midway":                   {again(300, 301), unknownOrRight},
-		"of the last frame":                   {again(frames-1, frames), unknownOrRight},
-		"of many frames":                      {again(200, 500), unknownOrRight},
-		"of the last frames":                  {again(400, frames), unknownOrRight},
-		"of the first frames":                 {again(0, 300), right},
-		"before another stream":               {append(again(200, 300), other.from(0)...), unknownOrRight},
-		"before one without its first frames": {append(again(200, 300), other.from(3)...), right},
-		"before one with sample numbers":      {append(again(200, 300), variableStream(true).from(10)...), right},
-	} {
-		for _, total := range test.totals {
-			t.Run(fmt.Sprintf("%s with total %d", name, total), func(t *testing.T) {
-				t.Parallel()
-
-				decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, total), test.file...)))
-				require.NoError(t, err)
-
-				length, _ := decoder.Len()
-				require.Equal(t, int64(frames*size), length)
-
-				got := make([]int32, 2)
-
-				for sample := int64(0); sample < length; sample += 1 + length/70 {
-					require.NoError(t, decoder.Seek(t.Context(), sample))
-
-					_, err = decoder.Read(got)
-					require.NoError(t, err)
-					require.Equal(t, made.samples[2*sample:2*sample+2], got, "sample %d", sample)
-				}
-			})
-		}
-	}
-}
-
-// TestLenRepeatEnd checks that a seek to the length leaves nothing to read when a stream repeats its last
-// frames.
-func TestLenRepeatEnd(t *testing.T) {
-	t.Parallel()
-
-	const (
-		frames = 600
-		size   = 80
-	)
-
-	made := fixedStream(123, 2, frames, size)
-
-	for _, from := range []int{frames - 1, frames - 10, 400} {
-		decoder, err := Open(t.Context(), bytes.NewReader(append(made.from(0), made.from(from)...)))
-		require.NoError(t, err)
-
-		length, _ := decoder.Len()
-		require.Equal(t, int64(frames*size), length)
-		require.NoError(t, decoder.Seek(t.Context(), length))
-
-		got, err := readAll(t, decoder, 1000)
-		require.Equal(t, io.EOF, err)
-		assert.Empty(t, got, "frames repeated from %d", from)
-	}
-}
-
-// TestLenMissingStart checks that the length ends before another stream that lacks more of its start than the
-// first stream is long. Its indexes then go up from those of the first one, but its numbers go down.
-func TestLenMissingStart(t *testing.T) {
-	t.Parallel()
-
-	second := fixedStream(125, 2, 90, 400).from(3)
-	unmarked := variableStream(false)
-
-	for name, first := range map[string]*madeStream{
-		"after shorter blocks": fixedStream(126, 2, 10, 80),
-		"after sample numbers": {frames: unmarked.frames[:5], samples: unmarked.samples[:2*(5*100+10*7)]},
-	} {
-		total := len(first.samples) / 2
-
-		decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(fixedInfo(80, uint64(total)), first.from(0), second)))
-		require.NoError(t, err)
-
-		length, _ := decoder.Len()
-		assert.Equal(t, int64(total), length, name)
-	}
-}
-
 // TestLenDamagedHeader checks that a damaged header in another stream does not hide what the numbers there
 // count, whichever of its first frames it belongs to.
 func TestLenDamagedHeader(t *testing.T) {
@@ -310,6 +187,138 @@ func TestLenDamagedHeader(t *testing.T) {
 
 		second.frames[at] = whole
 	}
+}
+
+// TestLenMarker checks that a marker ends the length when damage has destroyed the first frames after it. The numbers
+// that are left can go down or on, and nothing else shows the other stream.
+func TestLenMarker(t *testing.T) {
+	t.Parallel()
+
+	const size = 80
+
+	made := fixedStream(127, 2, 600, size)
+
+	for name, test := range map[string]struct {
+		first *madeStream
+		other *madeStream
+		lost  int
+	}{
+		"numbers that go down":     {made, fixedStream(128, 2, 400, size), 1},
+		"numbers that go on":       {fixedStream(127, 2, 3, size), fixedStream(129, 2, 400, size), 9},
+		"after a single frame":     {fixedStream(127, 2, 1, size), fixedStream(130, 2, 400, size), 0},
+		"no frame after it":        {made, fixedStream(131, 2, 1, size), 1},
+		"blocks of another length": {made, fixedStream(132, 2, 900, 3*size), 2},
+	} {
+		lost := slices.Concat(test.other.frames[:test.lost]...)
+		file := slices.Concat(fixedInfo(size, 0), test.first.from(0), fixedInfo(size, 900*size), make([]byte, len(lost)), test.other.from(test.lost))
+
+		decoder, err := Open(t.Context(), bytes.NewReader(file))
+		require.NoError(t, err, name)
+
+		// The marker ends only the length. Read plays on into the other stream.
+		got := play(t, decoder)
+		assert.Equal(t, int64(len(test.first.samples)/2), got.length, name)
+		assert.Equal(t, test.first.samples, got.samples[:len(test.first.samples)], name)
+		assert.Equal(t, int64(len(test.first.frames)+len(test.other.frames)-test.lost), got.stats.Frames, name)
+	}
+}
+
+// TestLenEarlyMarker checks that a marker in a tag before the stream does not end the length. A search in the first
+// frames starts before the tag when no frame comes right after the metadata.
+func TestLenEarlyMarker(t *testing.T) {
+	t.Parallel()
+
+	made, other := fixedStream(133, 2, 500, 80), fixedStream(149, 2, 400, 80)
+	tag := append(flactest.ID3v2{Body: 42, Footer: false}.Bytes()[:10], fixedInfo(80, 1)...)
+	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(tag, fixedInfo(80, 0), make([]byte, 100), made.from(0), other.from(1))))
+	require.NoError(t, err)
+
+	length, _ := decoder.Len()
+	assert.Equal(t, int64(500*80), length)
+}
+
+// TestLenCopy checks that a marker with the STREAMINFO of the stream itself ends no length. It comes again where a
+// download has started again, and inside some streams.
+func TestLenCopy(t *testing.T) {
+	t.Parallel()
+
+	const size = 80
+
+	for _, frames := range []int{20, 600} {
+		first, other := fixedStream(143, 2, frames, size), fixedStream(144, 2, frames, size)
+		half, whole := int64(frames/2*size), int64(frames*size)
+		part := slices.Concat(first.frames[:frames/2]...)
+		cut := append(slices.Clone(part[:len(part)-50]), make([]byte, 50)...)
+
+		for name, test := range map[string]struct {
+			first []byte
+			then  []byte
+			// lengths holds the lengths without a total in STREAMINFO and with one.
+			lengths [2]int64
+		}{
+			"the whole stream":         {part, first.from(0), [2]int64{half, whole}},
+			"the rest":                 {part, first.from(frames / 2), [2]int64{whole, whole}},
+			"the rest after damage":    {cut, first.from(frames / 2), [2]int64{whole, whole}},
+			"the rest after a gap":     {part, first.from(frames/2 + 3), [2]int64{whole, whole}},
+			"the stream twice":         {first.from(0), first.from(0), [2]int64{whole, whole}},
+			"another one of that size": {part, other.from(0), [2]int64{half, half}},
+		} {
+			for at, total := range []uint64{0, uint64(whole)} {
+				info := fixedInfo(size, total)
+
+				// Small reads can end inside the copy.
+				file := bytes.NewReader(slices.Concat(info, test.first, info, test.then))
+
+				decoder, err := Open(t.Context(), &hiccupFile{Reader: file, left: 0, size: 50})
+				require.NoError(t, err, name)
+
+				length, _ := decoder.Len()
+				assert.Equal(t, test.lengths[at], length, "%s, %d frames, total %d", name, frames, total)
+			}
+		}
+	}
+}
+
+// TestLenDoubtfulMarker checks that no marker ends the length when STREAMINFO gives the length of the whole file, or when
+// the stream has no STREAMINFO to tell a copy by.
+func TestLenDoubtfulMarker(t *testing.T) {
+	t.Parallel()
+
+	const frames = 600
+
+	made, info := fixedStream(148, 2, frames, 80), fixedInfo(80, frames*80)
+	start, rest := slices.Concat(made.frames[:20]...), made.from(20)
+
+	damaged := slices.Clone(info)
+	damaged[30] ^= 1
+
+	for name, file := range map[string][]byte{
+		"a damaged copy": slices.Concat(info, start, damaged, rest),
+		"joined midway":  slices.Concat(start[len(made.frames[0]):], info, rest),
+	} {
+		decoder, err := Open(t.Context(), bytes.NewReader(file))
+		require.NoError(t, err, name)
+
+		length, _ := decoder.Len()
+		assert.Equal(t, int64(frames*80), length, name)
+	}
+}
+
+// TestLenSingleFrame checks that Read goes on after a marker as it does in a stream that cannot seek, when only one
+// frame comes before it. The length still leaves out the frames after it.
+func TestLenSingleFrame(t *testing.T) {
+	t.Parallel()
+
+	first, other := fixedStream(141, 2, 1, 160), fixedStream(142, 2, 20, 16)
+
+	decoders := openBoth(t, slices.Concat(streamInfo(44100, 2, 16), first.from(0), fixedInfo(16, 0), other.from(1)))
+	streamed, file := play(t, decoders[0]), play(t, decoders[1])
+
+	assert.Equal(t, int64(160), file.length)
+	assert.Equal(t, decoders[0].Position(), decoders[1].Position())
+
+	streamed.length = file.length
+	assert.Equal(t, streamed, file)
 }
 
 // TestLenWork checks that Open decodes only the end of a file and a few other frames, although the numbers go
@@ -351,7 +360,8 @@ func TestLenHeaders(t *testing.T) {
 }
 
 // TestLenOddBlocks checks that a stream is not cut short when its block size changes although its numbers
-// count frames. The index of a sample then seems to go down where the numbers go on.
+// count frames. The index of a sample then seems to go down where the numbers go on. That is no end of the stream, even
+// if STREAMINFO says so.
 func TestLenOddBlocks(t *testing.T) {
 	t.Parallel()
 
@@ -361,11 +371,13 @@ func TestLenOddBlocks(t *testing.T) {
 		made.add(part, part.frame(300+number))
 	}
 
-	decoder, err := Open(t.Context(), bytes.NewReader(made.from(0)))
-	require.NoError(t, err)
+	for _, total := range []uint64{0, 300*80 + 20} {
+		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(80, total), made.from(0)...)))
+		require.NoError(t, err)
 
-	length, _ := decoder.Len()
-	assert.Equal(t, int64(799*80+20), length)
+		length, _ := decoder.Len()
+		assert.Equal(t, int64(799*80+20), length, "total %d", total)
+	}
 }
 
 // TestLenCanceled checks that Open gives the error of a context that ends during any step of the search for

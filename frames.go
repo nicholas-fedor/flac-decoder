@@ -40,6 +40,8 @@ var errDamaged = errors.New("damaged frame")
 func (d *Decoder) accept(header frame.Header) {
 	info := infoOf(header)
 
+	d.source.afterCopy = false
+
 	if d.info.Channels == 0 {
 		d.info = info
 		d.position.guess(header, d.streamInfo)
@@ -179,7 +181,8 @@ func (d *Decoder) decodeFrame(header frame.Header) error {
 // finish ends the stream, after silence for the damaged frames that no whole frame follows.
 //
 // Parameters:
-//   - end: [io.EOF], or [io.ErrUnexpectedEOF] when the stream ends inside a frame.
+//   - end: [io.EOF], [io.ErrUnexpectedEOF] when the stream ends inside a frame, or an error for the marker of another
+//     stream.
 func (d *Decoder) finish(end error) {
 	d.silenceRest()
 
@@ -196,7 +199,7 @@ func (d *Decoder) finish(end error) {
 // lacks before it.
 //
 // Bytes that are not a whole frame are passed over. When no whole frame is left, the stream ends and
-// the block holds only the silence for damaged frames.
+// the block holds only the silence for damaged frames. It also ends at a marker where a search stops at one.
 //
 // Parameters:
 //   - ctx: cancels the search for the frame.
@@ -209,13 +212,9 @@ func (d *Decoder) nextFrame(ctx context.Context, until int64) error {
 
 	d.resynced = false
 
-	if d.end != nil {
-		return nil //nolint:nilerr // The end of the stream is no failure.
-	}
-
 	end := io.EOF
 
-	for {
+	for d.end == nil {
 		header, err := d.nextHeader(ctx, until)
 		if err == nil {
 			err = d.decodeFrame(header)
@@ -233,6 +232,10 @@ func (d *Decoder) nextFrame(ctx context.Context, until int64) error {
 			d.finish(end)
 
 			return nil
+		case errors.Is(err, errMarker):
+			d.finish(errMarker)
+
+			return nil
 		case errors.Is(err, io.ErrUnexpectedEOF):
 			end = io.ErrUnexpectedEOF
 		case !errors.Is(err, errDamaged):
@@ -242,9 +245,12 @@ func (d *Decoder) nextFrame(ctx context.Context, until int64) error {
 
 		d.source.pass(1)
 	}
+
+	return nil
 }
 
-// nextHeader moves to the next frame header.
+// nextHeader moves to the next frame header. It passes over a marker with the STREAMINFO of the stream itself, and over
+// every other one from there to the next whole frame.
 //
 // Parameters:
 //   - ctx: cancels the search.
@@ -252,10 +258,28 @@ func (d *Decoder) nextFrame(ctx context.Context, until int64) error {
 //
 // Returns:
 //   - frame.Header: the header, with what it leaves to STREAMINFO.
-//   - error: [io.EOF] when no header is left, [io.ErrUnexpectedEOF] when the stream ends inside one, a
-//     read or seek error, or the context's error.
+//   - error: [io.EOF] when no header is left, [io.ErrUnexpectedEOF] when the stream ends inside one, an error for the
+//     marker of another stream, a read or seek error, or the context's error.
 func (d *Decoder) nextHeader(ctx context.Context, until int64) (frame.Header, error) {
 	header, err := d.source.findHeader(ctx, until)
+
+	if errors.Is(err, errMarker) {
+		copied, failure := d.copied()
+		if failure != nil {
+			return header, failure
+		}
+
+		if !copied {
+			return header, err
+		}
+
+		d.source.afterCopy = true
+
+		d.source.pass(1)
+
+		header, err = d.source.findHeader(ctx, until)
+	}
+
 	if err != nil {
 		return header, err
 	}
@@ -288,7 +312,8 @@ func (d *Decoder) readFrame(header frame.Header) error {
 	}
 
 	d.reader.Align()
-	d.reader.Unsigned(crcWidth)
+
+	d.crc = d.reader.Unsigned(crcWidth)
 
 	err = d.reader.Err()
 	if err != nil {

@@ -59,6 +59,23 @@ func (p *position) after(header frame.Header) int64 {
 	return header.FirstSample(p.step) + int64(header.BlockSize)
 }
 
+// bound returns the index up to which the samples of a frame are its own. Where the numbers count frames, a block that
+// is longer than the step runs into the samples of the next number.
+//
+// Parameters:
+//   - header: the frame's header.
+//
+// Returns:
+//   - int64: the index, or 0 for the zero Header.
+func (p *position) bound(header frame.Header) int64 {
+	after := p.after(header)
+	if header.Variable || p.step == 1 {
+		return after
+	}
+
+	return min(after, header.FirstSample(p.step)+int64(p.step))
+}
+
 // finish moves past the damaged frames that no whole frame of the stream follows.
 //
 // Returns:

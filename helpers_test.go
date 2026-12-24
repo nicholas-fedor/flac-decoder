@@ -5,6 +5,7 @@ package flac
 
 import (
 	"bytes"
+	"context"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -54,6 +55,14 @@ type hiccupFile struct {
 	size int
 }
 
+// endingContext is a context that is canceled after some checks.
+type endingContext struct {
+	context.Context //nolint:containedctx // It stands in for the context.
+
+	// checks is the number of checks until it is canceled.
+	checks int
+}
+
 // outcome is what a stream decodes to.
 type outcome struct {
 	// end is the error that ended the decode.
@@ -99,6 +108,16 @@ func (f *hiccupFile) Read(buffer []byte) (int, error) {
 	}
 
 	return f.Reader.Read(buffer[:min(len(buffer), f.size)])
+}
+
+// Err counts the checks.
+func (c *endingContext) Err() error {
+	c.checks--
+	if c.checks < 0 {
+		return context.Canceled
+	}
+
+	return nil
 }
 
 // noise returns random audio that reaches every bit of the bit depth, the same for a seed in every

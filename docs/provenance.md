@@ -35,6 +35,7 @@ Each part of the decoder gets a row here in the change that adds it. The row nam
 | Root package: no use of a seek table in Ogg | RFC 9639, section 8.5 |
 | Root package: the length from the last frame | libFLAC, src/libFLAC/stream_decoder.c (`FLAC__stream_decoder_find_total_samples`) |
 | Root package: the end of a stream that another one follows | RFC 9639, sections 9.1.5 and 11. libFLAC, src/libFLAC/stream_decoder.c (`seek_to_absolute_sample_`), which rejects numbers that go down. FFmpeg, libavcodec/flac_parser.c, which counts each frame in blocks of its own size |
+| Root package: a marker between two frames as the start of another stream, or as a copy | RFC 9639, section 6, which puts the marker at the beginning of a stream, and section 8.2 on STREAMINFO. FFmpeg, libavcodec/flacdec.c (`flac_decode_frame`), which steps over an inline header |
 | Root package: seeking | RFC 9639, sections 8.5 and 11. libFLAC, src/libFLAC/stream_decoder.c (`seek_to_absolute_sample_`). dr_flac (`drflac__seek_to_approximate_flac_frame_to_byte`), which trusts only whole frames |
 | Root package: the limit of the work on failed frames | RFC 9639, section 11. FFmpeg, libavcodec/flac_parser.c, and Symphonia, symphonia-bundle-flac/src/parser.rs, which both limit the headers they try for one frame |
 | `internal/conformance`: the list of files | FLAC decoder testbench, commit `aa7b0c6` |

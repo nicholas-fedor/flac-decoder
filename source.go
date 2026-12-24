@@ -40,11 +40,14 @@ type source struct {
 	// held is what the unused bytes start with, as far as reading the metadata has shown that a search for the first
 	// frame stops there.
 	held landmark
+	// afterCopy reports whether a copy of the start of the stream has come since the last whole frame or move. Its
+	// metadata can hold the marker of other data, so no marker stops a search then.
+	afterCopy bool
 	// moved reports whether file has to move to the end of the unused bytes before the next read.
 	moved bool
-	// markers reports whether the marker that starts the stream is still to be found. A search for a frame header then
-	// stops at it too.
-	markers bool
+	// markers is the offset from which on a search for a frame header also stops at a marker that starts a stream, or
+	// unknown when no search does.
+	markers int64
 }
 
 // Sizes that bound what a source reads.
@@ -210,7 +213,7 @@ func (s *source) moveTo(offset int64) {
 		// No byte of the stream lies between the last used one and the first unused one.
 	}
 
-	s.end, s.ahead, s.held = offset, 0, landmarkNone
+	s.end, s.ahead, s.held, s.afterCopy = offset, 0, landmarkNone, false
 }
 
 // pass uses the next bytes in the buffer.
@@ -228,4 +231,14 @@ func (s *source) pass(count int) []byte {
 	}
 
 	return used
+}
+
+// release makes searches go on past the stream that the file starts with. Neither a marker nor the pages of an Ogg file
+// stop them then.
+func (s *source) release() {
+	s.markers = unknown
+
+	if s.pages != nil {
+		s.pages.Release()
+	}
 }

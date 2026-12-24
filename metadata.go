@@ -20,7 +20,7 @@ const latestShare = 4
 // FoundMarker ends the search for the marker that starts the stream. [metadata.Read] calls it when it has read the
 // marker.
 func (s *source) FoundMarker() {
-	s.markers = false
+	s.markers = unknown
 }
 
 // Read gives the next bytes of the metadata.
@@ -156,7 +156,7 @@ func (s *source) holdsAudio(window []byte) bool {
 //   - bool: whether they do.
 func (s *source) holdsStart(latest int) bool {
 	at, found := metadata.FindMarker(s.buffer.Bytes())
-	if !s.markers || !found {
+	if s.markers == unknown || !found {
 		return false
 	}
 

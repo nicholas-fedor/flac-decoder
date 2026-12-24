@@ -116,9 +116,9 @@ func (d *Decoder) rewind(ctx context.Context) error {
 func (d *Decoder) start(ctx context.Context) error {
 	var damage, err error
 
-	d.source.markers = true
+	d.source.markers = 0
 
-	for more := true; more; more = errors.Is(err, errMarker) {
+	for more := true; more; more = errors.Is(d.end, errMarker) {
 		damage = d.readMetadata()
 		if errors.Is(damage, errRead) {
 			return damage
@@ -127,7 +127,7 @@ func (d *Decoder) start(ctx context.Context) error {
 		err = d.rewind(ctx)
 	}
 
-	d.source.markers = false
+	d.source.markers = unknown
 
 	switch {
 	case err != nil || d.block.left() > 0:

@@ -125,7 +125,7 @@ func TestLook(t *testing.T) {
 
 	for _, tt := range tests {
 		input := newSource(nil)
-		input.markers = true
+		input.markers = 0
 		input.buffer.Write(tt.data)
 
 		skipped, _, next := input.look()
@@ -141,6 +141,29 @@ func TestLook(t *testing.T) {
 	skipped, _, next := input.look()
 	assert.Equal(t, landmarkHeader, next, "neither counts inside an Ogg stream whose start is known")
 	assert.Equal(t, len(page)+len(marker), skipped)
+}
+
+// TestLookFrom checks that a search stops at a marker only when it starts at an offset or after it.
+func TestLookFrom(t *testing.T) {
+	t.Parallel()
+
+	for from, tt := range map[int64]struct {
+		skipped int
+		next    landmark
+	}{
+		0:       {2, landmarkMarker},
+		100:     {2, landmarkMarker},
+		101:     {10, landmarkNone},
+		unknown: {10, landmarkNone},
+	} {
+		input := newSource(nil)
+		input.offset, input.markers = 100, from
+		input.buffer.WriteString("ab" + flactest.Marker + "\x00\x00\x00\x22")
+
+		skipped, _, next := input.look()
+		assert.Equal(t, tt.next, next, "from %d", from)
+		assert.Equal(t, tt.skipped, skipped, "from %d", from)
+	}
 }
 
 // TestHoldsFrame checks that a header counts wherever it starts, also when the bytes end inside it. Its first byte alone

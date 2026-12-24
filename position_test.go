@@ -92,6 +92,29 @@ func TestPosition(t *testing.T) {
 	}
 }
 
+// TestBound checks that a block has only the samples of its own number when the numbers count frames, and all of its
+// samples when they count samples.
+func TestBound(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		step     int
+		size     int
+		variable bool
+		want     int64
+	}{
+		"a block as long as the step": {80, 80, false, 480},
+		"a longer block":              {80, 160, false, 480},
+		"a shorter block":             {80, 20, false, 420},
+		"unmarked sample numbers":     {1, 160, false, 165},
+		"marked sample numbers":       {80, 160, true, 165},
+	} {
+		place := position{step: tt.step}
+
+		assert.Equal(t, tt.want, place.bound(numbered(5, tt.size, tt.variable)), name)
+	}
+}
+
 // TestMaxSilence checks which of the two limits of a silence holds, and which block size counts.
 func TestMaxSilence(t *testing.T) {
 	t.Parallel()
@@ -199,6 +222,7 @@ func TestSeekReplay(t *testing.T) {
 	}
 
 	for name, file := range map[string][]byte{
+		"native":                  slices.Concat(fixedInfo(80, 0), slices.Concat(marked.frames[:5]...), fixedInfo(80, 900), slices.Concat(unmarked.frames[1:10]...)),
 		"ogg":                     ogg(fixedInfo(80, 0), marked.frames[:3], unmarked.frames[1:10]...),
 		"ogg with a single frame": ogg(streamInfo(44100, 2, 16), single.frames, short.frames[1:]...),
 	} {

@@ -168,7 +168,7 @@ Damage can destroy that first page, as it can where a recording of a web radio g
 | The first page of a stream after other pages | The group has ended |
 | After a move, an intact page of a stream that the group does not hold | The group has ended |
 | Numbers that start again between two pages of the group | The stream repeats frames |
-| Numbers that start again outside those pages, as where a native file follows an Ogg file | Another stream can start there. The numbers tell |
+| Numbers that start again outside those pages, as where a native file follows an Ogg file | Another stream can start there. The rules for [native files](#length) tell |
 
 The flag of a damaged page can be wrong, so it does not count. Until an intact page shows the number of the FLAC stream, a move cannot tell which group it lands in. The pages in between are then read too. The length can still be wrong when damage in several places hides where a stream ends, such as in both pages at the end of one stream and in the first frame of the next.
 
@@ -239,7 +239,7 @@ A metadata block or a tag with a wrong size leads into the audio or past the end
 
 A picture can hold a frame header by chance, and the bytes after it then stay in the buffer. The buffer is full at 16 MiB, since no frame is larger. The last quarter of a full buffer then tells what the metadata has led over. Audio goes on to the last byte read. So when that quarter holds a whole frame or a page of an Ogg file, the metadata ends, and the search goes back to the first header. Otherwise the header was chance, or it belongs to a stream inside the metadata. The first three quarters are then given up, and the metadata goes on. The last quarter stays, since the audio can have started in it. A valid stream can still mislead `OpenStream` when its metadata holds a frame header and then whole frames more than 12 MiB later. `Open` follows such metadata to its end.
 
-The marker counts only until `metadata.Read` has read it. Otherwise every stream would hold all of its metadata. A tag with a wrong size can lead over the marker, and the search then finds it. The metadata after that marker can fill the buffer before any audio comes. The metadata therefore also ends when the blocks after the marker reach into the last quarter of a full buffer.
+The marker of the stream counts only until `metadata.Read` has read it. Otherwise every stream would hold all of its metadata. A tag with a wrong size can lead over the marker, and the search then finds it. The metadata after that marker can fill the buffer before any audio comes. The metadata therefore also ends when the blocks after the marker reach into the last quarter of a full buffer.
 
 Bytes that `metadata.Read` does not know can come before a stream, such as a tag of another format. When a stream does not start with its marker, the decoder looks for the marker among the bytes that it passes over on the way to the first whole frame. libFLAC looks for the marker in much the same way. Other data can hold the four bytes of the marker, as an MP4 file does. The header of STREAMINFO therefore has to follow them, since that block comes first in every stream. The decoder reads the metadata from the marker on, as at the start of a stream.
 
@@ -300,6 +300,15 @@ A last frame that was cut looks the same as one whose damage leads the decoding 
 
 Another stream can follow in the same file, as where one file was appended to another. `Len` and `Seek` then count the samples of the stream that the file starts with. STREAMINFO describes that stream alone, and libFLAC takes its length for that of the file too.
 
+Another stream starts with a marker, which often survives when damage destroys the first frame after it. Once `Open` has found the last frame of the file, a marker between two frames therefore ends the stream as the end of the file does. `Open` does not read the whole file, so it finds only the markers next to the frames that it looks at.
+
+The numbers of the frames decide where a marker proves nothing:
+
+- The STREAMINFO after it is the same as that of the stream itself. It is then a copy, as where a download has started again. FFmpeg also knows streams that hold such a copy between two frames, and calls it an inline header. Two streams that were encoded to a pipe can have the same STREAMINFO too, without a length or an MD5.
+- It comes between a copy and the next whole frame. The metadata there can hold the marker of other data, such as a stream in an application block.
+- The length in STREAMINFO ends at the last frame of the file. The file then mostly holds one stream, and libFLAC takes that length without looking for another.
+- The stream has no STREAMINFO of its own, since it was joined midway.
+
 The numbers in one stream only go up. `Open` therefore looks for a frame with a lower number than one before it:
 
 - It checks every frame in the first 32 KiB. Each place it checks after that is a quarter further from the first frame than the one before it. The last frame of the file comes last.
@@ -307,21 +316,28 @@ The numbers in one stream only go up. `Open` therefore looks for a frame with a 
 - When an index goes down, it halves the bytes between the two places down to 32 KiB. It then checks every frame that is left, up to the one before the index goes down.
 - A frame of another format ends the length there, since `Read` ends there.
 
-A damaged stream can also repeat some of its own frames, and its numbers go down there too. STREAMINFO and the first frame after that place tell which of the two it is:
+A damaged stream can also repeat some of its own frames, and its numbers go down there too. `Open` checks these cases in turn. The first one that applies tells which of the two it is:
 
 | Case | Meaning |
 | --- | --- |
 | The length in STREAMINFO ends at that place | Another stream starts |
-| The length in STREAMINFO ends at the last frame of the file | The stream repeats frames |
-| Neither, and the number is 0 after one above 0 | Another stream starts |
-| Neither, and any other number | The stream repeats frames |
+| The number is 0 after one above 0, and the length in STREAMINFO does not end at the last frame of the file | Another stream starts |
+| One of the next eight frames differs from the frame in its place in the first stream | Another stream starts |
+| None of them differs | The stream repeats frames |
+
+A repeated frame has the same header and the same CRC-16 again, so a frame that differs is proof of another stream. The number of a frame decides its place, even when a longer block before it runs into that place. `Open` compares eight frames, since two streams can both start with silence. It passes over the frames before them by their headers alone. Otherwise a small crafted file could make it decode thousands of frames for each place where the numbers go down.
 
 The length ends where another stream starts. After a repeat, the check goes on from there. It stops after eight of them. Numbers that go down so often are no guide, and following each one would cost a crafted file many decodes for every frame.
 
 These places can miss another stream that takes less than a quarter of the bytes for a sample, such as silence after music. They can also miss a short part in another format when the first format comes back after it. Only a decode of the whole file would show every one. The length then comes from the last frame of the file. So it does in these cases:
 
-- The other stream lacks its first frames, and its numbers go on above those of the first one. The two then look like one stream with a gap.
-- STREAMINFO has no right length, and the other stream lacks its first frame or the first one has only a single frame.
+- The other stream lacks its marker and its first frames, or its marker proves nothing. Its numbers go on above those of the first one. The two then look like one stream with a gap.
+- STREAMINFO has no right length, the first frame of the other stream is gone, and neither its marker nor the next eight frames prove anything. They can be the same silence in both streams. The first stream can also lack the frames in their place.
+
+The length ends too early in two cases when STREAMINFO has no right length. Both look the same as the start of another stream:
+
+- The stream repeats its first frame.
+- Damage has changed the STREAMINFO in a copy of the start.
 
 A stream that cannot seek has no known length, so `Len` reports false.
 
