@@ -35,9 +35,12 @@ type stretch struct {
 
 // Limits of the stretches in a file.
 const (
-	// maxStretches is the most stretches that are told apart. In a file with more, the numbers are no guide. Each one
-	// is compared with all those before it, so a crafted file could make that take long.
-	maxStretches = 16
+	// maxStretches is the most stretches that are told apart. In a file with more, the numbers are no guide. The work
+	// to tell them apart grows faster than their number.
+	maxStretches = 256
+	// maxComparisons is the most pairs of stretches whose frames are compared. Damage gives few that have the same
+	// numbers, but a crafted file could have thousands.
+	maxComparisons = 120
 	// maxBreaks is the most frames that are decoded because their number does not go on from the one before.
 	maxBreaks = 4096
 )
@@ -49,7 +52,7 @@ const (
 //   - offset: where it starts.
 func (s *stretch) add(header frame.Header, offset int64) {
 	s.last = mark{offset: offset, sample: header.FirstSample(s.step), header: header}
-	s.next = s.last.sample + s.unit()
+	s.next = s.last.sample + unit(header, s.step)
 	s.end = place{offset: offset, sample: s.last.sample + int64(header.BlockSize)}
 	s.until = offset + 1
 }
@@ -77,14 +80,6 @@ func (s *stretch) count(header frame.Header) {
 	s.add(s.first.header, s.first.offset)
 }
 
-// countsFrames reports whether the numbers count frames. Otherwise they count samples.
-//
-// Returns:
-//   - bool: whether they do.
-func (s *stretch) countsFrames() bool {
-	return s.step > 1 && !s.last.header.Variable
-}
-
 // fits reports whether a frame can come after the last one with its block size.
 //
 // Where the numbers count frames, only the last block of a stream is shorter than the others.
@@ -97,7 +92,7 @@ func (s *stretch) countsFrames() bool {
 func (s *stretch) fits(header frame.Header) bool {
 	size := s.last.header.BlockSize
 
-	return !s.countsFrames() || size == s.first.header.BlockSize && header.BlockSize <= size
+	return !countsFrames(s.last.header, s.step) || size == s.first.header.BlockSize && header.BlockSize <= size
 }
 
 // goesOn reports whether a header is the next one of the stretch.
@@ -114,8 +109,7 @@ func (s *stretch) goesOn(header frame.Header) bool {
 // leads reports whether another stretch can go on where this one ends.
 //
 // The frames between the two are then missing. Damaged frames leave their bytes in the file, and foreign ones can take
-// their place. Numbers that jump to those of another file have few bytes between them. One frame can be gone without a
-// trace.
+// their place. Numbers that jump to those of another file have few bytes between them.
 //
 // Parameters:
 //   - next: the other stretch.
@@ -132,22 +126,22 @@ func (s *stretch) leads(next *stretch, lost int64) bool {
 	}
 
 	// No frame comes after a shorter block.
-	if s.countsFrames() && header.BlockSize < s.first.header.BlockSize && next.last != next.first {
+	if countsFrames(header, s.step) && header.BlockSize < s.first.header.BlockSize && next.last != next.first {
 		return false
 	}
 
-	// Frames differ in size, so half the bytes are enough.
-	return (missing/s.unit()-1)*s.size() <= half*lost
+	return accounts(lost, missing/unit(s.last.header, s.step), s.size())
 }
 
-// raise moves the end of the stretch up to a place, unless it goes further already.
+// meets reports whether another stretch can have frames with the same numbers.
 //
 // Parameters:
-//   - end: the place.
-func (s *stretch) raise(end place) {
-	if end.sample > s.next {
-		s.end, s.next = end, end.sample
-	}
+//   - other: the other stretch. Its numbers count the same.
+//
+// Returns:
+//   - bool: whether it can.
+func (s *stretch) meets(other *stretch) bool {
+	return s.first.sample < other.next && other.first.sample < s.next
 }
 
 // size returns how many bytes a frame takes up.
@@ -155,7 +149,7 @@ func (s *stretch) raise(end place) {
 // Returns:
 //   - int64: the mean size of the frames before the last one, or the size of the only one.
 func (s *stretch) size() int64 {
-	frames := (s.last.sample - s.first.sample) / s.unit()
+	frames := (s.last.sample - s.first.sample) / unit(s.last.header, s.step)
 	if frames == 0 {
 		return s.end.offset - s.first.offset
 	}
@@ -163,16 +157,18 @@ func (s *stretch) size() int64 {
 	return (s.last.offset - s.first.offset) / frames
 }
 
-// unit returns how far the index goes up from one frame to the next.
+// accounts reports whether some bytes can have held the frames that are missing. One more frame can be gone without a
+// trace.
+//
+// Parameters:
+//   - lost: the number of bytes.
+//   - missing: the number of frames.
+//   - size: the mean size of a frame in bytes.
 //
 // Returns:
-//   - int64: the number of samples.
-func (s *stretch) unit() int64 {
-	if s.countsFrames() {
-		return int64(s.step)
-	}
-
-	return int64(s.last.header.BlockSize)
+//   - bool: whether they can. Frames differ in size, so half the bytes are enough.
+func accounts(lost, missing, size int64) bool {
+	return (missing-1)*size <= half*lost
 }
 
 // begin decodes the next whole frame, which can start another stretch.
@@ -246,24 +242,27 @@ func (d *Decoder) extend(ctx context.Context, row *stretch) error {
 //   - ctx: cancels the search for the headers.
 //
 // Returns:
-//   - []stretch: the stretches, at least one. When there are too many, the last one goes up to the limit.
+//   - survey: the stretches, at least one, before their origins are known.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) stretches(ctx context.Context) ([]stretch, error) {
+func (d *Decoder) stretches(ctx context.Context) (survey, error) {
 	d.moveTo(place{offset: d.first, sample: unknown})
 
 	row, err := d.begin(ctx)
-	if err != nil {
-		return nil, err
+	found := survey{
+		stretches: []stretch{row}, origins: []origin{{since: 0, first: 0, top: 0, foreign: false}},
+		compared: 0, crowded: false,
 	}
 
-	found := []stretch{row}
+	if err != nil {
+		return found, err
+	}
 
 	for range maxBreaks {
-		last := &found[len(found)-1]
+		last := &found.stretches[len(found.stretches)-1]
 
 		err = d.extend(ctx, last)
 		if err != nil {
-			return nil, err
+			return found, err
 		}
 
 		row, err = d.begin(ctx)
@@ -286,14 +285,14 @@ func (d *Decoder) stretches(ctx context.Context) ([]stretch, error) {
 			continue
 		}
 
-		if len(found) == maxStretches {
+		if len(found.stretches) == maxStretches {
 			break
 		}
 
-		found = append(found, row)
+		found.stretches = append(found.stretches, row)
 	}
 
-	found[len(found)-1].raise(d.limit)
+	found.crowded = true
 
 	return found, nil
 }

@@ -354,7 +354,7 @@ A repeat can also go over a jump. The numbers then jump to the same frames again
 
 The length is the highest end that the stream has. The end that the length in STREAMINFO confirms comes first, unless the numbers go on right after it. libFLAC takes a length that STREAMINFO lacks from the last frame of the file, which comes too early when the file ends with a repeat.
 
-`Open` tells 16 stretches apart, and decodes 4096 frames at most to find them. Numbers that go down so often are no guide. The last stretch then goes up to the end of the file. Without these limits, a crafted file could cost many decodes for every frame.
+`Open` tells 256 stretches apart and decodes at most 4096 frames to find them. It compares the frames of at most 120 pairs. Most stretches in a damaged file share no numbers, so they need no comparison. Beyond these limits, the numbers are no guide. The last stretch then goes up to the end of the file, even when its own frames are foreign. Without the limits, a crafted file could cost many decodes for every frame.
 
 #### Limits of the Length
 
@@ -394,7 +394,37 @@ In a damaged stream that repeats some of its frames, an index has more than one 
 
 When another stream follows in the file, a seek stays in the first one. The same index can come again in the other stream, and the search leaves those bytes out.
 
-Foreign frames inside the stream can have another block size. Up to the end of the stream, a decoder from `Open` therefore goes on counting as it did when it opened the file. One from `OpenStream` does not know that end, so it counts what the last frames show. Two cases are left, since the search relies on numbers that go up. A probe that comes to foreign frames with lower numbers can rule out the part that holds the sample. A seek also stops at foreign frames with higher numbers when it passes them on the way.
+Foreign frames inside the stream can have another block size. Up to the end of the stream, a decoder from `Open` therefore goes on counting as it did when it opened the file. One from `OpenStream` does not know that end, so it counts what the last frames show.
+
+#### Seeking Around Foreign Frames
+
+The search relies on numbers that go up, and foreign frames break that. RFC 9639 asks decoders to check that a coded number is within bounds and does not contradict the others that a seek relies on. These signs show a seek that something is wrong:
+
+- The index of a probe is not between those of the two places around it.
+- The numbers go back between the start of the last part of the search and the sample.
+- They go ahead there, and fewer than half of the bytes are left that the missing frames would take. Each counts as large as the smaller of the two frames around them. One frame can be gone without a trace.
+- The frame with the sample has another block size than the stream, although its numbers count frames and it is not the last one.
+
+The decoder then goes through every header once, as `Open` does for a [length that the numbers leave open](#repeats-and-foreign-frames), and starts the search again. A frame with the number 0 does not stop it there, since `Open` has found the end of the stream by then. This takes as long as reading the file. It keeps the stretches that it finds, and so does `Open` when it has gone through the headers already. Later seeks need no second look. A file whose frames were damaged in place needs none at all, since their bytes are still there.
+
+In one stretch the numbers only go up, so each search keeps to one stretch. More than one can hold the sample:
+
+1. Stretches with the origin that the stream starts or ends with come first.
+2. The others come next, those of the origin with the most bytes first. They can be foreign, but `Read` gives them too.
+3. Those of an origin with a frame that differs from one of the first origin come last.
+
+The first of several equal ones counts, which is the one that `Read` comes to first. When none holds the sample, the seek goes to the stretch with the next higher index. It starts at the frame before that stretch, so `Read` gives the same silence as in a decode from the start. When the file has more stretches than are told apart, the search covers the whole file for the samples that the known ones do not hold.
+
+A stream can start midway, and foreign frames inside it can then have lower numbers than its first frame. The stream has nothing there, so a seek below its first index leads to its start. The first frames can also be the foreign ones. Foreign frames take fewer bytes than the stream around them. Lower numbers than the first one therefore count only when their origin takes at least as many bytes as the first origin.
+
+`Read` still plays foreign frames where they are in the file, as libFLAC does. Nothing tells for certain that they are foreign.
+
+libFLAC gives an error when the bounds of a seek contradict each other. A frame that ends past the upper bound makes it look further back. It does not look for the reason.
+
+Two cases are left:
+
+- A seek can lead into foreign frames when it shows none of the signs. `Open` has then not come across those frames, and they have the index that the seek looks for. The search has to start right among them.
+- Where the length is wrong or [not certain](#limits-of-the-length), a seek can take foreign frames for those of the stream as well.
 
 A seek to `Len` moves to the end. When another stream of the same format follows, `Read` then gives its first sample. When the file ends with a repeat that stops before the last frame of the stream, `Read` gives the repeated frames. A seek that fails or is canceled leaves the decoder where it was. The seek decodes into samples of its own for that, so those that `Read` has yet to give are still there.
 

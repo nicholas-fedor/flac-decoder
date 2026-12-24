@@ -21,6 +21,9 @@ type Decoder struct {
 	end error
 	// seekTable holds the seek points, or is nil when the stream has none.
 	seekTable []metadata.SeekPoint
+	// parts are the parts of the file up to the limit. There are none until every header has been read, which only
+	// a file whose numbers do not fit together needs.
+	parts []part
 	// reader reads the bits of a frame.
 	reader bits.Reader
 	// block holds the samples that Read gives next.
@@ -29,10 +32,10 @@ type Decoder struct {
 	spare block
 	// source holds the bytes from the next frame onward.
 	source source
-	// streamInfo describes the stream, or is the zero StreamInfo when the stream does not.
-	streamInfo metadata.StreamInfo
 	// position is where the stream goes on after the block.
 	position position
+	// streamInfo describes the stream, or is the zero StreamInfo when the stream does not.
+	streamInfo metadata.StreamInfo
 	// info describes the audio, or is the zero Info before the first frame.
 	info Info
 	// stats counts what decoding has met.
@@ -52,13 +55,13 @@ type Decoder struct {
 	size int64
 	// crc is the CRC-16 of the frame decoded last.
 	crc int
-	// resynced reports whether bytes that are not a whole frame were passed over to reach that frame.
-	resynced bool
 	// largest is the size in bytes of the largest frame decoded.
 	largest int64
 	// waste is the work spent on frames that failed, less what the bytes and the frames since have
 	// made up for.
 	waste int64
+	// resynced reports whether bytes that are not a whole frame were passed over to reach the frame decoded last.
+	resynced bool
 }
 
 // Info describes the audio of a stream.
@@ -260,10 +263,12 @@ func (d *Decoder) Read(dst []int32) (int, error) {
 // The samples Read gives from there are those that a Read from the start gives. A seek into the part
 // of a gap that Read skips moves to the next sample that Read gives. Seeking to the length that
 // [Decoder.Len] gives moves to the end, and Read can go on past it as described there. When another stream
-// follows in the file, an index still names a sample of the first one.
+// follows in the file, an index still names a sample of the first one. So it does when a damaged file holds
+// frames of another stream between those of its own.
 //
 // It uses the seek table when there is one and searches the file otherwise. It relies on frames that
-// it has decoded, never on the seek table alone. When a seek fails, the decoder stays where it was.
+// it has decoded, never on the seek table alone. The first seek that finds such damage reads the whole file.
+// When a seek fails, the decoder stays where it was.
 //
 // Parameters:
 //   - ctx: cancels the search.
@@ -284,12 +289,12 @@ func (d *Decoder) Seek(ctx context.Context, sample int64) error {
 
 	d.block, d.spare = d.spare, d.block
 
-	err := d.locate(ctx, sample)
+	err := d.find(ctx, sample)
 	if err != nil {
 		end := before.source.end
 
-		// Only the bytes at hand and the spare block differ from before.
-		before.source, before.spare = d.source, d.block
+		// Only the bytes at hand, the spare block and what is known of the file differ from before.
+		before.source, before.spare, before.parts = d.source, d.block, d.parts
 
 		*d = before
 

@@ -16,36 +16,7 @@ type place struct {
 	sample int64
 }
 
-// search is a search of a file for a sample.
-type search struct {
-	// low is the start of a whole frame, or of the audio, that is not after the sample.
-	low place
-	// high is a place after which no frame before the sample starts.
-	high place
-	// lead is how many bytes before the estimated offset of the sample a probe looks. The first
-	// whole frame after that mostly starts before the sample.
-	lead int64
-	// slow is how many probes in a row have ruled out few of the bytes between low and high.
-	slow int
-}
-
-// Limits of a search.
-const (
-	// minLead is the fewest bytes that a probe looks before the estimate.
-	minLead = 32 << 10
-	// leadFrames is the fewest frames it looks before the estimate, each as large as the largest one
-	// decoded so far.
-	leadFrames = 3
-	// maxSlow is how many slow probes in a row make the next one look further than the estimate. Those after
-	// it halve the bytes.
-	maxSlow = 2
-	// half divides the bytes between two places.
-	half = 2
-	// quarter divides them too. A probe that rules out less than that is slow.
-	quarter = 4
-)
-
-// approach moves to a whole frame, or to the start of the audio, a little before a sample. The decoder can
+// approach moves to a whole frame, or to the start of a part of the file, a little before a sample. The decoder can
 // already have decoded the frame.
 //
 // The bytes left to search get fewer with every probe, so the search ends whatever the numbers in
@@ -54,16 +25,18 @@ const (
 // Parameters:
 //   - ctx: cancels the search.
 //   - sample: the index of the sample.
+//   - within: the part to search.
 //
 // Returns:
+//   - bool: whether the indexes that the search has met go up with the offsets.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) approach(ctx context.Context, sample int64) error {
-	left := search{low: d.audio, high: d.limit, lead: max(minLead, leadFrames*d.largest), slow: 0}
+func (d *Decoder) approach(ctx context.Context, sample int64, within part) (bool, error) {
+	left := search{low: within.low, high: within.high, lead: max(minLead, leadFrames*d.largest), slow: 0, broken: false}
 	stands := false
 
-	// The sample lies on one side of the frame decoded last. Where the numbers have started again before that
-	// frame, the sample can lie on both sides.
-	if here := d.here(); here.offset < d.limit.offset && !d.position.restarted {
+	// The sample lies on one side of the frame decoded last. Where the numbers are broken before that frame, the
+	// sample can lie on both sides.
+	if here := d.here(); within.holds(here) && !d.position.broken {
 		left.narrow(sample, here.offset, here)
 
 		// A sample after that frame needs no way back to it.
@@ -78,7 +51,7 @@ func (d *Decoder) approach(ctx context.Context, sample int64) error {
 	for at > left.low.offset {
 		found, err := d.probe(ctx, at, left.high.offset)
 		if err != nil {
-			return err
+			return false, err
 		}
 
 		left.narrow(sample, at, found)
@@ -92,7 +65,7 @@ func (d *Decoder) approach(ctx context.Context, sample int64) error {
 		d.moveTo(left.low)
 	}
 
-	return nil
+	return !left.broken, nil
 }
 
 // here returns the place of the frame decoded last.
@@ -108,23 +81,6 @@ func (d *Decoder) here() place {
 	return place{offset: d.current, sample: d.position.last.FirstSample(d.position.step)}
 }
 
-// locate moves to a sample, or to the end when the stream ends before it.
-//
-// Parameters:
-//   - ctx: cancels the search.
-//   - sample: the index of the sample.
-//
-// Returns:
-//   - error: a read or seek error, or the context's error.
-func (d *Decoder) locate(ctx context.Context, sample int64) error {
-	err := d.approach(ctx, sample)
-	if err != nil {
-		return err
-	}
-
-	return d.advance(ctx, sample)
-}
-
 // moveTo moves to a place in the file and forgets what was decoded.
 //
 // Parameters:
@@ -134,7 +90,7 @@ func (d *Decoder) moveTo(to place) {
 	d.position.moveTo(to.sample)
 	d.block.drop()
 
-	d.current, d.size = to.offset, 0
+	d.current, d.size, d.resynced = to.offset, 0, false
 	d.end = nil
 
 	// Work done elsewhere in the file must not cost a frame here.
@@ -216,51 +172,4 @@ func (p place) estimate(high place, sample int64) int64 {
 	share := float64(sample-p.sample) / float64(high.sample-p.sample)
 
 	return p.offset + int64(share*float64(high.offset-p.offset))
-}
-
-// aim returns where the next probe looks.
-//
-// Parameters:
-//   - sample: the index of the sample.
-//
-// Returns:
-//   - int64: the offset in the file. It is at most that of the low place when the sample is so near
-//     that decoding from there finds it.
-func (s *search) aim(sample int64) int64 {
-	estimate := s.low.estimate(s.high, sample)
-
-	at := estimate - s.lead
-	if s.slow < maxSlow || at <= s.low.offset {
-		return at
-	}
-
-	middle := s.low.offset + (s.high.offset-s.low.offset)/half - s.lead
-	if s.slow == maxSlow {
-		// Near the low place, good probes rule out few bytes too. Twice as far mostly passes the sample.
-		return min(middle, at+estimate-s.low.offset)
-	}
-
-	return middle
-}
-
-// narrow leaves out the bytes that a probe has ruled out.
-//
-// Parameters:
-//   - sample: the index of the sample.
-//   - at: the offset the probe looked at.
-//   - found: where the first whole frame after that starts, or a place after every other one.
-func (s *search) narrow(sample, at int64, found place) {
-	between := s.high.offset - s.low.offset
-
-	if found.offset == unknown || found.sample > sample {
-		s.high = place{offset: at, sample: min(found.sample, s.high.sample)}
-	} else {
-		s.low = found
-	}
-
-	if between-(s.high.offset-s.low.offset) < between/quarter {
-		s.slow++
-	} else {
-		s.slow = 0
-	}
 }

@@ -31,6 +31,17 @@ const (
 	maxHeaders = 8
 )
 
+// counted returns the place of the frame when its number counts something else.
+//
+// Parameters:
+//   - step: the number of samples that one step of the number stands for.
+//
+// Returns:
+//   - place: where the frame starts, and the index of its first sample.
+func (m mark) counted(step int) place {
+	return place{offset: m.offset, sample: m.header.FirstSample(step)}
+}
+
 // confirmed reports whether the length in STREAMINFO ends at a sample.
 //
 // A length of 0 is an unknown one.
@@ -108,7 +119,7 @@ func (d *Decoder) measure(ctx context.Context, size int64) error {
 	// A stream that ends first has no other frame that shows it. Those of the next one count something of their own.
 	d.position.settled = d.position.settled || d.end != nil
 
-	err := d.locate(ctx, unknown)
+	_, err := d.locate(ctx, unknown)
 	if err != nil {
 		return err
 	}

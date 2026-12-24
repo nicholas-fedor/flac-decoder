@@ -99,14 +99,8 @@ func TestLenRepeat(t *testing.T) {
 				length, _ := decoder.Len()
 				require.Equal(t, int64(frames*size), length)
 
-				got := make([]int32, 2)
-
 				for sample := int64(0); sample < length; sample += 1 + length/70 {
-					require.NoError(t, decoder.Seek(t.Context(), sample))
-
-					_, err = decoder.Read(got)
-					require.NoError(t, err)
-					require.Equal(t, made.samples[2*sample:2*sample+2], got, "sample %d", sample)
+					requireAt(t, decoder, made, sample, name)
 				}
 			})
 		}
@@ -333,6 +327,29 @@ func TestLenWork(t *testing.T) {
 		_, err := Open(&endingContext{Context: t.Context(), checks: len(audio)}, bytes.NewReader(file))
 		require.NoError(t, err, name)
 	}
+}
+
+// TestInspect checks that a look at every header leaves the limits and what the numbers count as they were.
+func TestInspect(t *testing.T) {
+	t.Parallel()
+
+	_, audio := strays{600, 300, 10, 285, 80}.parts()
+
+	decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(partBlock, 0), slices.Concat(audio...)...)))
+	require.NoError(t, err)
+
+	decoder.position.found, decoder.position.proven = 0, false
+	limit, start := decoder.limit, decoder.audio
+
+	found, err := decoder.inspect(t.Context())
+	require.NoError(t, err)
+
+	assert.Len(t, found.stretches, 3)
+	assert.Equal(t, limit, decoder.limit)
+	assert.Equal(t, start, decoder.audio)
+	assert.Equal(t, start.offset, decoder.current)
+	assert.Zero(t, decoder.position.found)
+	assert.False(t, decoder.position.proven)
 }
 
 // TestLenTail checks that telling a repeat from another stream does not read again what follows the last frame, which

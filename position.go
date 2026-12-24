@@ -29,8 +29,9 @@ type position struct {
 	settled bool
 	// proven is the value of settled that every move goes back to with it.
 	proven bool
-	// restarted reports whether the numbers have started again since the last move.
-	restarted bool
+	// broken reports whether the numbers since the last move have gone back, or further ahead than the bytes between
+	// two frames account for.
+	broken bool
 	// followed reports whether they have started again where another stream can start, as where one file follows
 	// another. No move clears it.
 	followed bool
@@ -48,6 +49,34 @@ const (
 // unknown is the index of the next sample when only the next frame can tell it. No sample of a
 // stream has it.
 const unknown = math.MaxInt64
+
+// countsFrames reports whether a coded number counts frames. Otherwise it counts samples.
+//
+// Parameters:
+//   - header: the header with the number.
+//   - step: the number of samples that one step of the number stands for.
+//
+// Returns:
+//   - bool: whether it does.
+func countsFrames(header frame.Header, step int) bool {
+	return step > 1 && !header.Variable
+}
+
+// unit returns how far the index goes up from a frame to the next one.
+//
+// Parameters:
+//   - header: the frame's header.
+//   - step: the number of samples that one step of its number stands for.
+//
+// Returns:
+//   - int64: the number of samples.
+func unit(header frame.Header, step int) int64 {
+	if countsFrames(header, step) {
+		return int64(step)
+	}
+
+	return int64(header.BlockSize)
+}
 
 // after returns the index of the first sample after a frame.
 //
@@ -69,12 +98,7 @@ func (p *position) after(header frame.Header) int64 {
 // Returns:
 //   - int64: the index, or 0 for the zero Header.
 func (p *position) bound(header frame.Header) int64 {
-	after := p.after(header)
-	if header.Variable || p.step == 1 {
-		return after
-	}
-
-	return min(after, header.FirstSample(p.step)+int64(p.step))
+	return header.FirstSample(p.step) + min(int64(header.BlockSize), unit(header, p.step))
 }
 
 // finish moves past the damaged frames that no whole frame of the stream follows.
@@ -102,7 +126,7 @@ func (p *position) finish() int64 {
 //
 // The coded numbers go on counting what they did, since foreign frames can have blocks of another size.
 func (p *position) goBack() {
-	p.settled, p.restarted = true, true
+	p.settled, p.broken = true, true
 }
 
 // guess sets the step from what the first frame and STREAMINFO say, until frames in a row show it.
@@ -166,7 +190,7 @@ func (p *position) moveTo(sample int64) {
 	var none frame.Header
 
 	p.last, p.lost, p.next = none, none, sample
-	p.restarted = false
+	p.broken = false
 
 	if p.found > 0 {
 		p.step, p.settled = p.found, p.proven
@@ -177,22 +201,30 @@ func (p *position) moveTo(sample int64) {
 //
 // Parameters:
 //   - header: the frame's header.
+//   - lost: the number of bytes between the two.
+//   - size: the size of the frame before in bytes.
 //
 // Returns:
 //   - int64: the number of silent samples in the place of those that the stream lacks before the frame.
-func (p *position) pass(header frame.Header) int64 {
+func (p *position) pass(header frame.Header, lost, size int64) int64 {
 	var none frame.Header
 
 	if !p.settled {
 		p.settle(header)
 	}
 
-	silence := min(max(header.FirstSample(p.step)-p.next, 0), p.maxSilence(header))
+	missing := max(header.FirstSample(p.step)-p.next, 0)
 
-	// Frames with numbers in a row lack nothing between them, whatever their block sizes.
-	if p.last.BlockSize > 0 && header.Number == p.last.Number+1 {
-		silence = 0
+	if p.last.BlockSize > 0 {
+		// Frames with numbers in a row lack nothing between them, whatever their block sizes.
+		if header.Number == p.last.Number+1 {
+			missing = 0
+		}
+
+		p.broken = p.broken || !accounts(lost, missing/unit(p.last, p.step), size)
 	}
+
+	silence := min(missing, p.maxSilence(header))
 
 	p.last, p.lost, p.next = header, none, p.after(header)
 
@@ -205,7 +237,7 @@ func (p *position) pass(header frame.Header) int64 {
 // Parameters:
 //   - header: the header of a frame whose index is not above that of the frame before it.
 func (p *position) restart(header frame.Header) {
-	p.settled, p.restarted, p.followed = false, true, true
+	p.settled, p.broken, p.followed = false, true, true
 
 	// Any other number can also come from a frame that the stream repeats.
 	if header.Number == 0 {

@@ -64,7 +64,9 @@ func (d *Decoder) accept(header frame.Header) {
 	}
 
 	// Bytes used since the frame before this one, or since a move, were not a whole frame.
-	d.resynced = d.source.end > d.current+d.size
+	lost, size := d.source.end-d.past().offset, d.size
+
+	d.resynced = lost > 0
 	d.current = d.source.offset
 
 	d.source.pass(d.reader.Offset())
@@ -82,7 +84,8 @@ func (d *Decoder) accept(header frame.Header) {
 		d.position.guess(header, d.streamInfo)
 	}
 
-	d.block.silence = d.position.pass(header)
+	// The missing frames can be as small as either of the two around them.
+	d.block.silence = d.position.pass(header, lost, min(size, d.size))
 }
 
 // advance moves to the next samples that Read gives and leaves out those before an index. No samples are
@@ -97,7 +100,7 @@ func (d *Decoder) accept(header frame.Header) {
 func (d *Decoder) advance(ctx context.Context, from int64) error {
 	resynced := false
 
-	for d.block.left() == 0 || d.position.next <= from && !d.atLimit() {
+	for d.block.left() == 0 || !d.passed(from) {
 		err := d.nextFrame(ctx, unknown)
 		if err != nil || d.end != nil && d.block.left() == 0 {
 			return err
@@ -301,6 +304,19 @@ func (d *Decoder) nextHeader(ctx context.Context, until int64) (frame.Header, er
 	header.BitDepth = cmp.Or(header.BitDepth, d.streamInfo.BitDepth)
 
 	return header, nil
+}
+
+// passed reports whether the decoder has moved past a sample, or past the stream that the file starts with.
+//
+// Foreign frames can have a higher index than the end of the stream. The index alone does not show that end.
+//
+// Parameters:
+//   - sample: the index of the sample.
+//
+// Returns:
+//   - bool: whether it has.
+func (d *Decoder) passed(sample int64) bool {
+	return d.atLimit() || d.position.next > sample && sample != d.limit.sample
 }
 
 // readFrame decodes a frame into the block and checks it.

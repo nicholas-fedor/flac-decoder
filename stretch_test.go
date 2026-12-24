@@ -35,6 +35,7 @@ func rowOf(offset int64, step int, headers ...frame.Header) stretch {
 	}
 
 	row.end.offset += frameBytes
+	row.until = row.end.offset
 
 	return row
 }
@@ -137,8 +138,69 @@ func TestStretchLeads(t *testing.T) {
 	}
 }
 
+// TestStretchMeets checks when the frames of two stretches need a look.
+func TestStretchMeets(t *testing.T) {
+	t.Parallel()
+
+	row := rowOf(0, 80, numbered(5, 80, false), numbered(6, 80, false))
+
+	for name, test := range map[string]struct {
+		other stretch
+		want  bool
+	}{
+		"the frame before": {rowOf(0, 80, numbered(4, 80, false)), false},
+		"the first":        {rowOf(0, 80, numbered(5, 80, false)), true},
+		"the last":         {rowOf(0, 80, numbered(6, 80, false)), true},
+		"the frame after":  {rowOf(0, 80, numbered(7, 80, false)), false},
+	} {
+		assert.Equal(t, test.want, row.meets(&test.other), name)
+		assert.Equal(t, test.want, test.other.meets(&row), name)
+	}
+}
+
+// TestInspectCrowded checks what is left of the stretches after the last comparison. Numbers that count something else
+// need none.
+func TestInspectCrowded(t *testing.T) {
+	t.Parallel()
+
+	made := fixedStream(176, 2, 600, 80).frames
+	samples := [][]byte{noise(1, 2, 80, 16).frame(9000), noise(2, 2, 80, 16).frame(9080), noise(3, 2, 80, 16).frame(9160)}
+
+	// Each of these frames is a stretch, and the foreign ones after them have the numbers of them all.
+	apart := make([][]byte, 0, 130)
+	for at := range cap(apart) {
+		apart = append(apart, made[4*at])
+	}
+
+	across := slices.Concat(apart, fixedStream(178, 2, 600, 80).frames[1:])
+
+	for name, test := range map[string]struct {
+		audio     [][]byte
+		stretches int
+		compared  int
+		crowded   bool
+	}{
+		"few":           {slices.Concat(made[:300], made[5:6], made[200:]), 3, 2, false},
+		"other numbers": {slices.Concat(made[:300], samples, made[300:]), 3, 0, false},
+		"many":          {slices.Concat(made[:300], slices.Repeat(made[5:6], 130), made[200:]), 121, 120, true},
+		"many with one": {across, 130, 120, true},
+	} {
+		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(80, 0), slices.Concat(test.audio...)...)))
+		require.NoError(t, err, name)
+
+		found, err := decoder.inspect(t.Context())
+		require.NoError(t, err, name)
+
+		last := found.stretches[len(found.stretches)-1]
+
+		assert.Len(t, found.stretches, test.stretches, name)
+		assert.Equal(t, test.compared, found.compared, name)
+		assert.Equal(t, test.crowded, found.crowded, name)
+		assert.Equal(t, decoder.limit.sample, last.next, name)
+	}
+}
+
 // TestLenStretches checks which frames make up a stretch, by the length of streams that repeat some of their frames.
-// More than 16 stretches are not told apart. The last of them then goes up to the end of the file.
 func TestLenStretches(t *testing.T) {
 	t.Parallel()
 
@@ -164,9 +226,6 @@ func TestLenStretches(t *testing.T) {
 	late := fixedStream(196, 2, 800, size).frames[700:]
 	marked := slices.Concat([][]byte{fixedInfo(size, 0)}, made[400:], [][]byte{fixedInfo(size, 1)}, late)
 
-	// again returns the start of the stream with a frame of it again so many times.
-	again := func(times int) [][]byte { return slices.Concat(made[:300], slices.Repeat(made[5:6], times)) }
-
 	for name, test := range map[string]struct {
 		audio [][]byte
 		want  int64
@@ -175,14 +234,83 @@ func TestLenStretches(t *testing.T) {
 		"a lost frame after a small one": {slices.Concat(made[:100], small, made[102:300], made[50:100], small), 300},
 		"another marker after a copy":    {slices.Concat(made[:300], made[100:400], marked), frames},
 		"another format":                 {slices.Concat(made[:300], made[200:400], mono, made[410:]), 400},
-		"the highest is number 16":       {slices.Concat(again(14), made[250:], repeat), frames},
-		"the highest is number 17":       {slices.Concat(again(15), made[250:], repeat), 300},
-		"the last goes up to the end":    {slices.Concat(again(20), made[250:]), frames},
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, 0), slices.Concat(test.audio...)...)))
 		require.NoError(t, err, name)
 
 		length, _ := decoder.Len()
 		assert.Equal(t, test.want*size, length, name)
+	}
+}
+
+// TestLenCrowded checks how many stretches are told apart, by the length of streams that end with a repeat. There can be
+// 256 of them, and 120 comparisons. The last of them then goes up to the end of the file.
+func TestLenCrowded(t *testing.T) {
+	t.Parallel()
+
+	const frames, size = 900, 80
+
+	made := fixedStream(176, 2, frames, size).frames
+	repeat := made[10:20]
+
+	// again returns the start of the stream with a frame of it again so many times. Each needs a comparison.
+	again := func(times int) [][]byte { return slices.Concat(made[:300], slices.Repeat(made[5:6], times)) }
+
+	// thin returns so many frames of the stream, with two missing after each.
+	thin := func(count int) [][]byte {
+		kept := make([][]byte, 0, count)
+		for at := range count {
+			kept = append(kept, made[3*at])
+		}
+
+		return kept
+	}
+
+	for name, test := range map[string]struct {
+		audio [][]byte
+		want  int64
+	}{
+		"the last comparison finds the highest": {slices.Concat(again(119), made[250:], repeat), frames},
+		"it comes after the last comparison":    {slices.Concat(again(120), made[250:], repeat), 300},
+		"the last goes up to the end":           {slices.Concat(again(140), made[250:]), frames},
+		"the last stretch is the highest":       {slices.Concat(thin(255), made[800:], repeat), frames},
+		"the highest comes after the last":      {slices.Concat(thin(256), made[800:], repeat), 766},
+		"after it, up to the end":               {slices.Concat(thin(256), made[800:]), frames},
+	} {
+		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, 0), slices.Concat(test.audio...)...)))
+		require.NoError(t, err, name)
+
+		length, _ := decoder.Len()
+		assert.Equal(t, test.want*size, length, name)
+	}
+}
+
+// TestSeekCrowded checks seeks in a stream that lacks so many parts that not all stretches are told apart. Each seek
+// still finds its frame, or the silence for it, and only the first one reads every header.
+func TestSeekCrowded(t *testing.T) {
+	t.Parallel()
+
+	const frames, lacking = 1200, 900
+
+	made := fixedStream(164, 2, frames, partBlock)
+	audio := fixedInfo(partBlock, 0)
+
+	for at, each := range made.frames {
+		if at >= lacking || at%3 == 0 {
+			audio = append(audio, each...)
+		} else {
+			clear(made.samples[2*at*partBlock : 2*(at+1)*partBlock])
+		}
+	}
+
+	decoder, err := Open(t.Context(), bytes.NewReader(audio))
+	require.NoError(t, err)
+	requireAt(t, decoder, made, 500*partBlock, "first seek")
+
+	parts := &decoder.parts[0]
+
+	for at := range frames {
+		requireAt(t, decoder, made, int64(at*partBlock+3), "later seek")
+		require.Same(t, parts, &decoder.parts[0])
 	}
 }

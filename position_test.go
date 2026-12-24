@@ -86,11 +86,71 @@ func TestPosition(t *testing.T) {
 					place.restart(header)
 				}
 
-				missing := place.pass(header)
+				missing := place.pass(header, 0, 0)
 				assert.Equal(t, want, met{want.number, want.blockSize, missing, place.next})
 			}
 		})
 	}
+}
+
+// TestPassBroken checks which numbers do not fit to those before them. Damaged frames leave their bytes in the file, and
+// half as many as the frames had are enough. One frame can be gone without a trace.
+func TestPassBroken(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		number int64
+		lost   int64
+		want   bool
+	}{
+		"the next frame":               {6, 0, false},
+		"one frame gone":               {7, 0, false},
+		"two gone":                     {8, 0, true},
+		"two gone, with bytes":         {8, 50, false},
+		"two gone, with fewer bytes":   {8, 49, true},
+		"a hundred damaged":            {106, 10000, false},
+		"a jump after a damaged frame": {900, 100, true},
+	} {
+		place := position{step: 80, settled: true}
+		place.moveTo(5 * 80)
+		place.pass(numbered(5, 80, false), 0, 0)
+		require.False(t, place.broken, name)
+
+		place.pass(numbered(test.number, 80, false), test.lost, 100)
+		assert.Equal(t, test.want, place.broken, name)
+
+		place.pass(numbered(test.number+1, 80, false), 0, 100)
+		assert.Equal(t, test.want, place.broken, "%s, one frame later", name)
+
+		place.moveTo(0)
+		assert.False(t, place.broken, "%s, after a move", name)
+	}
+
+	// The first frame after a move can come at any distance.
+	place := position{step: 80, settled: true}
+	place.pass(numbered(5000, 80, false), 0, 0)
+	assert.False(t, place.broken)
+
+	// One with the next number lacks nothing before it, whatever the blocks suggest.
+	place = position{step: 80, settled: true}
+	place.moveTo(5 * 80)
+	place.pass(numbered(5, 16, false), 0, 0)
+	assert.Zero(t, place.pass(numbered(6, 16, false), 0, 100))
+
+	// Three frames are gone after one with a longer block.
+	place = position{step: 80, settled: true}
+	place.moveTo(5 * 80)
+	place.pass(numbered(5, 160, false), 0, 0)
+	place.pass(numbered(10, 80, false), 0, 100)
+	assert.True(t, place.broken)
+
+	place.moveTo(0)
+	place.goBack()
+	assert.True(t, place.broken)
+
+	place.moveTo(0)
+	place.restart(numbered(0, 80, false))
+	assert.True(t, place.broken)
 }
 
 // TestBound checks that a block has only the samples of its own number when the numbers count frames, and all of its
@@ -136,7 +196,7 @@ func TestMaxSilence(t *testing.T) {
 
 	for _, tt := range tests {
 		place := position{
-			last: tt.last, lost: numbered(0, 0, false), next: 0, step: 1, settled: true, restarted: false, followed: false,
+			last: tt.last, lost: numbered(0, 0, false), next: 0, step: 1, settled: true, broken: false, followed: false,
 		}
 		assert.Equal(t, tt.want, place.maxSilence(tt.header), tt.name)
 	}
@@ -177,71 +237,6 @@ func TestJoinedBelow31Bits(t *testing.T) {
 		_, err = decoder.Read(got)
 		require.NoError(t, err)
 		require.Equal(t, want[2*sample:2*sample+2], got, "sample %d", sample)
-	}
-}
-
-// TestSeekAfterRepeat checks that a decoder that has passed a repeat of some frames still finds the samples
-// before it. Going on from the repeat would give silence for the frames that it leaves out.
-func TestSeekAfterRepeat(t *testing.T) {
-	t.Parallel()
-
-	const size = 500
-
-	made := fixedStream(49, 2, 20, size)
-	file := slices.Concat(slices.Concat(made.frames[:10]...), slices.Concat(made.frames[2:4]...), made.from(10))
-
-	decoder, err := Open(t.Context(), bytes.NewReader(file))
-	require.NoError(t, err)
-
-	// The decoder then stands on the second copy of frame 3.
-	_, _, err = decodeGroups(decoder, 12*size)
-	require.NoError(t, err)
-	require.Equal(t, int64(4*size), decoder.Position())
-
-	require.NoError(t, decoder.Seek(t.Context(), 5*size))
-
-	_, samples, err := decodeGroups(decoder, size)
-	require.NoError(t, err)
-	assert.Equal(t, made.samples[2*5*size:2*6*size], samples)
-	assert.Zero(t, decoder.Stats().Silenced)
-}
-
-// TestSeekForeign checks that a read and a seek past foreign frames still come to the right samples. Those frames have
-// lower numbers and another block size, which must not change what the numbers of the stream count. They can even start
-// at 0 when the length in STREAMINFO shows that the stream goes on.
-func TestSeekForeign(t *testing.T) {
-	t.Parallel()
-
-	const frames, size = 600, 80
-
-	made := fixedStream(158, 2, frames, size)
-
-	for _, block := range []int{16, 40, 160} {
-		foreign := fixedStream(159, 2, 30, block)
-
-		for total, from := range map[uint64]int{0: 20, frames * size: 0} {
-			file := slices.Concat(fixedInfo(size, total), slices.Concat(made.frames[:50]...), foreign.from(from), made.from(60))
-
-			decoder, err := Open(t.Context(), bytes.NewReader(file))
-			require.NoError(t, err)
-
-			played := play(t, decoder)
-			require.Equal(t, io.EOF, played.end)
-			require.Equal(t, int64(frames*size), decoder.Position(), "blocks of %d samples", block)
-			require.Equal(t, made.samples[2*60*size:], played.samples[len(played.samples)-2*(frames-60)*size:], "blocks of %d samples", block)
-
-			got := make([]int32, 2)
-
-			for sample := int64(60 * size); sample < frames*size; sample += 397 {
-				require.NoError(t, decoder.Seek(t.Context(), 0))
-				require.NoError(t, decoder.Seek(t.Context(), sample))
-				require.Equal(t, sample, decoder.Position(), "blocks of %d samples", block)
-
-				_, err = decoder.Read(got)
-				require.NoError(t, err)
-				require.Equal(t, made.samples[2*sample:2*sample+2], got, "blocks of %d samples, sample %d", block, sample)
-			}
-		}
 	}
 }
 

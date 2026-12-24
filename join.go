@@ -52,7 +52,8 @@ const (
 // Returns:
 //   - bool: whether one does.
 func (d *Decoder) starts(low mark, end int64) bool {
-	if d.joined(low.offset, d.current) {
+	// No other stream starts before the end that Open has found. Foreign frames there can look like one.
+	if d.position.found > 0 || d.joined(low.offset, d.current) {
 		return false
 	}
 
@@ -77,7 +78,7 @@ func (d *Decoder) joined(before, next int64) bool {
 }
 
 // compare compares the first frames of the stretch that starts later with those that have the same numbers in the other
-// one.
+// one. The numbers of both have to count the same.
 //
 // Parameters:
 //   - ctx: cancels the search for the frames.
@@ -88,17 +89,9 @@ func (d *Decoder) joined(before, next int64) bool {
 //   - likeness: what the first eight of them show.
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) compare(ctx context.Context, one, other *stretch) (likeness, error) {
-	if one.step != other.step {
-		return likenessOther, nil
-	}
-
 	early, late := one, other
 	if one.first.sample > other.first.sample {
 		early, late = other, one
-	}
-
-	if late.first.sample >= early.next {
-		return likenessNone, nil
 	}
 
 	err := d.record(ctx, late)
@@ -129,7 +122,7 @@ func (d *Decoder) compare(ctx context.Context, one, other *stretch) (likeness, e
 	return shown, err
 }
 
-// enter moves to a sample in a stretch. The limits are then those of the stretch.
+// enter moves to a sample in a stretch. The limit is that of the stretch until the decoder leaves it.
 //
 // Parameters:
 //   - ctx: cancels the search.
@@ -139,14 +132,28 @@ func (d *Decoder) compare(ctx context.Context, one, other *stretch) (likeness, e
 // Returns:
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) enter(ctx context.Context, row *stretch, sample int64) error {
-	d.audio, d.limit = row.first.place, place{offset: row.last.offset + 1, sample: row.next}
+	d.limit = place{offset: row.last.offset + 1, sample: row.next}
 
 	// Every move goes back to what the numbers of the stretch count.
 	d.position.found, d.position.proven = row.step, true
 
 	d.moveTo(row.first.place)
 
-	return d.approach(ctx, sample)
+	// The numbers of a stretch only go up.
+	_, err := d.approach(ctx, sample, part{low: row.first.place, high: d.limit, before: row.first.place})
+
+	return err
+}
+
+// leave goes back to the start of the audio, to the limit of the stream and to what the numbers count there.
+//
+// Parameters:
+//   - limit: the end of the stream.
+//   - before: the position before the decoder entered a stretch.
+func (d *Decoder) leave(limit place, before position) {
+	d.limit, d.position = limit, before
+
+	d.moveTo(d.audio)
 }
 
 // reach moves on to a sample.

@@ -178,12 +178,11 @@ func TestCompare(t *testing.T) {
 		again [][]byte
 		want  likeness
 	}{
-		"the same":                {counted(unknown), likenessSame},
-		"another eighth":          {counted(7), likenessOther},
-		"another ninth":           {counted(8), likenessSame},
-		"without the first ones":  {counted(unknown)[3:], likenessSame},
-		"other after a lost one":  {slices.Concat(counted(5)[:3], counted(5)[4:]), likenessOther},
-		"frames in their numbers": {made.frames[20:], likenessOther},
+		"the same":               {counted(unknown), likenessSame},
+		"another eighth":         {counted(7), likenessOther},
+		"another ninth":          {counted(8), likenessSame},
+		"without the first ones": {counted(unknown)[3:], likenessSame},
+		"other after a lost one": {slices.Concat(counted(5)[:3], counted(5)[4:]), likenessOther},
 	} {
 		audio := slices.Concat(made.frames[:20], counted(unknown), made.frames[:1], test.again)
 

@@ -24,6 +24,10 @@ type survey struct {
 	stretches []stretch
 	// origins are their origins, in the order of the file too.
 	origins []origin
+	// compared is the number of pairs whose frames have been compared.
+	compared int
+	// crowded reports whether the file has more stretches than are told apart. The last one then goes up to the end.
+	crowded bool
 }
 
 // assign gives a stretch its origin.
@@ -55,6 +59,28 @@ func (s *survey) assign(at, index int) {
 	if next.next >= s.stretches[from.top].next {
 		from.top = at
 	}
+}
+
+// cut makes the last stretch go up to the limit, since what comes after it is not told apart.
+//
+// Foreign frames say nothing about what comes after them, so the stream itself goes on there.
+//
+// Parameters:
+//   - limit: the end of the stream.
+func (s *survey) cut(limit place) {
+	at := len(s.stretches) - 1
+	last := &s.stretches[at]
+	index, owned := last.origin, s.owns(last.origin)
+
+	if !owned {
+		index = 0
+	}
+
+	if !owned || limit.sample > last.next {
+		last.end, last.next = limit, limit.sample
+	}
+
+	s.assign(at, index)
 }
 
 // end returns the stretch that the stream ends with.
@@ -175,12 +201,12 @@ func (s *survey) repeatsJump(at int) bool {
 //   - index: the index of the origin.
 //
 // Returns:
-//   - bool: whether it does.
+//   - bool: whether it does. Nothing comes before the first origin, so nothing goes on from there.
 func (s *survey) resumes(each *stretch, index int) bool {
 	came := &s.origins[index]
 	lower := each.first.sample < s.stretches[came.first].first.sample
 
-	return each.origin != index && !s.origins[each.origin].foreign && lower && each.next >= came.since
+	return index > 0 && each.origin != index && !s.origins[each.origin].foreign && lower && each.next >= came.since
 }
 
 // source finds the origin of a stretch from its numbers and from the bytes before it.
@@ -199,7 +225,11 @@ func (s *survey) source(at int) int {
 			continue
 		}
 
+		// The bytes that count only get fewer below.
 		lost := next.first.offset - before.end.offset
+		if !before.leads(next, lost) {
+			continue
+		}
 
 		// Bytes with frames that the origin has already hold none of the missing ones. Nor do those in which the
 		// stream goes on after foreign frames.

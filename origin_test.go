@@ -226,11 +226,12 @@ func TestLenRepeatJump(t *testing.T) {
 // surveyOf returns a survey of stretches whose frames all have 80 samples and 100 bytes.
 //
 // Parameters:
+//   - origins: the index of the origin of each stretch. Those after the last index have none yet.
 //   - ranges: the first number of each stretch and the one after its last. No bytes lie between two stretches.
 //
 // Returns:
-//   - *survey: the survey, in which only the first stretch has its origin.
-func surveyOf(ranges ...[2]int64) *survey {
+//   - *survey: the survey.
+func surveyOf(origins []int, ranges ...[2]int64) *survey {
 	found := &survey{stretches: nil, origins: []origin{{}}}
 
 	var offset int64
@@ -247,6 +248,10 @@ func surveyOf(ranges ...[2]int64) *survey {
 		found.stretches = append(found.stretches, row)
 	}
 
+	for at := 1; at < len(origins); at++ {
+		found.assign(at, origins[at])
+	}
+
 	return found
 }
 
@@ -254,7 +259,7 @@ func surveyOf(ranges ...[2]int64) *survey {
 func TestSurveyAssign(t *testing.T) {
 	t.Parallel()
 
-	found := surveyOf([2]int64{0, 50}, [2]int64{10, 30}, [2]int64{90, 95}, [2]int64{40, 50}, [2]int64{20, 25}, [2]int64{99, 100})
+	found := surveyOf(nil, [2]int64{0, 50}, [2]int64{10, 30}, [2]int64{90, 95}, [2]int64{40, 50}, [2]int64{20, 25}, [2]int64{99, 100})
 
 	for at, test := range []struct{ index, top, since int }{{0, 0, 0}, {0, 0, 0}, {1, 2, 30}, {0, 3, 0}, {1, 2, 30}, {2, 5, 50}} {
 		if at > 0 {
@@ -274,9 +279,7 @@ func TestSurveyMerge(t *testing.T) {
 	t.Parallel()
 
 	for _, last := range []int64{70, 90} {
-		found := surveyOf([2]int64{0, 50}, [2]int64{60, 80}, [2]int64{last - 5, last})
-		found.assign(1, 1)
-		found.assign(2, 2)
+		found := surveyOf([]int{0, 1, 2}, [2]int64{0, 50}, [2]int64{60, 80}, [2]int64{last - 5, last})
 
 		assert.Equal(t, 1, found.merge(3, 1), "none yet")
 		assert.Equal(t, 1, found.merge(1, 2))
@@ -303,11 +306,9 @@ func TestSurveySource(t *testing.T) {
 		"right after a repeat":             {[][2]int64{{0, 50}, {10, 20}, {20, 30}}, []int{0, 0}, 1},
 		"the stream after foreign frames":  {[][2]int64{{0, 50}, {60, 70}, {50, 90}, {95, 97}}, []int{0, 1, 0}, 2},
 		"after both, the last one":         {[][2]int64{{0, 50}, {52, 59}, {60, 70}}, []int{0, 1}, 1},
+		"after lower ones":                 {[][2]int64{{100, 150}, {10, 20}, {160, 170}}, []int{0, 1}, 0},
 	} {
-		found := surveyOf(test.ranges...)
-		for at := 1; at < len(test.origins); at++ {
-			found.assign(at, test.origins[at])
-		}
+		found := surveyOf(test.origins, test.ranges...)
 
 		assert.Equal(t, test.want, found.source(len(test.origins)), name)
 	}
@@ -333,19 +334,14 @@ func TestSurveyOwns(t *testing.T) {
 		"it jumps to higher ones":     {[][2]int64{{0, 50}, {90, 100}, {40, 50}, {120, 130}}, []int{0, 1, 0, 2}, false},
 		"it goes on after both jumps": {[][2]int64{{0, 50}, {90, 100}, {40, 50}, {90, 100}, {45, 55}}, []int{0, 1, 0, 1, 0}, false},
 	} {
-		found := surveyOf(test.ranges...)
-		for at := 1; at < len(test.origins); at++ {
-			found.assign(at, test.origins[at])
-		}
+		found := surveyOf(test.origins, test.ranges...)
 
 		assert.Equal(t, test.want, found.owns(1), name)
 	}
 
 	// The second of two jumps is in the repeat too.
-	found := surveyOf([2]int64{0, 50}, [2]int64{60, 70}, [2]int64{90, 100}, [2]int64{40, 50}, [2]int64{60, 70}, [2]int64{90, 95})
-	for at, index := range []int{1, 2, 0, 1, 2} {
-		found.assign(at+1, index)
-	}
+	twice := []int{0, 1, 2, 0, 1, 2}
+	found := surveyOf(twice, [2]int64{0, 50}, [2]int64{60, 70}, [2]int64{90, 100}, [2]int64{40, 50}, [2]int64{60, 70}, [2]int64{90, 95})
 
 	assert.True(t, found.owns(2))
 }
