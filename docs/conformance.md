@@ -55,13 +55,10 @@ The conformance test records these results and fails when one changes. This rewr
 go test -run '^TestConformance$' ./internal/conformance -update
 ```
 
-Every valid file is exact. Two of the faulty files are not:
-
-- `faulty` 08 has blocks of 65,536 samples, which the format forbids, since STREAMINFO cannot describe them. The decoder refuses these frames, as libFLAC does. Only the last block is smaller and decodes. The samples end before the length in STREAMINFO, so the stream counts as cut.
-- `faulty` 11 has a metadata block with a wrong length that leads into the audio, past the first three frames. A stream cannot go back, so those frames become silence. `Open` goes back and decodes all of it.
+Every valid file is exact. One of the faulty files is not. `faulty` 08 has blocks of 65,536 samples, which the format forbids, since STREAMINFO cannot describe them. The decoder refuses these frames, as libFLAC does. Only the last block is smaller and decodes. The samples end before the length in STREAMINFO, so the stream counts as cut.
 
 <!-- results start -->
-75 of 75 valid files and 9 of 11 faulty files decode bit for bit. 83 files also decode to the same samples in Ogg.
+75 of 75 valid files and 10 of 11 faulty files decode bit for bit. 83 files also decode to the same samples in Ogg.
 
 | Group | File | Sample rate | Channels | Bits | Samples | Result |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -159,5 +156,5 @@ Every valid file is exact. Two of the faulty files are not:
 | `faulty` | 08 - blocksize 65536 | 44100 Hz | 1 | 16 | 22956 | ends with an error, unexpected EOF |
 | `faulty` | 09 - blocksize 1 | 24000 Hz | 1 | 16 | 41519 | exact |
 | `faulty` | 10 - invalid vorbis comment metadata block | 24000 Hz | 1 | 16 | 119279 | exact |
-| `faulty` | 11 - incorrect metadata block length | 24000 Hz | 1 | 16 | 64559 | differs, 64559 samples expected |
+| `faulty` | 11 - incorrect metadata block length | 24000 Hz | 1 | 16 | 64559 | exact |
 <!-- results end -->

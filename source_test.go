@@ -166,8 +166,7 @@ func TestSourceRelease(t *testing.T) {
 	assert.Less(t, input.buffer.Cap(), 3*readSize)
 }
 
-// TestSourceFile checks that a source reads a file from wherever it is moved to, and that bytes put
-// back come first again.
+// TestSourceFile checks that a source reads a file from wherever it is moved to.
 func TestSourceFile(t *testing.T) {
 	t.Parallel()
 
@@ -185,14 +184,14 @@ func TestSourceFile(t *testing.T) {
 		_, err := io.ReadFull(input, got)
 		require.NoError(t, err)
 		assert.Equal(t, data[offset:offset+size], got)
-		assert.Equal(t, int64(offset+size), input.offset)
+		assert.Equal(t, int64(offset+size), input.offset+int64(input.ahead))
 	}
 
 	expect(0, 10)
 
 	// Within the bytes at hand, and past them.
 	for _, ahead := range []int{100, 2 * readSize} {
-		at := int(input.offset) + ahead
+		at := int(input.offset) + input.ahead + ahead
 
 		offset, err := input.Seek(int64(ahead), io.SeekCurrent)
 		require.NoError(t, err)
@@ -200,10 +199,11 @@ func TestSourceFile(t *testing.T) {
 		expect(at, 20)
 	}
 
+	input.held = landmarkHeader
 	input.moveTo(5)
+	assert.Equal(t, landmarkNone, input.held)
 	expect(5, 10)
-	input.unread(data[10:15])
-	expect(10, 50)
+	expect(15, 50)
 
 	input.moveTo(int64(len(data)) + 7)
 
@@ -251,13 +251,16 @@ func TestSourceOgg(t *testing.T) {
 		}
 
 		for at := range head {
-			require.NoError(t, input.reach())
+			if input.buffer.Len() == 0 {
+				require.NoError(t, input.fill(unknown))
+			}
+
 			assert.Equal(t, int64(places[at]), input.offset, "byte %d", at)
 			assert.Equal(t, head[at:at+1], input.pass(1))
 			assert.Equal(t, int64(places[at]+1), input.end, "byte %d", at)
 		}
 
-		require.Equal(t, io.EOF, input.reach())
+		require.Equal(t, io.EOF, input.fill(unknown))
 	}
 }
 

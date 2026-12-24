@@ -150,7 +150,7 @@ func chainFile() *madeFile {
 
 // startReader returns a reader that starts at the first byte of a file.
 func startReader(source io.Reader) *Reader {
-	return NewReader(source, nil, 0)
+	return NewReader(source, nil, 0, nil)
 }
 
 // move moves a reader and its file.

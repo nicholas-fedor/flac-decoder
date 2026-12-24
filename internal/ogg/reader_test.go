@@ -32,7 +32,7 @@ func TestReaderHead(t *testing.T) {
 
 	made := linkFile()
 	file := slices.Concat([]byte("tag"), made.data)
-	reader := NewReader(bytes.NewReader(made.data[4:]), made.data[:4], 3)
+	reader := NewReader(bytes.NewReader(made.data[4:]), made.data[:4], 3, nil)
 
 	got := collect(t, file, reader.all)
 	require.Len(t, got, len(made.given))
@@ -372,4 +372,26 @@ func TestReaderMetadataOutside(t *testing.T) {
 		assert.Len(t, got, len(junk)-len(part.Data)+len("fLaCinfo\x04tags"))
 		assert.Len(t, collect(t, []byte(file), reader.all), len("\xff\xf8frame"))
 	}
+}
+
+// TestReaderHolds checks a file whose first stream has a frame only in a damaged page. The metadata ends before that
+// page. No byte from there on is lost, and the first page after it starts the next stream. Without a frame there, the
+// damaged page can be the first one of another stream, so the first page after it belongs to the same link.
+func TestReaderHolds(t *testing.T) {
+	t.Parallel()
+
+	const lost = "damaged"
+
+	file := slices.Concat(
+		flactest.OggPacket(flacSerial, flagFirst, first), []byte(lost),
+		flactest.OggPacket(otherSerial, flagFirst, first), flactest.OggPacket(otherSerial, 0, "\xff\xf8frame"),
+		flactest.OggPacket(flacSerial, 0, "\x04tags"),
+	)
+
+	reader := NewReader(bytes.NewReader(file), nil, 0, func(data []byte) bool { return bytes.Equal(data, []byte(lost)) })
+
+	assert.Len(t, collect(t, file, reader.Metadata), len(first)-mappingSize)
+	assert.Len(t, collect(t, file, reader.all), len(lost)+len(first)-mappingSize+len("\xff\xf8frame"))
+
+	assert.Len(t, collect(t, file, startReader(bytes.NewReader(file)).Metadata), len(first)-mappingSize+len("\x04tags"))
 }

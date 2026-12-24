@@ -34,9 +34,16 @@ type source struct {
 	// end is the offset in the file after the last used byte, or where the source has moved since. In an Ogg
 	// stream, the first unused byte can be in a later page.
 	end int64
+	// ahead is the number of unused bytes that the metadata has read. They stay unused until a frame after them shows
+	// that no size in the metadata was wrong.
+	ahead int
+	// held is what the unused bytes start with, as far as reading the metadata has shown that a search for the first
+	// frame stops there.
+	held landmark
 	// moved reports whether file has to move to the end of the unused bytes before the next read.
 	moved bool
-	// markers reports whether findHeader also stops at the marker that starts a stream.
+	// markers reports whether the marker that starts the stream is still to be found. A search for a frame header then
+	// stops at it too.
 	markers bool
 }
 
@@ -49,7 +56,7 @@ const (
 	// maxEmptyReads is the most reads in a row that can give neither bytes nor an error.
 	maxEmptyReads = 100
 	// maxFrameSize is the size in bytes of the largest frame that STREAMINFO can describe. It bounds
-	// what the decoder buffers when damage makes a frame look endless.
+	// what the decoder buffers when damage makes a frame look endless, or leads the metadata into the audio.
 	maxFrameSize = 1<<24 - 1
 	// maxKept is the largest buffer that is kept once the bytes in it are used. The largest frame that is
 	// not damaged takes about 2 MiB, so only damage makes a larger one.
@@ -72,53 +79,13 @@ var (
 //   - error: [io.EOF] when the stream has ended, a read error, or an error when a frame cannot hold more than the
 //     unused bytes.
 func (s *source) More() ([]byte, error) {
-	if s.buffer.Len() >= maxFrameSize || s.places.full() {
+	if s.full() {
 		return nil, errTooLarge
 	}
 
 	err := s.fill(unknown)
 
 	return s.buffer.Bytes(), err
-}
-
-// Read uses the next bytes of the metadata.
-//
-// Parameters:
-//   - dst: where the bytes go.
-//
-// Returns:
-//   - int: the number of bytes.
-//   - error: [io.EOF] when the stream has ended or its audio starts, as far as an Ogg stream shows it, or a read
-//     error.
-func (s *source) Read(dst []byte) (int, error) {
-	if s.buffer.Len() == 0 {
-		err := s.fillMetadata()
-		if err != nil {
-			return 0, err
-		}
-	}
-
-	return copy(dst, s.pass(len(dst))), nil
-}
-
-// Seek moves forward in a native file.
-//
-// Parameters:
-//   - offset: the number of bytes to move, which can lead past the end of the file.
-//   - whence: [io.SeekCurrent].
-//
-// Returns:
-//   - int64: the offset in the file.
-//   - error: [errors.ErrUnsupported] for any other whence, for a stream that cannot seek and for an Ogg stream,
-//     whose pages do not show how far to move.
-func (s *source) Seek(offset int64, whence int) (int64, error) {
-	if s.file == nil || s.pages != nil || whence != io.SeekCurrent {
-		return 0, errors.ErrUnsupported
-	}
-
-	s.moveTo(s.offset + offset)
-
-	return s.offset, nil
 }
 
 // fill reads once into the buffer.
@@ -211,11 +178,24 @@ func (s *source) follow() error {
 	return nil
 }
 
-// moveTo moves to an offset in the file. The next read finds out whether the file can.
+// full reports whether the unused bytes are as many as the decoder buffers.
+//
+// Returns:
+//   - bool: whether they are.
+func (s *source) full() bool {
+	return s.buffer.Len() >= maxFrameSize || s.places.full()
+}
+
+// moveTo moves to an offset in the file. The next read finds out whether the file can. A stream that cannot seek moves
+// back only over unused bytes.
 //
 // Parameters:
 //   - offset: the offset. The first unused byte is the first one of the stream that is not before it.
 func (s *source) moveTo(offset int64) {
+	if s.file == nil {
+		offset = max(offset, s.end)
+	}
+
 	ahead, reached := s.places.before(offset)
 
 	switch {
@@ -230,7 +210,7 @@ func (s *source) moveTo(offset int64) {
 		// No byte of the stream lies between the last used one and the first unused one.
 	}
 
-	s.end = offset
+	s.end, s.ahead, s.held = offset, 0, landmarkNone
 }
 
 // pass uses the next bytes in the buffer.
@@ -244,36 +224,8 @@ func (s *source) pass(count int) []byte {
 	used := s.buffer.Next(count)
 	if len(used) > 0 {
 		s.end, s.offset = s.places.pass(len(used))
+		s.ahead, s.held = max(s.ahead-len(used), 0), landmarkNone
 	}
 
 	return used
-}
-
-// reach reads more bytes when none are left, so that the offset is that of a byte.
-//
-// Returns:
-//   - error: nil when there is one, [io.EOF] when the stream has ended, or a read error.
-func (s *source) reach() error {
-	if s.buffer.Len() > 0 {
-		return nil
-	}
-
-	return s.fill(unknown)
-}
-
-// unread puts used bytes back before the unused ones.
-//
-// Parameters:
-//   - data: the bytes used last.
-func (s *source) unread(data []byte) {
-	if len(data) == 0 {
-		return
-	}
-
-	s.buffer = *bytes.NewBuffer(slices.Concat(data, s.buffer.Bytes()))
-	s.places.putBack(s.end, len(data))
-
-	s.offset -= int64(len(data))
-
-	s.end = s.offset
 }

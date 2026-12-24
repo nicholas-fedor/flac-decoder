@@ -46,6 +46,8 @@ func TestOgg(t *testing.T) {
 	native := openBoth(t, append(slices.Clone(head), made.from(0)...))
 	want := []outcome{play(t, native[0]), play(t, native[1])}
 
+	assert.Len(t, native[1].seekTable, 1)
+
 	for _, segments := range []int{1, 2, 17, 255} {
 		t.Run(fmt.Sprintf("%d segments", segments), func(t *testing.T) {
 			t.Parallel()

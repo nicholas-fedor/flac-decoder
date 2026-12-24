@@ -322,6 +322,7 @@ func TestReadExcess(t *testing.T) {
 		"start of a tag":                {nil, append([]byte(id3Magic), audio...), ErrNoMarker},
 		"end inside the marker":         {nil, []byte(flactest.Marker)[:3], ErrNoMarker},
 		"last block that says it isn't": {slices.Concat([]byte(flactest.Marker), infoBlock.Bytes(), paddingBlock.Bytes()), audio, ErrMalformed},
+		"page in the place of a block":  {slices.Concat([]byte(flactest.Marker), infoBlock.Bytes()), append([]byte("OggS"), audio...), ErrMalformed},
 		"end inside a block header":     {slices.Concat([]byte(flactest.Marker), infoBlock.Bytes()), []byte{0, 0}, io.ErrUnexpectedEOF},
 	} {
 		stream := bytes.NewReader(slices.Concat(tt.before, tt.after))

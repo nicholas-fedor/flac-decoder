@@ -197,8 +197,9 @@ func TestOpenHiccup(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			// A read ends right before the first frame of the native file, or inside its header.
-			for _, size := range []int{headSize, headSize + 5} {
+			// A read ends right before the first frame of the native file, or inside its header. One of 3 bytes also
+			// ends inside the start of a page.
+			for _, size := range []int{3, len(head), len(head) + 5} {
 				for left := 1; ; left++ {
 					file := &hiccupFile{Reader: bytes.NewReader(data), left: left, size: size}
 
@@ -210,6 +211,7 @@ func TestOpenHiccup(t *testing.T) {
 					}
 
 					require.ErrorIs(t, err, errBroken, "read %d", left)
+					assert.Zero(t, file.left, "no read comes after it")
 				}
 			}
 		})

@@ -1,0 +1,191 @@
+// Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
+// SPDX-License-Identifier: Apache-2.0
+
+package flac
+
+import (
+	"bytes"
+	"errors"
+	"io"
+
+	"github.com/nicholas-fedor/flac-decoder/frame"
+	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
+	"github.com/nicholas-fedor/flac-decoder/metadata"
+)
+
+// latestShare makes the last quarter of a full buffer show whether the metadata has led into audio. That is room for
+// many frames, so damage to one of them does not hide the others.
+const latestShare = 4
+
+// FoundMarker ends the search for the marker that starts the stream. [metadata.Read] calls it when it has read the
+// marker.
+func (s *source) FoundMarker() {
+	s.markers = false
+}
+
+// Read gives the next bytes of the metadata.
+//
+// Parameters:
+//   - dst: where the bytes go.
+//
+// Returns:
+//   - int: the number of bytes.
+//   - error: [io.EOF] when the stream has ended, where the audio of an Ogg stream starts, or when the metadata has led
+//     over 16 MiB of audio. Otherwise a read error.
+func (s *source) Read(dst []byte) (int, error) {
+	if s.ahead == s.buffer.Len() {
+		err := s.fillMetadata()
+		if err != nil {
+			return 0, err
+		}
+	}
+
+	read := copy(dst, s.buffer.Bytes()[s.ahead:])
+
+	s.ahead += read
+
+	return read, nil
+}
+
+// Seek moves forward in the metadata of a native file.
+//
+// Parameters:
+//   - offset: the number of bytes to move, which can lead past the end of the file.
+//   - whence: [io.SeekCurrent].
+//
+// Returns:
+//   - int64: the offset in the file.
+//   - error: [errors.ErrUnsupported] for any other whence, for a stream that cannot seek and for an Ogg stream,
+//     whose pages do not show how far to move.
+func (s *source) Seek(offset int64, whence int) (int64, error) {
+	if s.file == nil || s.pages != nil || whence != io.SeekCurrent {
+		return 0, errors.ErrUnsupported
+	}
+
+	s.moveTo(s.offset + int64(s.ahead) + offset)
+
+	return s.offset, nil
+}
+
+// fillMetadata reads once into the buffer, up to where the audio of an Ogg stream starts. The metadata has to have read
+// every byte in the buffer.
+//
+// Returns:
+//   - error: as fill, with [io.EOF] also where the audio starts, and when a full buffer shows that the metadata has led
+//     into it.
+func (s *source) fillMetadata() error {
+	// A file reads the pages again, so none of their bytes have to stay. Its metadata then never ends too early.
+	if s.pages != nil && s.file != nil {
+		s.pass(s.ahead)
+	}
+
+	if s.held == landmarkNone {
+		s.giveUp()
+	}
+
+	// Audio that a wrong size has led into goes on to the last byte read. Valid metadata can hold whole frames too, but
+	// other bytes come after them.
+	for s.full() {
+		latest := s.buffer.Len() / latestShare
+		if s.holdsStart(latest) || s.holdsAudio(s.buffer.Bytes()[s.buffer.Len()-latest:]) {
+			return io.EOF
+		}
+
+		s.pass(s.buffer.Len() - latest)
+		s.giveUp()
+	}
+
+	if s.pages == nil {
+		return s.fill(unknown)
+	}
+
+	return s.add(s.pages.Metadata())
+}
+
+// giveUp uses the bytes that a search for the first frame would pass over, so that a large picture does not stay in
+// memory while the metadata is read.
+func (s *source) giveUp() {
+	skipped, _, next := s.look()
+
+	s.pass(skipped)
+
+	if next != landmarkCut {
+		s.held = next
+	}
+}
+
+// holdsAudio reports whether some of the unused bytes hold a whole frame with the header of the next one after it, or a
+// page of an Ogg stream that the source has not gone into.
+//
+// Parameters:
+//   - window: the bytes.
+//
+// Returns:
+//   - bool: whether they do.
+func (s *source) holdsAudio(window []byte) bool {
+	if s.pages == nil {
+		_, paged := ogg.Find(window)
+		if paged {
+			return true
+		}
+	}
+
+	at, _, found := frame.Find(window, nil)
+
+	for found {
+		window = window[at:]
+
+		at, _, found = frame.Find(window[1:], nil)
+		at++
+
+		if found && frame.CheckCRC(window[:at]) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// holdsStart reports whether the unused bytes hold the marker that is still to be found, and the metadata after it
+// reaches the last of them. A tag with a wrong size has then led over the marker into a large block.
+//
+// Parameters:
+//   - latest: how many bytes count as the last ones.
+//
+// Returns:
+//   - bool: whether they do.
+func (s *source) holdsStart(latest int) bool {
+	at, found := metadata.FindMarker(s.buffer.Bytes())
+	if !s.markers || !found {
+		return false
+	}
+
+	rest := bytes.NewReader(s.buffer.Bytes()[at:])
+
+	_, _ = metadata.Read(rest) //nolint:errcheck // Only how far the metadata goes counts.
+
+	return rest.Len() < latest
+}
+
+// startsFrame reports whether a frame header comes after the bytes that the metadata has read. It uses no bytes.
+//
+// Returns:
+//   - bool: whether one does.
+//   - error: a read error.
+func (s *source) startsFrame() (bool, error) {
+	for {
+		_, err := frame.Parse(s.buffer.Bytes()[s.ahead:])
+		if !errors.Is(err, frame.ErrShortHeader) {
+			return err == nil, nil
+		}
+
+		err = s.fill(unknown)
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+
+		if err != nil {
+			return false, err
+		}
+	}
+}

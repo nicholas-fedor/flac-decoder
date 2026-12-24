@@ -297,6 +297,22 @@ func decodeGroups(decoder *Decoder, limit int) ([]int64, []int32, error) {
 	return indexes, samples, nil
 }
 
+// bareStream returns a stereo stream of 15-bit noise whose frames leave the sample rate and the bit depth to
+// STREAMINFO.
+func bareStream(seed uint64, frames, size int) *madeStream {
+	made := &madeStream{frames: nil, samples: nil}
+
+	for number := range uint64(frames) {
+		part := noise(seed<<32+number, 2, size, 15)
+		header := part.header(number)
+		header.SampleRate = 0
+
+		made.add(part, header.Frame(part.subframes()))
+	}
+
+	return made
+}
+
 // damaged returns a copy of a frame with a wrong CRC-16.
 func damaged(whole []byte) []byte {
 	out := slices.Clone(whole)
@@ -305,11 +321,19 @@ func damaged(whole []byte) []byte {
 	return out
 }
 
-// openBoth opens a stream once with OpenStream and once with Open.
+// embedded returns the metadata of a stereo stream with other data in a block, and a block of padding after it.
+func embedded(data, padding []byte) []byte {
+	return fixedInfo(64, 0, flactest.Block{Type: flactest.TypeApplication, Body: append([]byte("test"), data...), Last: false},
+		flactest.Block{Type: flactest.TypePadding, Body: padding, Last: true})
+}
+
+// openBoth opens a stream once with OpenStream, which gets it in pieces as from a network, and once with Open.
 func openBoth(t *testing.T, stream []byte) []*Decoder {
 	t.Helper()
 
-	streamed, err := OpenStream(t.Context(), bytes.NewReader(stream))
+	pieces := &hiccupFile{Reader: bytes.NewReader(stream), left: 0, size: readSize / 2}
+
+	streamed, err := OpenStream(t.Context(), pieces)
 	require.NoError(t, err)
 
 	file, err := Open(t.Context(), bytes.NewReader(stream))

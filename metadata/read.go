@@ -32,9 +32,11 @@ type input struct {
 	head []byte
 }
 
-// unwrapper is a reader that can go on with the FLAC stream inside the Ogg stream that it has given.
-type unwrapper interface {
-	// Unwrap makes the next bytes those of the FLAC stream.
+// follower is a reader that acts on what [Read] finds in it.
+type follower interface {
+	// FoundMarker tells the reader that the bytes read last are the marker that starts the stream.
+	FoundMarker()
+	// Unwrap makes the next bytes those of the FLAC stream inside an Ogg stream.
 	//
 	// Parameters:
 	//   - head: the bytes read last, from the start of the Ogg stream.
@@ -124,8 +126,8 @@ func FindMarker(window []byte) (int, bool) {
 //
 // Returns:
 //   - Blocks: the contents of the blocks.
-//   - error: [ErrNoMarker], [ErrMalformed] when a block has the forbidden type 127,
-//     [io.ErrUnexpectedEOF] when r ends before the last block does, or an error from r.
+//   - error: [ErrNoMarker], [ErrMalformed] when a block has the forbidden type 127 or a page of an Ogg stream comes in
+//     its place, [io.ErrUnexpectedEOF] when r ends before the last block does, or an error from r.
 func Read(r io.Reader, types ...Type) (Blocks, error) {
 	var blocks Blocks
 
@@ -216,8 +218,8 @@ func (i *input) extendHead(size int) error {
 //
 // Returns:
 //   - blockHeader: the header.
-//   - error: [ErrMalformed] for the forbidden type, [io.ErrUnexpectedEOF], or an error from the
-//     reader.
+//   - error: [ErrMalformed] for the forbidden type and for a page of an Ogg stream, [io.ErrUnexpectedEOF], or an
+//     error from the reader.
 func (i *input) header() (blockHeader, error) {
 	var none blockHeader
 
@@ -235,6 +237,12 @@ func (i *input) header() (blockHeader, error) {
 
 	if parsed.kind == typeForbidden {
 		return none, fmt.Errorf("metadata block of type %d: %w", typeForbidden, ErrMalformed)
+	}
+
+	// Damage can hide the page that the marker is in. The next page then comes here, and reads as a reserved block of
+	// 6.7 MB. A live stream would take minutes to give that much.
+	if string(i.head) == ogg.Capture {
+		return none, fmt.Errorf("page in the place of a metadata block: %w", ErrMalformed)
 	}
 
 	i.head = i.head[:0]
@@ -261,6 +269,11 @@ func (i *input) readMarker() error {
 		switch {
 		case string(i.head) == marker:
 			i.head = i.head[:0]
+
+			source, ok := i.reader.(follower)
+			if ok {
+				source.FoundMarker()
+			}
 
 			return nil
 		case string(i.head) == ogg.Capture && !unwrapped:
@@ -326,11 +339,11 @@ func (i *input) skipID3() error {
 
 // unwrap goes on with the FLAC stream inside the Ogg stream that the bytes read last start.
 func (i *input) unwrap() {
-	wrapped, ok := i.reader.(unwrapper)
+	source, ok := i.reader.(follower)
 	if ok {
-		wrapped.Unwrap(i.head)
+		source.Unwrap(i.head)
 	} else {
-		i.reader = ogg.NewReader(i.reader, i.head, 0)
+		i.reader = ogg.NewReader(i.reader, i.head, 0, nil)
 	}
 
 	i.head = nil

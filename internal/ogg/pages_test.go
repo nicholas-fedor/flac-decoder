@@ -4,6 +4,7 @@
 package ogg
 
 import (
+	"io"
 	"strings"
 	"testing"
 
@@ -28,6 +29,25 @@ func TestPagesCheckedOnce(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, checked, next.intact)
 		assert.Equal(t, checked, cut.mirror != [mirrorSize]byte{})
+	}
+}
+
+// TestPagesCutHeader ends a read after the first byte of a frame header outside the pages. The header stays whole, so
+// that one run holds both bytes of its sync code.
+func TestPagesCutHeader(t *testing.T) {
+	t.Parallel()
+
+	before, header := strings.Repeat("b", headerSize), "\xff\xf8"+strings.Repeat("h", headerSize)
+
+	cut := startReader(io.MultiReader(strings.NewReader(before+header[:1]), strings.NewReader(header[1:]))).pages
+
+	for _, want := range []string{before, header} {
+		next, err := cut.next()
+		require.NoError(t, err)
+		assert.True(t, next.stray)
+		assert.Equal(t, want, string(next.body))
+
+		cut.used = next.size
 	}
 }
 

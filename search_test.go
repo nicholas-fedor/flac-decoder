@@ -89,7 +89,7 @@ func TestFindHeaderUntilPage(t *testing.T) {
 		before := flactest.OggPacket(flacSerial, 0, "\x00\x00"[cut:]+head[:cut])
 		input := newSource(bytes.NewReader(slices.Concat(before, flactest.OggPacket(flacSerial, flactest.OggContinued, head[cut:]))))
 
-		input.pages = ogg.NewReader(&input.input, start, -until)
+		input.pages = ogg.NewReader(&input.input, start, -until, nil)
 
 		_, err := input.findHeader(t.Context(), until)
 		assert.Equal(t, want, err, "%d bytes", cut)
@@ -141,4 +141,109 @@ func TestLook(t *testing.T) {
 	skipped, _, next := input.look()
 	assert.Equal(t, landmarkHeader, next, "neither counts inside an Ogg stream whose start is known")
 	assert.Equal(t, len(page)+len(marker), skipped)
+}
+
+// TestHoldsFrame checks that a header counts wherever it starts, also when the bytes end inside it. Its first byte alone
+// does not count, since a page of anything can end with it.
+func TestHoldsFrame(t *testing.T) {
+	t.Parallel()
+
+	header := noise(1, 2, 100, 16).header(0).Bytes()
+
+	assert.True(t, holdsFrame(append([]byte("other"), header...)))
+	assert.True(t, holdsFrame(append([]byte("other"), header[:3]...)))
+	assert.True(t, holdsFrame(append([]byte("other"), header[:2]...)))
+	assert.False(t, holdsFrame(append([]byte("other"), header[:1]...)))
+	assert.False(t, holdsFrame([]byte("other \xff bytes")))
+	assert.False(t, holdsFrame(nil))
+}
+
+// TestOpenDamagedNeighbor damages the start of the first page of another stream, whose last byte is also the first one of
+// every frame header. The streams of the file stay together, so a damaged page of one of them is not taken for audio.
+func TestOpenDamagedNeighbor(t *testing.T) {
+	t.Parallel()
+
+	made := fixedStream(33, 2, 6, 100)
+	pages := flactest.OggStream{Segments: 1, Serial: flacSerial}.Pages(fixedInfo(100, 0), made.frames...)
+	neighbor, later := flactest.OggPacket(laterSerial, flactest.OggFirst, "other\xff"), otherPage(0)
+
+	neighbor[0] ^= 1
+	later[len(later)-1] ^= 1
+
+	file := slices.Concat(otherPage(flactest.OggFirst), neighbor, pages[0], pages[1], later, slices.Concat(pages[2:]...))
+
+	for _, decoder := range openBoth(t, file) {
+		got := play(t, decoder)
+		assert.Equal(t, made.samples, got.samples)
+		assert.Zero(t, got.stats.Silenced)
+	}
+}
+
+// TestSearchDamagedPages damages each byte of the last metadata page of an Ogg stream, along with the start of the
+// first page of audio. Every sample still plays, also after other bytes and when no other page has audio.
+func TestSearchDamagedPages(t *testing.T) {
+	t.Parallel()
+
+	made := fixedStream(26, 2, 6, 100)
+	head := fixedInfo(100, 0, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 30), Last: true})
+
+	for _, segments := range []int{1, 255} {
+		pages := flactest.OggStream{Segments: segments, Serial: flacSerial}.Pages(head, made.frames...)
+
+		for at := range pages[1] {
+			for _, before := range []string{"", "junk"} {
+				file := append([]byte(before), slices.Concat(pages...)...)
+				last := len(before) + len(pages[0])
+
+				file[last+at] ^= 1
+				file[last+len(pages[1])] ^= 1
+
+				for _, decoder := range openBoth(t, file) {
+					assert.True(t, slices.Equal(made.samples, play(t, decoder).samples), "byte %d after %q", at, before)
+				}
+			}
+		}
+	}
+}
+
+// TestSearchContinuedPage checks an Ogg stream where the page with the audio is damaged, so that it seems to go on with
+// the metadata. A metadata block with a wrong size then leads over all of it.
+func TestSearchContinuedPage(t *testing.T) {
+	t.Parallel()
+
+	made := fixedStream(31, 2, 6, 100)
+	head := fixedInfo(100, 0, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 30), Last: true})
+	pages := flactest.OggStream{Segments: 255, Serial: flacSerial}.Pages(head, made.frames...)
+
+	pages[1][bytes.IndexByte(pages[1], 0x80|flactest.TypePadding)+1] = 1
+	pages[2][5] |= flactest.OggContinued
+
+	for _, decoder := range openBoth(t, slices.Concat(pages...)) {
+		assert.Equal(t, made.samples, play(t, decoder).samples)
+	}
+}
+
+// TestOpenDamagedLink checks a file with two streams, the first of which has no whole page with audio. Open still finds
+// where the second one starts, so Read plays both. It also does when nothing is left of the audio of the first one.
+func TestOpenDamagedLink(t *testing.T) {
+	t.Parallel()
+
+	first, later := fixedStream(27, 2, 6, 40), fixedStream(28, 2, 6, 40)
+	pages := flactest.OggStream{Segments: 255, Serial: flacSerial}.Pages(fixedInfo(40, 0), first.frames...)
+	next := flactest.OggStream{Segments: 255, Serial: laterSerial}.Pages(fixedInfo(40, 0), later.frames...)
+
+	pages[1][0] ^= 1
+
+	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(slices.Concat(pages, next)...)))
+	require.NoError(t, err)
+
+	got := play(t, decoder)
+	assert.Equal(t, slices.Concat(first.samples, later.samples), got.samples)
+	assert.Equal(t, int64(len(first.samples)/2), got.length)
+
+	clear(pages[1])
+
+	decoder, err = Open(t.Context(), bytes.NewReader(slices.Concat(slices.Concat(pages, next)...)))
+	require.NoError(t, err)
+	assert.Equal(t, later.samples, play(t, decoder).samples)
 }

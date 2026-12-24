@@ -19,7 +19,8 @@ type links struct {
 	met []*link
 	// count is the number of streams that the links hold.
 	count int
-	// opening reports whether every page since the start of the current link was the first one of a stream.
+	// opening reports whether every page since the start of the current link was the first one of a stream, with no
+	// frame outside the pages.
 	opening bool
 }
 
@@ -189,7 +190,8 @@ func (l *links) open(start int64) {
 	l.opening = true
 }
 
-// pass notes bytes outside the pages. The current link goes on after them when it is known to reach them.
+// pass notes bytes outside the pages. The current link goes on after them when it is known to reach them. A frame among
+// them shows that all of its streams have started.
 //
 // Parameters:
 //   - next: the bytes.
@@ -197,6 +199,8 @@ func (l *links) pass(next page) {
 	if l.current != nil && next.start() <= l.current.reach {
 		l.current.reach = max(l.current.reach, next.end)
 	}
+
+	l.opening = l.opening && !next.starts()
 }
 
 // place notes how far the current link reaches, once a page is known to be in it.

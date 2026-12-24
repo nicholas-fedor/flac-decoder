@@ -149,3 +149,18 @@ func (s *source) lookForStart(window []byte) (int, landmark) {
 
 	return at, next
 }
+
+// holdsFrame reports whether a frame header starts in some bytes. It can go on after them when they hold at least two
+// bytes of it.
+//
+// Parameters:
+//   - data: the bytes.
+//
+// Returns:
+//   - bool: whether one does.
+func holdsFrame(data []byte) bool {
+	skipped, _, found := frame.Find(data, nil)
+
+	// A single byte does not show that a header was cut. Any page can end with the same one.
+	return found || len(data)-skipped >= syncSize
+}

@@ -49,19 +49,6 @@ func TestPlaces(t *testing.T) {
 			}
 
 			assert.Equal(t, want, next)
-
-			// The bytes that a caller puts back were used last.
-			size := random.IntN(4)
-			if size == 0 {
-				continue
-			}
-
-			tested.putBack(end, size)
-
-			for range size {
-				want--
-				unused = slices.Insert(unused, 0, want)
-			}
 		case 3:
 			offset := max(last-random.Int64N(2000), 0) + 5
 			count, reached := tested.before(offset)

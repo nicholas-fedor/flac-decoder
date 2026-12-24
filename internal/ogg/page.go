@@ -23,6 +23,8 @@ type page struct {
 	intact bool
 	// stray reports whether the bytes belong to no page.
 	stray bool
+	// framed reports whether a frame can start among bytes that belong to no page.
+	framed bool
 }
 
 // What a page starts with.
@@ -163,12 +165,13 @@ func (p page) start() int64 {
 	return p.end - int64(p.size)
 }
 
-// starts reports whether the page starts with a frame, as far as its first bytes show.
+// starts reports whether the page starts with a frame, as far as its first bytes show. Bytes that belong to no page do
+// so when a frame can start anywhere among them.
 //
 // Returns:
 //   - bool: whether it does.
 func (p page) starts() bool {
-	return p.flags&flagContinued == 0 && startsFrame(p.body)
+	return p.framed || p.flags&flagContinued == 0 && startsFrame(p.body)
 }
 
 // startsFrame reports whether a packet is a frame, as far as its first bytes show. No metadata block starts with the

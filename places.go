@@ -128,19 +128,3 @@ func (p *places) pass(count int) (end, next int64) {
 
 	return end, p.runs[p.used].start
 }
-
-// putBack adds used bytes before the unused ones.
-//
-// The bytes can come from the page before the unused ones. They then get offsets in the header between the two pages.
-// That header is longer than what a caller puts back, so the offsets still go up.
-//
-// Parameters:
-//   - end: the offset in the file after the last of the bytes.
-//   - size: the number of bytes.
-func (p *places) putBack(end int64, size int) {
-	if p.used == len(p.runs) {
-		p.add(end-int64(size), size)
-	} else {
-		p.runs[p.used].start -= int64(size)
-	}
-}

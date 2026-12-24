@@ -39,16 +39,18 @@ type Reader struct {
 //   - source: the Ogg stream, after the bytes in head.
 //   - head: the bytes read of it before.
 //   - offset: the offset in the file of the first of them.
+//   - holds: reports whether a frame can start among some bytes. It tells where the audio starts when the page there is
+//     damaged. It is nil when only the metadata counts, which then goes on after any damage.
 //
 // Returns:
 //   - *Reader: the reader.
-func NewReader(source io.Reader, head []byte, offset int64) *Reader {
+func NewReader(source io.Reader, head []byte, offset int64, holds func(data []byte) bool) *Reader {
 	return &Reader{
 		rest:  nil,
 		links: links{current: nil, last: nil, met: nil, count: 0, opening: false},
 		pages: pages{
 			source: source, buffer: bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), source), bufferSize),
-			offset: offset, checked: 0, used: 0, mirror: [mirrorSize]byte{},
+			holds: holds, offset: offset, checked: 0, used: 0, mirror: [mirrorSize]byte{},
 		},
 		from:  offset,
 		loose: false,
@@ -84,8 +86,8 @@ func (r *Reader) Joins(before, after int64) bool {
 
 // Metadata reads the next part of the metadata of the FLAC stream that the file starts with.
 //
-// It leaves out bytes outside the pages, since they would shift the blocks after them. When the last part was
-// outside the pages, the metadata has started there and goes on there.
+// It leaves out bytes outside the pages, since they would shift the blocks after them, and ends before those that a
+// frame can start among. When the last part was outside the pages, the metadata has started there and goes on there.
 //
 // Returns:
 //   - Part: the part.

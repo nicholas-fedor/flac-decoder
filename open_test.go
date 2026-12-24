@@ -17,46 +17,54 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
-// TestOpenWrongSize checks that a file decodes from its first frame when a metadata block has a wrong
+// TestOpenWrongSize checks that a stream decodes from its first frame when a metadata block has a wrong
 // size, and that STREAMINFO still gives what the frames leave out.
 //
 // The first four bytes after the first frame read as the header of a last block, which ends the
-// metadata without an error.
+// metadata without an error. A last block with a wrong size does so too.
 func TestOpenWrongSize(t *testing.T) {
 	t.Parallel()
 
-	first, second := noise(18, 2, 64, 15), noise(19, 2, 64, 15)
-	header := first.header(0)
-	header.SampleRate = 0
-	head := header.Frame(first.subframes())
-	header.Number = 1
-	last := []byte{0x80 | flactest.TypePadding, 0, 0, 0, 0}
-	frames := slices.Concat(head, last, header.Frame(second.subframes()))
-
 	const padding = 50
 
-	for name, wrong := range map[string]int{
-		"past the end of the file": 1 << 16,
-		"into the first frame":     padding + 1,
-		"to the second frame":      padding + len(head) + len(last),
-		"to what reads as a block": padding + len(head),
-	} {
-		t.Run(name, func(t *testing.T) {
+	made, last := bareStream(18, 2, 64), []byte{0x80 | flactest.TypePadding, 0, 0, 0, 0}
+	head, frames := made.frames[0], slices.Concat(made.frames[0], last, made.frames[1])
+
+	tests := []struct {
+		name string
+		size int
+		last bool
+	}{
+		{"past the end of the file", 1 << 16, false},
+		{"into the first frame", padding + 1, false},
+		{"to the second frame", padding + len(head) + len(last), false},
+		{"to what reads as a block", padding + len(head), false},
+		{"the last block, into the first header", padding + 3, true},
+		{"the last block, into the first frame", padding + 40, true},
+		{"the last block, too short", padding - 1, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			file := streamInfo(768000, 2, 15)
 			file[len(flactest.Marker)] = flactest.TypeStreamInfo
 
-			block := flactest.Block{Type: flactest.TypePadding, Body: make([]byte, padding), Last: false}.Bytes()
-			block[1], block[2], block[3] = byte(wrong>>16), byte(wrong>>8), byte(wrong)
+			block := flactest.Block{Type: flactest.TypePadding, Body: make([]byte, padding), Last: tt.last}.Bytes()
+			block[1], block[2], block[3] = byte(tt.size>>16), byte(tt.size>>8), byte(tt.size)
 
-			decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(file, block, frames)))
-			require.NoError(t, err)
-			assert.Equal(t, Info{SampleRate: 768000, Channels: 2, BitDepth: 15}, decoder.Info())
+			decoders := openBoth(t, slices.Concat(file, block, frames))
+			assert.Equal(t, decoders[1].Stats(), decoders[0].Stats())
 
-			got, err := readAll(t, decoder, 256)
-			require.Equal(t, io.EOF, err)
-			assert.Equal(t, slices.Concat(first.interleaved(), second.interleaved()), got)
+			for _, decoder := range decoders {
+				assert.Equal(t, Info{SampleRate: 768000, Channels: 2, BitDepth: 15}, decoder.Info())
+
+				got, err := readAll(t, decoder, 256)
+				require.Equal(t, io.EOF, err)
+				assert.Equal(t, made.samples, got)
+				assert.Zero(t, decoder.Stats().Silenced)
+			}
 		})
 	}
 
@@ -64,24 +72,39 @@ func TestOpenWrongSize(t *testing.T) {
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 }
 
-// TestOpenWrongTag checks that a file decodes from its first frame when the size of an ID3v2 tag
-// leads into the audio.
+// TestOpenWrongTag checks that a stream decodes from its first frame when an ID3v2 tag has a wrong size, and that
+// STREAMINFO still gives what the frames leave out. The size can lead over the marker or the first page of the stream.
 func TestOpenWrongTag(t *testing.T) {
 	t.Parallel()
 
-	first, second := noise(20, 2, 80, 16), noise(21, 2, 80, 16)
-	tag := flactest.ID3v2{Body: 100, Footer: false}.Bytes()
-	// Each byte of the size holds 7 bits, so this adds 128 bytes to it.
-	tag[8]++
+	const (
+		body       = 100
+		headerSize = 10
+	)
 
-	file := slices.Concat(tag, streamInfo(44100, 2, 16), first.frame(0), second.frame(1))
+	made, head := bareStream(20, 20, 80), streamInfo(768000, 2, 15)
+	head[len(flactest.Marker)] = flactest.TypeStreamInfo
+	head = append(head, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 60), Last: true}.Bytes()...)
+	pages := flactest.OggStream{Segments: 2, Serial: flacSerial}.Pages(head, made.frames...)
 
-	decoder, err := Open(t.Context(), bytes.NewReader(file))
-	require.NoError(t, err)
+	for name, stream := range map[string][]byte{"native": append(head, made.from(0)...), "ogg": slices.Concat(pages...)} {
+		for _, size := range []int{
+			0, body - 1, body + 1, body + 4, body + 60, body + 1000, body + len(stream), body + len(pages[0]),
+			body + len(head) + len(made.frames[0]) - len(flactest.Marker),
+		} {
+			tag := make([]byte, headerSize+body)
+			copy(tag, flactest.ID3v2{Body: size, Footer: false}.Bytes()[:headerSize])
 
-	got, err := readAll(t, decoder, 256)
-	require.Equal(t, io.EOF, err)
-	assert.Equal(t, slices.Concat(first.interleaved(), second.interleaved()), got)
+			for _, decoder := range openBoth(t, slices.Concat(tag, stream)) {
+				assert.Equal(t, Info{SampleRate: 768000, Channels: 2, BitDepth: 15}, decoder.Info(), "%s %d", name, size)
+
+				got, err := readAll(t, decoder, 256)
+				require.Equal(t, io.EOF, err)
+				assert.Equal(t, made.samples, got, "%s %d", name, size)
+				assert.Equal(t, Stats{Frames: 20, Resyncs: 0, Silenced: 0}, decoder.Stats(), "%s %d", name, size)
+			}
+		}
+	}
 }
 
 // TestNoFrames checks that STREAMINFO describes a stream without a whole frame, which has no samples.

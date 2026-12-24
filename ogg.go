@@ -12,18 +12,23 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
 )
 
-// Unwrap goes on with the FLAC stream inside the Ogg stream that starts with the bytes used last. [metadata.Read]
-// calls it when it finds one.
+// Unwrap goes on with the FLAC stream inside an Ogg stream, from the first page among the unused bytes.
+// [metadata.Read] calls it when it comes to a page.
 //
 // Parameters:
-//   - head: those bytes.
+//   - head: the bytes read last, which start the page.
 func (s *source) Unwrap(head []byte) {
-	s.unread(head)
+	// A tag with a wrong size can lead over the first pages to a later one.
+	first, _ := ogg.Find(s.buffer.Bytes())
 
-	s.pages = ogg.NewReader(&s.input, bytes.Clone(s.buffer.Bytes()), s.offset)
+	s.pass(min(first, s.ahead-len(head)))
+
+	s.pages = ogg.NewReader(&s.input, bytes.Clone(s.buffer.Bytes()), s.offset, holdsFrame)
 
 	s.buffer.Reset()
 	s.places.clear()
+
+	s.ahead, s.held = 0, landmarkNone
 
 	// An error that came with these bytes comes again when it lasts.
 	s.err = nil
@@ -55,16 +60,4 @@ func (s *source) add(part ogg.Part, err error) error {
 	_, _ = s.buffer.Write(part.Data)
 
 	return nil
-}
-
-// fillMetadata reads once into the buffer, up to where the audio of an Ogg stream starts.
-//
-// Returns:
-//   - error: as fill, with [io.EOF] also where the audio starts.
-func (s *source) fillMetadata() error {
-	if s.pages == nil {
-		return s.fill(unknown)
-	}
-
-	return s.add(s.pages.Metadata())
 }

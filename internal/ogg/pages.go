@@ -16,6 +16,8 @@ import (
 type pages struct {
 	// source is the Ogg stream.
 	source io.Reader
+	// holds reports whether a frame can start among some bytes, or is nil when none can.
+	holds func(data []byte) bool
 	// buffer holds the bytes read of the stream, with room for the largest page and the start of the next.
 	buffer *bufio.Reader
 	// offset is the offset in the file of the first byte in the buffer.
@@ -133,6 +135,7 @@ func (p *pages) next() (page, error) {
 	return page{
 		segments: data[headerSize:header], body: data[header:], end: p.offset + int64(len(data)), size: len(data),
 		serial: binary.LittleEndian.Uint32(data[serialAt:]), flags: data[flagsAt], intact: intact, stray: false,
+		framed: false,
 	}, nil
 }
 
@@ -208,12 +211,18 @@ func (p *pages) stray(head []byte) page {
 	if size >= headerSize {
 		head, _ = p.buffer.Peek(p.buffer.Buffered()) //nolint:errcheck // The buffer holds these bytes.
 
-		size, _ = Find(head[1:])
-		size++
+		at, found := Find(head[1:])
+
+		size = at + 1
+
+		// The bytes read so far can end after the first byte of a frame header. The next run then starts with it.
+		if !found && head[at] == syncFirst {
+			size = at
+		}
 	}
 
 	return page{
 		segments: nil, body: head[:size], end: p.offset + int64(size), size: size, serial: 0, flags: flagContinued,
-		intact: false, stray: true,
+		intact: false, stray: true, framed: p.holds != nil && p.holds(head[:size]),
 	}
 }

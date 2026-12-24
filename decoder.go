@@ -94,9 +94,8 @@ var (
 
 // Open opens a file for decoding from its start, and finds its length.
 //
-// It finds the audio as [OpenStream] does. When the metadata does not lead to a frame, such as when a
-// block has a wrong size, it searches the whole file for the first one. The length comes from the
-// frames, since STREAMINFO can be wrong. The decoder does not close src.
+// It finds the audio as [OpenStream] does. The length comes from the frames, since STREAMINFO can be wrong. The
+// decoder does not close src.
 //
 // Parameters:
 //   - ctx: cancels the search for the first frame and for the end of the stream.
@@ -138,7 +137,7 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 // OpenStream opens a stream for decoding. It can be a native stream or the first FLAC stream in an Ogg file.
 //
 // It reads STREAMINFO, steps over the other metadata and decodes the first frame. A stream with no
-// metadata, or with metadata that leads into the audio, starts at the first whole frame after that.
+// metadata starts at its first whole frame, and so does one whose metadata leads into the audio.
 // The stream can start after other bytes. The decoder does not close src.
 //
 // Parameters:
@@ -147,8 +146,8 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 //
 // Returns:
 //   - *Decoder: the decoder, at the first sample.
-//   - error: [ErrNoStream], [io.ErrUnexpectedEOF] when the metadata leads past the end of the stream,
-//     a read error, or the context's error.
+//   - error: [ErrNoStream], [io.ErrUnexpectedEOF] when the stream ends inside the metadata, a read error, or
+//     the context's error.
 func OpenStream(ctx context.Context, src io.Reader) (*Decoder, error) {
 	decoder := new(Decoder)
 

@@ -12,60 +12,31 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
-// headSize is the size in bytes of the marker and the STREAMINFO block after it.
-const headSize = 42
-
-// readBlocks reads the metadata blocks that the decoder uses, from the unused bytes onward.
+// readMetadata reads the metadata that starts at the unused bytes, and notes where to look for the first frame.
 //
-// A stream cannot go back. When other bytes come before its marker, only STREAMINFO is read, since more
-// of them can follow it, as in an Ogg file whose start is damaged.
-//
-// Returns:
-//   - metadata.Blocks: STREAMINFO, and the seek table of a file.
-//   - error: a read or seek error, or why the metadata cannot be followed to its end.
-func (d *Decoder) readBlocks() (metadata.Blocks, error) {
-	var reader io.Reader = &d.source
-
-	types := []metadata.Type{metadata.TypeStreamInfo}
-	enclosed := false
-
-	if d.source.file != nil {
-		types = append(types, metadata.TypeSeekTable)
-	} else if d.source.markers {
-		reader, enclosed = io.LimitReader(reader, headSize), true
-	}
-
-	blocks, err := metadata.Read(reader, types...)
-	if err == nil || enclosed && !errors.Is(err, errRead) {
-		return blocks, nil
-	}
-
-	return blocks, fmt.Errorf("open stream: %w", err)
-}
-
-// readMetadata reads the metadata that starts at the unused bytes, and notes where the audio starts.
-//
-// In a file, the audio starts where the metadata does when no frame comes right after the metadata. A
-// wrong size can lead to bytes in the audio that read as the last block, so only a frame there shows
-// that no size was wrong.
-//
-// Parameters:
-//   - ctx: cancels the search for the frame.
+// A wrong size leads the metadata into the audio, where chance bytes can read as the last block. Only a frame right
+// after that block shows that no size was wrong. Otherwise the search starts where the metadata does.
 //
 // Returns:
 //   - error: a read or seek error, or why the metadata cannot be followed to its end. Frames can still
 //     come after damaged metadata.
-func (d *Decoder) readMetadata(ctx context.Context) error {
+func (d *Decoder) readMetadata() error {
 	start := d.source.offset
+	types := []metadata.Type{metadata.TypeStreamInfo}
 
-	blocks, damage := d.readBlocks()
+	if d.source.file != nil {
+		types = append(types, metadata.TypeSeekTable)
+	}
+
+	blocks, damage := metadata.Read(&d.source, types...)
+	if damage != nil {
+		damage = fmt.Errorf("open stream: %w", damage)
+	}
+
 	if errors.Is(damage, errRead) {
 		return damage
 	}
 
-	d.source.unread(blocks.Excess)
-
-	d.source.markers = errors.Is(damage, metadata.ErrNoMarker)
 	d.streamInfo, d.seekTable = blocks.StreamInfo, blocks.SeekTable
 
 	// The offsets in a seek table are those of a native stream.
@@ -73,27 +44,22 @@ func (d *Decoder) readMetadata(ctx context.Context) error {
 		d.seekTable = nil
 	}
 
-	d.audio.offset = d.source.offset
-
-	if d.source.file == nil {
-		return damage
-	}
-
-	err := d.source.reach()
-	if errors.Is(err, errRead) {
+	follows, err := d.source.startsFrame()
+	if err != nil {
 		return err
 	}
 
-	// In an Ogg stream, the first frame is in a later page than the last block.
-	d.audio.offset = d.source.offset
+	d.audio.offset = start
+	follows = follows && damage == nil
 
-	_, err = d.source.findHeader(ctx, d.audio.offset+1)
-	if errors.Is(err, errRead) {
-		return err
+	// Only a stream keeps the bytes for the search. A file reads them again, since the metadata can have left out
+	// damaged pages between them.
+	if follows || d.source.file != nil {
+		d.source.pass(d.source.ahead)
 	}
 
-	if damage != nil || err != nil {
-		d.audio.offset = start
+	if follows {
+		d.audio.offset = d.source.offset
 	}
 
 	return damage
@@ -150,8 +116,10 @@ func (d *Decoder) rewind(ctx context.Context) error {
 func (d *Decoder) start(ctx context.Context) error {
 	var damage, err error
 
+	d.source.markers = true
+
 	for more := true; more; more = errors.Is(err, errMarker) {
-		damage = d.readMetadata(ctx)
+		damage = d.readMetadata()
 		if errors.Is(damage, errRead) {
 			return damage
 		}
