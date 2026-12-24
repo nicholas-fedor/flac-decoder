@@ -144,31 +144,29 @@ func (d *Decoder) recount(ctx context.Context) (mark, error) {
 	found := mark{place: d.here(), header: own.last}
 	until := d.source.offset + max(minLead, leadFrames*d.size)
 
-	for range maxHeaders {
-		next, err := d.nextHeader(ctx, until)
+	next, err := d.nextHeader(ctx, until)
 
-		switch {
-		case err == nil:
-			own.settle(next)
-		case errors.Is(err, errRead), errors.Is(err, ctx.Err()):
-			return found, err
-		default:
-			// The last frame of a stream has no header after it.
-			return found, nil
-		}
+	for at, met := 0, 1; err == nil; met++ {
+		own.settle(next)
 
 		found.sample = found.header.FirstSample(own.step)
 
 		// Numbers more than a block apart show nothing, since a header is missing between them.
-		if next.Number-own.last.Number <= int64(own.last.BlockSize) {
-			break
+		if met == maxHeaders || next.Number-own.last.Number <= int64(own.last.BlockSize) {
+			return found, nil
 		}
 
 		own.last = next
 
-		d.source.pass(1)
+		// The search goes on with the next frame, so its bytes have to stay unused.
+		next, at, err = d.source.headerAfter(at, until)
 	}
 
+	if errors.Is(err, errRead) || errors.Is(err, ctx.Err()) {
+		return found, err
+	}
+
+	// The last frame of a stream has no header after it.
 	return found, nil
 }
 

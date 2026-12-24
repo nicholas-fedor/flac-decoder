@@ -52,7 +52,7 @@ func (s *source) findHeader(ctx context.Context, until int64) (frame.Header, err
 	s.input = input{reader: s.input.reader, ctx: ctx}
 
 	for ctx.Err() == nil {
-		skipped, header, next := s.look()
+		skipped, header, next := s.look(0)
 
 		s.pass(skipped)
 
@@ -81,14 +81,53 @@ func (s *source) findHeader(ctx context.Context, until int64) (frame.Header, err
 	return none, fmt.Errorf("find frame: %w", ctx.Err())
 }
 
-// look finds what comes first in the unused bytes.
+// headerAfter finds the next frame header after the start of one in the unused bytes. It uses none of them.
+//
+// Parameters:
+//   - at: the number of unused bytes before that one.
+//   - until: the offset in the stream before which the next one has to start.
 //
 // Returns:
-//   - int: the number of bytes before it, or before what can still be one with the bytes of the next read.
+//   - frame.Header: the next header.
+//   - int: the number of unused bytes before it.
+//   - error: [io.EOF] when there is none, an error when it would take too many bytes, or a read error. An error for
+//     the marker or the page of a stream that comes first.
+func (s *source) headerAfter(at int, until int64) (frame.Header, int, error) {
+	var none frame.Header
+
+	for at++; ; {
+		skipped, header, next := s.look(at)
+
+		at += skipped
+
+		switch {
+		case s.offset+int64(at) >= until:
+			return none, at, io.EOF
+		case next == landmarkHeader:
+			return header, at, nil
+		case next == landmarkMarker || next == landmarkPage:
+			return none, at, errMarker
+		default:
+		}
+
+		_, err := s.More()
+		if err != nil {
+			return none, at, err
+		}
+	}
+}
+
+// look finds what comes first in the unused bytes.
+//
+// Parameters:
+//   - from: the number of bytes to leave out at their start.
+//
+// Returns:
+//   - int: the number of bytes between those and it, or what can still be one with the bytes of the next read.
 //   - frame.Header: the header, if it is one.
 //   - landmark: what it is.
-func (s *source) look() (int, frame.Header, landmark) {
-	window := s.buffer.Bytes()
+func (s *source) look(from int) (int, frame.Header, landmark) {
+	window := s.buffer.Bytes()[from:]
 	next := landmarkNone
 	skipped, header, found := frame.Find(window, nil)
 

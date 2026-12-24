@@ -105,7 +105,7 @@ func (s *source) fillMetadata() error {
 // giveUp uses the bytes that a search for the first frame would pass over, so that a large picture does not stay in
 // memory while the metadata is read.
 func (s *source) giveUp() {
-	skipped, _, next := s.look()
+	skipped, _, next := s.look(0)
 
 	s.pass(skipped)
 

@@ -96,6 +96,66 @@ func TestFindHeaderUntilPage(t *testing.T) {
 	}
 }
 
+// TestHeaderAfter checks the search for the header after one in the unused bytes across reads of one byte, and that it
+// leaves all of them unused.
+func TestHeaderAfter(t *testing.T) {
+	t.Parallel()
+
+	made := fixedStream(153, 1, 3, 16)
+	size := len(made.frames[0])
+	input := newSource(iotest.OneByteReader(bytes.NewReader(made.from(0))))
+
+	_, err := input.findHeader(t.Context(), unknown)
+	require.NoError(t, err)
+
+	for number := 1; number < 3; number++ {
+		header, at, failure := input.headerAfter((number-1)*size, unknown)
+		require.NoError(t, failure)
+		assert.Equal(t, int64(number), header.Number)
+		assert.Equal(t, number*size, at)
+		assert.Equal(t, int64(0), input.offset)
+	}
+
+	_, _, err = input.headerAfter(0, int64(size))
+	require.Equal(t, io.EOF, err, "a header that starts too late")
+
+	_, _, err = input.headerAfter(2*size, unknown)
+	require.Equal(t, io.EOF, err)
+	assert.Equal(t, made.from(0), input.buffer.Bytes())
+
+	// The marker or the page of a stream before the next header ends the search.
+	page := flactest.OggPacket(flacSerial, 0, "packet")
+
+	for _, start := range [][]byte{fixedInfo(16, 0), page} {
+		input := newSource(bytes.NewReader(slices.Concat(made.frames[0], start, made.from(1))))
+		input.markers = 0
+
+		_, err = input.More()
+		require.NoError(t, err)
+
+		_, at, failure := input.headerAfter(0, unknown)
+		require.ErrorIs(t, failure, errMarker)
+		assert.Equal(t, len(made.frames[0]), at)
+	}
+}
+
+// TestLenHeaders checks that the file does not move back for each frame when no two numbers in a row show what they
+// count.
+func TestLenHeaders(t *testing.T) {
+	t.Parallel()
+
+	const frames = 2000
+
+	made := &madeStream{frames: nil, samples: nil}
+	for at := range uint64(frames) {
+		part := noise(at, 1, 16, 8)
+		made.add(part, part.frame(17*at))
+	}
+
+	_, err := Open(t.Context(), &brittleFile{Reader: bytes.NewReader(made.from(0)), reads: frames, seeks: 20})
+	require.NoError(t, err)
+}
+
 // TestLook checks what a search comes to first, and how many bytes it passes over when one more read can complete
 // it.
 func TestLook(t *testing.T) {
@@ -128,7 +188,7 @@ func TestLook(t *testing.T) {
 		input.markers = 0
 		input.buffer.Write(tt.data)
 
-		skipped, _, next := input.look()
+		skipped, _, next := input.look(0)
 		assert.Equal(t, tt.next, next, tt.name)
 		assert.Equal(t, tt.skipped, skipped, tt.name)
 	}
@@ -138,7 +198,7 @@ func TestLook(t *testing.T) {
 	input.Unwrap(nil)
 	input.buffer.Write(slices.Concat(marker, page, head))
 
-	skipped, _, next := input.look()
+	skipped, _, next := input.look(0)
 	assert.Equal(t, landmarkHeader, next, "neither counts inside an Ogg stream whose start is known")
 	assert.Equal(t, len(page)+len(marker), skipped)
 }
@@ -160,7 +220,7 @@ func TestLookFrom(t *testing.T) {
 		input.offset, input.markers = 100, from
 		input.buffer.WriteString("ab" + flactest.Marker + "\x00\x00\x00\x22")
 
-		skipped, _, next := input.look()
+		skipped, _, next := input.look(0)
 		assert.Equal(t, tt.next, next, "from %d", from)
 		assert.Equal(t, tt.skipped, skipped, "from %d", from)
 	}

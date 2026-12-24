@@ -321,23 +321,33 @@ func TestLenSingleFrame(t *testing.T) {
 	assert.Equal(t, streamed, file)
 }
 
-// TestLenHeaders checks that finding out what the number of a frame counts reads few of the headers after it,
-// although no two numbers in a row show it.
-//
-// Each header that it reads takes at least one check of the context.
-func TestLenHeaders(t *testing.T) {
+// TestRecount checks that only the next eight headers after a frame can show what its number counts, and that they stay
+// unused.
+func TestRecount(t *testing.T) {
 	t.Parallel()
 
-	const frames = 2000
+	const size = 16
 
 	made := &madeStream{frames: nil, samples: nil}
-	for at := range uint64(frames) {
-		part := noise(at, 1, 16, 8)
-		made.add(part, part.frame(17*at))
+	for _, number := range []uint64{0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 901} {
+		part := noise(number, 1, size, 16)
+		made.add(part, part.frame(number))
 	}
 
-	_, err := Open(&endingContext{Context: t.Context(), checks: 20 * frames}, bytes.NewReader(made.from(0)))
+	decoder, err := Open(t.Context(), bytes.NewReader(made.from(0)))
 	require.NoError(t, err)
+
+	// The numbers count samples until two in a row show that they count frames.
+	for at, want := range map[int]int64{1: 100, 2: 200 * size, 9: 900 * size, 10: 901} {
+		decoder.position.found = 1
+		decoder.moveTo(place{offset: int64(at * len(made.frames[0])), sample: unknown})
+		require.NoError(t, decoder.nextFrame(t.Context(), unknown))
+
+		found, err := decoder.recount(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, want, found.sample, "frame %d", at)
+		assert.Equal(t, decoder.current+decoder.size, decoder.source.offset, "frame %d", at)
+	}
 }
 
 // TestLenOddBlocks checks that a stream is not cut short when its block size changes although its numbers
