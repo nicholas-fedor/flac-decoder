@@ -25,8 +25,12 @@ type position struct {
 	// opening is the step of the frames before the numbers first started again, as they do where one
 	// file follows another. It is 0 while they have not.
 	opening int
+	// found is the step when Open had found the length, or 0 before that. Every move goes back to it.
+	found int
 	// settled reports whether frames in a row have shown the step.
 	settled bool
+	// proven is the value that settled had then. Every move goes back to it too.
+	proven bool
 	// restarted reports whether the numbers have started again since the last move.
 	restarted bool
 }
@@ -139,8 +143,12 @@ func (p *position) moveTo(sample int64) {
 	p.last, p.lost, p.next = none, none, sample
 	p.restarted = false
 
-	if p.opening > 0 {
+	switch {
+	case p.found > 0:
+		p.step, p.settled = p.found, p.proven
+	case p.opening > 0:
 		p.step, p.settled = p.opening, true
+	default:
 	}
 }
 

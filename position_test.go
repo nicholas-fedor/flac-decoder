@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
+	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
@@ -179,6 +180,44 @@ func TestSeekAfterRepeat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, made.samples[2*5*size:2*6*size], samples)
 	assert.Zero(t, decoder.Stats().Silenced)
+}
+
+// TestSeekReplay checks that a file plays the same again after a seek, although the frames of its second stream have
+// shown what numbers count while they played.
+func TestSeekReplay(t *testing.T) {
+	t.Parallel()
+
+	marked, unmarked := variableStream(true), variableStream(false)
+	single, short := fixedStream(146, 2, 1, 160), fixedStream(147, 2, 20, 16)
+
+	// ogg returns two streams in an Ogg file.
+	ogg := func(info []byte, frames [][]byte, others ...[]byte) []byte {
+		return slices.Concat(append(
+			flactest.OggStream{Segments: 20, Serial: flacSerial}.Pages(info, frames...),
+			flactest.OggStream{Segments: 20, Serial: laterSerial}.Pages(fixedInfo(16, 0), others...)...,
+		)...)
+	}
+
+	for name, file := range map[string][]byte{
+		"ogg":                     ogg(fixedInfo(80, 0), marked.frames[:3], unmarked.frames[1:10]...),
+		"ogg with a single frame": ogg(streamInfo(44100, 2, 16), single.frames, short.frames[1:]...),
+	} {
+		decoder, err := Open(t.Context(), bytes.NewReader(file))
+		require.NoError(t, err)
+
+		length, _ := decoder.Len()
+		want := play(t, decoder)
+		end := decoder.Position()
+
+		for _, sample := range []int64{0, length / 2, length} {
+			require.NoError(t, decoder.Seek(t.Context(), sample))
+
+			got := play(t, decoder)
+			assert.Equal(t, want.end, got.end, "%s, after a seek to %d", name, sample)
+			assert.True(t, slices.Equal(want.samples[2*sample:], got.samples), "%s, after a seek to %d", name, sample)
+			assert.Equal(t, end, decoder.Position(), "%s, after a seek to %d", name, sample)
+		}
+	}
 }
 
 // TestPositionLate checks a stream that lacks frames after each of its first three. The frames after those are the

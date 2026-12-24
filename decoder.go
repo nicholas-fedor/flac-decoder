@@ -131,6 +131,9 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 		return nil, err
 	}
 
+	// Another stream can change both while it plays. A seek goes back to what they are now.
+	decoder.position.found, decoder.position.proven = decoder.position.step, decoder.position.settled
+
 	return decoder, nil
 }
 
