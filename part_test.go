@@ -12,7 +12,41 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nicholas-fedor/flac-decoder/frame"
 )
+
+// surveyOf returns a survey of stretches whose frames all have 80 samples and 100 bytes.
+//
+// Parameters:
+//   - origins: the index of the origin of each stretch. Those after the last index have none yet.
+//   - ranges: the first number of each stretch and the one after its last. No bytes lie between two stretches.
+//
+// Returns:
+//   - *survey: the survey.
+func surveyOf(origins []int, ranges ...[2]int64) *survey {
+	found := &survey{total: 0, start: ranges[0][0] * partBlock, stretches: nil, origins: []origin{{}}}
+
+	var offset int64
+
+	for _, each := range ranges {
+		headers := make([]frame.Header, 0, each[1]-each[0])
+		for number := each[0]; number < each[1]; number++ {
+			headers = append(headers, numbered(number, 80, false))
+		}
+
+		row := rowOf(offset, 80, headers...)
+		offset = row.end.offset
+
+		found.stretches = append(found.stretches, row)
+	}
+
+	for at := 1; at < len(origins); at++ {
+		found.assign(at, origins[at])
+	}
+
+	return found
+}
 
 // TestSurveyParts checks the order and the bounds of the parts. Those of the origins that the stream starts and ends with
 // come first, then those of the largest of the others. Parts with lower numbers than the first one count only when their
@@ -25,27 +59,24 @@ func TestSurveyParts(t *testing.T) {
 		ranges  [][2]int64
 		origins []int
 		// limit is the number of frames before the end of the stream.
-		limit   int64
-		crowded bool
+		limit int64
 		// want counts the frames before each part and before its end.
 		want [][2]int64
 	}{
-		"one":              {[][2]int64{{0, 50}}, []int{0}, 50, false, [][2]int64{{0, 50}}},
-		"foreign frames":   {[][2]int64{{0, 50}, {90, 95}, {55, 80}}, []int{0, 1, 0}, 80, false, [][2]int64{{0, 50}, {55, 80}, {50, 55}}},
-		"a jump":           {[][2]int64{{0, 50}, {90, 95}}, []int{0, 1}, 55, false, [][2]int64{{0, 50}, {50, 55}}},
-		"foreign in jumps": {[][2]int64{{0, 50}, {60, 70}, {90, 95}, {70, 80}, {99, 100}}, []int{0, 1, 2, 1, 3}, 76, false, [][2]int64{{0, 50}, {75, 76}, {50, 60}, {65, 75}, {60, 65}}},
-		"the larger first": {[][2]int64{{0, 50}, {90, 95}, {60, 70}, {99, 100}}, []int{0, 1, 2, 3}, 66, false, [][2]int64{{0, 50}, {65, 66}, {55, 65}, {50, 55}}},
-		"lower inside":     {[][2]int64{{100, 150}, {10, 20}, {160, 170}}, []int{0, 1, 0}, 70, false, [][2]int64{{0, 50}, {60, 70}}},
-		"lower, and more":  {[][2]int64{{100, 105}, {10, 50}, {110, 115}}, []int{0, 1, 2}, 50, false, [][2]int64{{0, 5}, {45, 50}, {5, 45}}},
-		"foreign after it": {[][2]int64{{0, 50}, {20, 25}, {90, 95}, {30, 35}}, []int{0, 1, 2, 3}, 60, false, [][2]int64{{0, 50}, {55, 60}, {50, 55}}},
-		"after the limit":  {[][2]int64{{0, 50}, {40, 45}}, []int{0, 1}, 50, false, [][2]int64{{0, 50}}},
-		"crowded":          {[][2]int64{{0, 50}, {90, 95}, {50, 80}}, []int{0, 1, 0}, 85, true, [][2]int64{{0, 50}, {50, 55}, {0, 85}}},
-		"crowded later":    {[][2]int64{{0, 50}, {90, 95}, {50, 80}}, []int{0, 1, 0}, 55, true, [][2]int64{{0, 50}, {50, 55}, {0, 55}}},
-		"only the last":    {[][2]int64{{0, 50}}, []int{0}, 50, true, [][2]int64{{0, 50}}},
+		"one":              {[][2]int64{{0, 50}}, []int{0}, 50, [][2]int64{{0, 50}}},
+		"foreign frames":   {[][2]int64{{0, 50}, {90, 95}, {55, 80}}, []int{0, 1, 0}, 80, [][2]int64{{0, 50}, {55, 80}, {50, 55}}},
+		"a jump":           {[][2]int64{{0, 50}, {90, 95}}, []int{0, 1}, 55, [][2]int64{{0, 50}, {50, 55}}},
+		"foreign in jumps": {[][2]int64{{0, 50}, {60, 70}, {90, 95}, {70, 80}, {99, 100}}, []int{0, 1, 2, 1, 3}, 76, [][2]int64{{0, 50}, {75, 76}, {50, 60}, {65, 75}, {60, 65}}},
+		"the larger first": {[][2]int64{{0, 50}, {90, 95}, {60, 70}, {99, 100}}, []int{0, 1, 2, 3}, 66, [][2]int64{{0, 50}, {65, 66}, {55, 65}, {50, 55}}},
+		"lower inside":     {[][2]int64{{100, 150}, {10, 20}, {160, 170}}, []int{0, 1, 0}, 70, [][2]int64{{0, 50}, {60, 70}}},
+		"lower, and more":  {[][2]int64{{100, 105}, {10, 50}, {110, 115}}, []int{0, 1, 2}, 50, [][2]int64{{0, 5}, {45, 50}, {5, 45}}},
+		"foreign after it": {[][2]int64{{0, 50}, {20, 25}, {90, 95}, {30, 35}}, []int{0, 1, 2, 3}, 60, [][2]int64{{0, 50}, {55, 60}, {50, 55}}},
+		"after the limit":  {[][2]int64{{0, 50}, {40, 45}}, []int{0, 1}, 50, [][2]int64{{0, 50}}},
+		"crowded":          {[][2]int64{{0, 50}, {90, 95}, {50, 80}}, []int{0, 1, 0}, 86, [][2]int64{{0, 50}, {50, 55}, {0, 86}}},
+		"crowded later":    {[][2]int64{{0, 50}, {90, 95}, {50, 80}}, []int{0, 1, 0}, 55, [][2]int64{{0, 50}, {50, 55}}},
+		"only the last":    {[][2]int64{{0, 50}}, []int{0}, 51, [][2]int64{{0, 51}}},
 	} {
 		found := surveyOf(test.origins, test.ranges...)
-		found.crowded = test.crowded
-
 		got := make([][2]int64, 0, len(test.want))
 		for _, each := range found.parts(place{offset: test.limit * frameBytes, sample: 100 * partBlock}, partBlock) {
 			require.Zero(t, each.low.offset%frameBytes, name)

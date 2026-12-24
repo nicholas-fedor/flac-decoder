@@ -42,25 +42,18 @@ const (
 	maxCompared = 8
 )
 
-// starts reports whether the number of the frame decoded last or the length in STREAMINFO shows that another stream
-// starts with that frame.
+// divides reports whether another stream can start with a frame.
+//
+// None does before the end that Open has found, nor inside the pages of one Ogg stream.
 //
 // Parameters:
 //   - low: the frame before it.
-//   - end: the index of the first sample after that frame.
+//   - next: the frame.
 //
 // Returns:
-//   - bool: whether one does.
-func (d *Decoder) starts(low mark, end int64) bool {
-	// No other stream starts before the end that Open has found. Foreign frames there can look like one.
-	if d.position.found > 0 || d.joined(low.offset, d.current) {
-		return false
-	}
-
-	// A stream seldom repeats its first frame. The length in STREAMINFO shows when it does.
-	first := d.position.last.Number == 0 && low.header.Number > 0 && !d.confirmed(d.limit.sample)
-
-	return first || d.confirmed(end)
+//   - bool: whether one can.
+func (d *Decoder) divides(low, next mark) bool {
+	return d.position.found == 0 && !d.joined(low.offset, next.offset)
 }
 
 // joined reports whether the pages of an Ogg file show that a frame belongs to the same stream as one before it.
@@ -145,6 +138,33 @@ func (d *Decoder) enter(ctx context.Context, row *stretch, sample int64) error {
 	return err
 }
 
+// holds reports whether the stream has already had a frame that comes where the numbers go down.
+//
+// Parameters:
+//   - ctx: cancels the search for the frame.
+//   - first: the first frame of the stream.
+//   - low: the last frame before that place.
+//   - next: the frame after it.
+//
+// Returns:
+//   - bool: whether a whole frame before that place has the same index.
+//   - error: a read or seek error, or the context's error.
+func (d *Decoder) holds(ctx context.Context, first, low, next mark) (bool, error) {
+	defer d.leave(d.limit, d.position)
+
+	var row stretch
+
+	row.first, row.step = first, d.position.step
+	row.add(low.header, low.offset)
+
+	err := d.enter(ctx, &row, next.sample)
+	if err != nil {
+		return false, err
+	}
+
+	return d.reach(ctx, next.sample)
+}
+
 // leave goes back to the start of the audio, to the limit of the stream and to what the numbers count there.
 //
 // Parameters:
@@ -219,6 +239,20 @@ func (d *Decoder) record(ctx context.Context, row *stretch) error {
 	}
 
 	return nil
+}
+
+// renews reports whether another stream can start with a frame because its number is 0 again.
+//
+// A stream seldom repeats its first frame.
+//
+// Parameters:
+//   - low: the frame before it.
+//   - next: the frame.
+//
+// Returns:
+//   - bool: whether one can.
+func (d *Decoder) renews(low, next mark) bool {
+	return next.header.Number == 0 && low.header.Number > 0 && d.divides(low, next)
 }
 
 // copied reports whether the marker that the unused bytes start with has the STREAMINFO of the stream itself after it.

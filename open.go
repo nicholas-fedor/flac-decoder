@@ -38,6 +38,7 @@ func (d *Decoder) readMetadata() error {
 	}
 
 	d.streamInfo, d.seekTable = blocks.StreamInfo, blocks.SeekTable
+	d.total = d.streamInfo.Samples
 
 	// The offsets in a seek table are those of a native stream.
 	if d.source.pages != nil {

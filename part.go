@@ -31,6 +31,19 @@ func (p *part) holds(at place) bool {
 	return p.low.offset <= at.offset && at.offset < p.high.offset
 }
 
+// hides reports whether frames that are not told apart come before an offset.
+//
+// They all come after the last stretch.
+//
+// Parameters:
+//   - limit: the offset.
+//
+// Returns:
+//   - bool: whether some do.
+func (s *survey) hides(limit int64) bool {
+	return s.stretches[len(s.stretches)-1].until < limit
+}
+
 // parts returns the parts of the file. Those that are most likely the stream's own come first.
 //
 // Parameters:
@@ -63,7 +76,7 @@ func (s *survey) parts(limit place, step int) []part {
 	}
 
 	// The frames that are not told apart can hold any other sample.
-	if s.crowded {
+	if s.hides(limit.offset) {
 		parts = append(parts, part{low: first, high: limit, before: first})
 	}
 
@@ -84,14 +97,14 @@ func (s *survey) rank(limit int64, step int) []int {
 	last, told := s.stretches[count-1].origin, s.stretches[:count]
 
 	// Beyond the limits of a survey, the last stretch holds all that is not told apart.
-	if s.crowded && count == len(s.stretches) {
+	if s.hides(limit) {
 		told = told[:count-1]
 	}
 
 	// The number of bytes that each origin takes.
 	sizes := make(map[int]int64, len(s.origins))
 	for _, each := range told {
-		sizes[each.origin] += min(each.until, limit) - each.first.offset
+		sizes[each.origin] += each.bytes()
 	}
 
 	order := make([]int, 0, len(told))

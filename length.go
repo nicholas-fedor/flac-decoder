@@ -42,19 +42,6 @@ func (m mark) counted(step int) place {
 	return place{offset: m.offset, sample: m.header.FirstSample(step)}
 }
 
-// confirmed reports whether the length in STREAMINFO ends at a sample.
-//
-// A length of 0 is an unknown one.
-//
-// Parameters:
-//   - end: the index of the first sample after the end.
-//
-// Returns:
-//   - bool: whether it does.
-func (d *Decoder) confirmed(end int64) bool {
-	return end > 0 && d.streamInfo.Samples == end
-}
-
 // follow finds the first whole frame between two offsets, unless its index or its number is not above that
 // of a frame before it.
 //
@@ -136,7 +123,7 @@ func (d *Decoder) measure(ctx context.Context, size int64) error {
 	// The first frame alone did not show what its number counts, but the ones since then can have.
 	first := mark{offset: d.first, sample: header.FirstSample(d.position.step), header: header}
 
-	return d.trim(ctx, first)
+	return d.trim(ctx, first, d.current)
 }
 
 // recount returns the frame decoded last, with the index of its first sample.

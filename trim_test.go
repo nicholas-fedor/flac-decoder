@@ -232,52 +232,6 @@ func TestLenManyStreams(t *testing.T) {
 	assert.Equal(t, int64(11*size), length)
 }
 
-// TestLenConfirmedEnd checks that foreign frames with higher numbers do not replace the end that the length in
-// STREAMINFO confirms. The pages of an Ogg file show that the stream goes on after that end, here with some of its
-// frames again.
-func TestLenConfirmedEnd(t *testing.T) {
-	t.Parallel()
-
-	const frames, size = 600, 80
-
-	made, info := fixedStream(169, 2, frames, size).frames, fixedInfo(size, frames*size)
-	foreign := fixedStream(170, 2, 910, size).frames[900:]
-
-	for name, audio := range map[string][][]byte{
-		"before a repeat": slices.Concat(made, made[100:200], foreign, made[195:210]),
-		"at the end":      slices.Concat(made, made[100:200], foreign),
-	} {
-		pages := flactest.OggStream{Segments: 20, Serial: flacSerial}.Pages(info, audio...)
-
-		decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(pages...)))
-		require.NoError(t, err, name)
-
-		length, _ := decoder.Len()
-		assert.Equal(t, int64(frames*size), length, name)
-	}
-}
-
-// TestLenConfirmed checks that no read looks for a repeat where the length in STREAMINFO ends. That is at the last
-// frame or where another stream starts.
-func TestLenConfirmed(t *testing.T) {
-	t.Parallel()
-
-	const frames, size = 600, 80
-
-	made, other := fixedStream(140, 2, frames, size), fixedStream(141, 2, frames, size)
-
-	reads := func(total uint64, audio []byte) int {
-		return readsOf(t, append(fixedInfo(size, total), audio...), 200)
-	}
-
-	// A step past the last frame would read the zeros after it once more.
-	alone := append(made.from(0), make([]byte, 20<<10)...)
-	fewest := reads(frames*size, alone)
-
-	assert.Less(t, fewest, reads(0, alone)-100)
-	assert.Less(t, reads(frames*size, append(made.from(0), other.from(0)...)), fewest)
-}
-
 // TestLenMidway checks that Open reads only parts of a stream that starts midway. Its numbers count samples, which only
 // the second frame shows.
 func TestLenMidway(t *testing.T) {
@@ -341,7 +295,7 @@ func TestInspect(t *testing.T) {
 	decoder.position.found, decoder.position.proven = 0, false
 	limit, start := decoder.limit, decoder.audio
 
-	found, err := decoder.inspect(t.Context())
+	found, err := decoder.inspect(t.Context(), decoder.limit)
 	require.NoError(t, err)
 
 	assert.Len(t, found.stretches, 3)

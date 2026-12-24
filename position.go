@@ -290,3 +290,15 @@ func (p *position) settle(header frame.Header) {
 
 	p.next = p.after(p.last)
 }
+
+// standAfter stands after a frame.
+//
+// Parameters:
+//   - header: the frame's header.
+//   - step: the number of samples that one step of its number stands for.
+func (p *position) standAfter(header frame.Header, step int) {
+	var none frame.Header
+
+	p.step = step
+	p.last, p.lost, p.next = header, none, p.after(header)
+}

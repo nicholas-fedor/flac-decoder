@@ -319,8 +319,8 @@ The numbers in one stream only go up. `Open` therefore looks for a frame with a 
 Another stream starts at that place for certain in these cases:
 
 - A marker comes there.
-- The number is 0 after one above 0, and the length in STREAMINFO does not end at the last frame of the file.
-- The length in STREAMINFO ends there.
+- STREAMINFO has no length, and the number is 0 after one above 0.
+- The frame before ends at the length in STREAMINFO, and the stream has already had the frame that comes next. When the stream still lacks that frame, the one before it is a foreign one that ends there by chance.
 
 `Open` then checks the part before that place in the same way, since the stream can end with a repeat. Such a repeat goes back over more frames than come after it, so the shorter steps near the end do not pass over it. The part needs no second check when the length in STREAMINFO ends there. After four such places, `Open` reads every header instead, as described below. No other stream starts inside the pages of one Ogg stream.
 
@@ -328,7 +328,7 @@ Another stream starts at that place for certain in these cases:
 
 The numbers can also go down inside a damaged stream. It can repeat some of its own frames, or hold foreign ones, as where a disk has written part of another file into it. Another stream can also lack its first frames. A few frames do not tell these cases apart.
 
-`Open` then reads every header once, up to where another stream starts for certain. This takes as long as reading the file, but only a damaged file needs it. It decodes only the frames whose number does not go on from the one before. The headers give stretches of frames in which the numbers go on. Each stretch is compared with those before it:
+`Open` then reads every header once, up to where another stream starts for certain. When STREAMINFO has a length but the stream does not end there, that length is wrong or the stream is cut. `Open` then starts the search again, as if STREAMINFO had none, and can need a second look at every header. Such a look takes as long as reading the file, but only a damaged file needs it. It decodes only the frames whose number does not go on from the one before. The headers give stretches of frames in which the numbers go on. Each stretch is compared with those before it:
 
 | Case | Meaning |
 | --- | --- |
@@ -352,9 +352,18 @@ A stretch after a jump can be the stream itself, which lacks a part there. It is
 
 A repeat can also go over a jump. The numbers then jump to the same frames again, which shows nothing new.
 
-The length is the highest end that the stream has. The end that the length in STREAMINFO confirms comes first, unless the numbers go on right after it. libFLAC takes a length that STREAMINFO lacks from the last frame of the file, which comes too early when the file ends with a repeat.
+The length is the highest end that the stream has, unless a stretch ends at the length in STREAMINFO. RFC 9639 defines that length as the number of samples in the stream, and libFLAC takes it as it is. The silence for damaged frames after a stretch can also lead up to it. The length proves nothing when the numbers go on right after it, or when they count something else than those of the first stretch.
 
-`Open` tells 256 stretches apart and decodes at most 4096 frames to find them. It compares the frames of at most 120 pairs. Most stretches in a damaged file share no numbers, so they need no comparison. Beyond these limits, the numbers are no guide. The last stretch then goes up to the end of the file, even when its own frames are foreign. Without the limits, a crafted file could cost many decodes for every frame.
+Foreign frames and other streams can end at that length too. The last stretch there that is not known to be foreign therefore counts. When there is none, a foreign one counts in these cases:
+
+- The stretches before it lack its first frame. Another stream mostly starts with numbers that the first one has had. Frames at the start of the audio are not lacking when `Read` gives silence for them.
+- It takes at least four times as many bytes as all frames from the origins before its own. The file then starts with foreign frames, and those of the stream itself look foreign.
+
+A stretch that ends at that length can be the only one that has had the frame that comes next. That shows no other stream when the stretch itself goes back and takes at most a quarter of the bytes before it, since it can then be a foreign one. `Open` then goes on.
+
+libFLAC takes a length that STREAMINFO lacks from the last frame of the file, which comes too early when the file ends with a repeat.
+
+`Open` tells 256 stretches apart. To find them, it passes at most 4096 places where the numbers do not go on, and decodes one or two frames at each. It compares the frames of at most 120 pairs. Most stretches in a damaged file share no numbers, so they need no comparison. Beyond these limits, the numbers are no guide. The last stretch then goes up to the end of the file, even when its own frames are foreign. It goes up to the length in STREAMINFO instead when the first look has found a frame that ends there. Without the limits, a crafted file could cost many decodes for every frame.
 
 #### Limits of the Length
 
@@ -364,7 +373,7 @@ The length ends too early in these cases when STREAMINFO has no right length. Th
 
 - The stream repeats its first frame.
 - Damage has changed the STREAMINFO in a copy of the start.
-- Foreign frames start at 0 or follow a marker.
+- Foreign frames start at 0 or follow a marker. After a marker, the length also ends too early when STREAMINFO has the right one but the file ends with a repeat.
 - The stream goes back right after foreign frames, and its number there is the next one after theirs.
 - The stream lacks some frames with nothing left of their bytes, and the file ends with frames that have numbers in that gap. They can be foreign or a repeat that stops there.
 
@@ -373,6 +382,12 @@ The length is too long in these cases:
 - The file ends with foreign frames that have higher numbers, or the stream goes back after them and does not get as far as before. It looks the same as a stream that lacks a part.
 - Neither the marker of the other stream nor its first eight frames prove anything. They can be the same silence in both streams. The first stream can also lack the frames in their place. The length is then that of the longer stream.
 - The other stream lacks a part with nothing left of its bytes. Its frames before that part then look like foreign ones that took the place of frames of the first stream.
+
+A right length in STREAMINFO does not help in these cases:
+
+- The stream is cut to a quarter or less, and another one that has exactly that length follows without a marker. The length is then that of the other stream.
+- The stream lacks some frames with nothing left of their bytes, and another one that has exactly that length follows without a marker. The first frame of the other one is in that gap. The length is right, but the stream seems to end after the other one. A seek can then lead into the other one.
+- Foreign frames end at that length by chance, and the stream goes back after them to frames that it has had. The length is right, but the stream seems to end after the foreign frames. A seek to a frame that comes later then gives silence.
 
 The length can be wrong in both directions when the stream lacks a part with nothing left of its bytes and the file also holds foreign frames. Nothing then tells for certain whether the numbers jump to frames of the stream.
 
@@ -405,7 +420,7 @@ The search relies on numbers that go up, and foreign frames break that. RFC 9639
 - They go ahead there, and fewer than half of the bytes are left that the missing frames would take. Each counts as large as the smaller of the two frames around them. One frame can be gone without a trace.
 - The frame with the sample has another block size than the stream, although its numbers count frames and it is not the last one.
 
-The decoder then goes through every header once, as `Open` does for a [length that the numbers leave open](#repeats-and-foreign-frames), and starts the search again. A frame with the number 0 does not stop it there, since `Open` has found the end of the stream by then. This takes as long as reading the file. It keeps the stretches that it finds, and so does `Open` when it has gone through the headers already. Later seeks need no second look. A file whose frames were damaged in place needs none at all, since their bytes are still there.
+The decoder then goes through every header once, as `Open` does for a [length that the numbers leave open](#repeats-and-foreign-frames), and starts the search again. It goes up to the end that `Open` has found, whatever looks like the start of another stream before it. This takes as long as reading the file. It keeps the stretches that it finds, and so does `Open` when it has gone through the headers already. Later seeks need no second look. A file whose frames were damaged in place needs none at all, since their bytes are still there.
 
 In one stretch the numbers only go up, so each search keeps to one stretch. More than one can hold the sample:
 

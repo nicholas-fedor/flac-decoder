@@ -24,9 +24,14 @@ type survey struct {
 	stretches []stretch
 	// origins are their origins, in the order of the file too.
 	origins []origin
+	// total is the length in STREAMINFO, or 0 when it is unknown. No stretch ends at 0.
+	total int64
+	// start is the index of the first sample of the audio. It is below that of the first stretch when silence stands
+	// for frames before that one.
+	start int64
 	// compared is the number of pairs whose frames have been compared.
 	compared int
-	// crowded reports whether the file has more stretches than are told apart. The last one then goes up to the end.
+	// crowded reports whether the file has more stretches than are told apart.
 	crowded bool
 }
 
@@ -63,20 +68,27 @@ func (s *survey) assign(at, index int) {
 
 // cut makes the last stretch go up to the limit, since what comes after it is not told apart.
 //
-// Foreign frames say nothing about what comes after them, so the stream itself goes on there.
+// The stream itself goes on after foreign frames, since those say nothing about what comes after them. It also goes on
+// after frames past a limit that the length in STREAMINFO confirms. A stretch that ends at that length keeps its end,
+// unless the limit is there too.
 //
 // Parameters:
 //   - limit: the end of the stream.
 func (s *survey) cut(limit place) {
-	at := len(s.stretches) - 1
+	at, confirmed := len(s.stretches)-1, limit.sample == s.total
 	last := &s.stretches[at]
-	index, owned := last.origin, s.owns(last.origin)
 
-	if !owned {
-		index = 0
+	if s.completes(last, nil) && !confirmed {
+		return
 	}
 
-	if !owned || limit.sample > last.next {
+	index, moves := last.origin, limit.sample >= last.next
+
+	if !s.owns(index) || confirmed && !moves {
+		index, moves = 0, true
+	}
+
+	if moves {
 		last.end, last.next = limit, limit.sample
 	}
 
@@ -85,20 +97,13 @@ func (s *survey) cut(limit place) {
 
 // end returns the stretch that the stream ends with.
 //
-// It is the last one with the highest number, unless the length in STREAMINFO confirms the end of another one. That
-// proves nothing when the numbers go on after it.
-//
-// Parameters:
-//   - total: the length in STREAMINFO, or 0 when it is unknown.
+// It is the last one with the highest number, unless the length in STREAMINFO confirms the end of another one.
 //
 // Returns:
 //   - stretch: the stretch.
-func (s *survey) end(total int64) stretch {
-	for at, each := range slices.Backward(s.stretches) {
-		goesOn := at+1 < len(s.stretches) && s.stretches[at+1].first.sample == each.next
-		if total > 0 && each.end.sample == total && !s.origins[each.origin].foreign && !goesOn {
-			return each
-		}
+func (s *survey) end() stretch {
+	if row := s.completed(); row != nil {
+		return *row
 	}
 
 	highest := s.stretches[s.origins[0].top]
@@ -235,7 +240,7 @@ func (s *survey) source(at int) int {
 		// stream goes on after foreign frames.
 		for _, each := range s.stretches[index+1 : at] {
 			if each.origin == before.origin || s.resumes(&each, before.origin) {
-				lost -= each.end.offset - each.first.offset
+				lost -= each.bytes()
 			}
 		}
 

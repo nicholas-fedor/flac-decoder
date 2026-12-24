@@ -63,6 +63,7 @@ func TestLenOtherAudio(t *testing.T) {
 		"both are silent for too long": {after(0, 9, first), after(1, 9, other), 0, 700 * size},
 		"the total shows it then":      {after(0, 9, first), after(1, 9, other), frames * size, frames * size},
 		"and the number 0 too":         {after(0, 9, first), after(0, 9, other), 0, frames * size},
+		"and with a wrong total":       {after(0, 9, first), after(0, 9, other), 500 * size, frames * size},
 		"repeat of the first ones":     {first.from(0), first.from(0), frames * size, frames * size},
 		"repeat of silence":            {after(0, 3, first), after(0, 3, first), frames * size, frames * size},
 	} {
@@ -74,7 +75,8 @@ func TestLenOtherAudio(t *testing.T) {
 	}
 }
 
-// TestLenFailure checks that a read that fails once always gives an error, whichever read it is.
+// TestLenFailure checks that a read that fails once always gives an error, whichever read it is and whether STREAMINFO
+// has the length or not.
 func TestLenFailure(t *testing.T) {
 	t.Parallel()
 
@@ -92,35 +94,38 @@ func TestLenFailure(t *testing.T) {
 		"repeat":          append(slices.Concat(first.frames[:200]...), first.from(150)...),
 		"foreign frames":  slices.Concat(back, first.from(10)),
 		"those and other": slices.Concat(back, first.from(10), other.from(7)),
+		"foreign end":     slices.Concat(slices.Concat(first.frames[:250]...), noise(173, 2, size, 16).frame(frames-1), first.from(250), first.frames[10]),
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+		for _, total := range []uint64{0, frames * size} {
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
 
-			file := append(fixedInfo(size, 0), audio...)
-			failed := 0
+				file := append(fixedInfo(size, total), audio...)
+				failed := 0
 
-			for left := 1; ; left++ {
-				input := &hiccupFile{Reader: bytes.NewReader(file), left: left, size: 400}
+				for left := 1; ; left++ {
+					input := &hiccupFile{Reader: bytes.NewReader(file), left: left, size: 400}
 
-				decoder, err := Open(t.Context(), input)
-				if err != nil {
-					require.ErrorIs(t, err, errBroken)
+					decoder, err := Open(t.Context(), input)
+					if err != nil {
+						require.ErrorIs(t, err, errBroken)
 
-					failed++
+						failed++
 
-					continue
+						continue
+					}
+
+					require.Positive(t, input.left, "read %d failed without an error", left)
+
+					length, _ := decoder.Len()
+					require.Equal(t, int64(frames*size), length)
+
+					break
 				}
 
-				require.Positive(t, input.left, "read %d failed without an error", left)
-
-				length, _ := decoder.Len()
-				require.Equal(t, int64(frames*size), length)
-
-				break
-			}
-
-			assert.Greater(t, failed, 10)
-		})
+				assert.Greater(t, failed, 10)
+			})
+		}
 	}
 }
 
@@ -191,23 +196,10 @@ func TestCompare(t *testing.T) {
 
 		decoder.limit = place{offset: unknown, sample: unknown}
 
-		var rows []stretch
+		found, err := decoder.stretches(t.Context())
+		require.NoError(t, err)
 
-		decoder.moveTo(decoder.audio)
-
-		for decoder.end == nil {
-			var row stretch
-
-			row, err = decoder.begin(t.Context())
-			require.NoError(t, err)
-
-			if decoder.end == nil {
-				require.NoError(t, decoder.extend(t.Context(), &row))
-
-				rows = append(rows, row)
-			}
-		}
-
+		rows := found.stretches
 		require.GreaterOrEqual(t, len(rows), 4, name)
 
 		shown, err := decoder.compare(t.Context(), &rows[len(rows)-1], &rows[1])

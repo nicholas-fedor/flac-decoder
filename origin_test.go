@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/nicholas-fedor/flac-decoder/frame"
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
@@ -223,38 +222,6 @@ func TestLenRepeatJump(t *testing.T) {
 	}
 }
 
-// surveyOf returns a survey of stretches whose frames all have 80 samples and 100 bytes.
-//
-// Parameters:
-//   - origins: the index of the origin of each stretch. Those after the last index have none yet.
-//   - ranges: the first number of each stretch and the one after its last. No bytes lie between two stretches.
-//
-// Returns:
-//   - *survey: the survey.
-func surveyOf(origins []int, ranges ...[2]int64) *survey {
-	found := &survey{stretches: nil, origins: []origin{{}}}
-
-	var offset int64
-
-	for _, each := range ranges {
-		headers := make([]frame.Header, 0, each[1]-each[0])
-		for number := each[0]; number < each[1]; number++ {
-			headers = append(headers, numbered(number, 80, false))
-		}
-
-		row := rowOf(offset, 80, headers...)
-		offset = row.end.offset
-
-		found.stretches = append(found.stretches, row)
-	}
-
-	for at := 1; at < len(origins); at++ {
-		found.assign(at, origins[at])
-	}
-
-	return found
-}
-
 // TestSurveyAssign checks what an origin takes over from a stretch.
 func TestSurveyAssign(t *testing.T) {
 	t.Parallel()
@@ -271,6 +238,37 @@ func TestSurveyAssign(t *testing.T) {
 		assert.Equal(t, test.index, found.stretches[at].origin, "stretch %d", at)
 		assert.Equal(t, test.top, got.top, "stretch %d", at)
 		assert.Equal(t, int64(test.since)*80, got.since, "stretch %d", at)
+	}
+}
+
+// TestSurveyCut checks how far the last stretch goes when frames after it are not told apart.
+func TestSurveyCut(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		// total is the length in STREAMINFO, and limit is where the file ends, both in frames.
+		total, limit int64
+		// foreign reports whether the last stretch is, and moved whether it goes up to that end.
+		foreign, moved bool
+	}{
+		"higher":                      {0, 120, false, true},
+		"as high":                     {0, 100, false, true},
+		"lower":                       {0, 60, false, false},
+		"lower after foreign frames":  {0, 60, true, true},
+		"at the length":               {100, 60, true, false},
+		"at the length, and so is it": {100, 100, true, true},
+		"past the length":             {60, 60, false, true},
+	} {
+		found := surveyOf([]int{0, 1}, [2]int64{0, 50}, [2]int64{40, 100})
+		found.total, found.origins[1].foreign = test.total*partBlock, test.foreign
+
+		limit, last := place{offset: 900 * frameBytes, sample: test.limit * partBlock}, &found.stretches[1]
+
+		found.cut(limit)
+
+		// The stream itself goes on after foreign frames and those past the length.
+		assert.Equal(t, test.moved, last.end == limit, name)
+		assert.Equal(t, test.moved && (test.foreign || test.total > 0), last.origin == 0, name)
 	}
 }
 

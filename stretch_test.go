@@ -40,6 +40,23 @@ func rowOf(offset int64, step int, headers ...frame.Header) stretch {
 	return row
 }
 
+// thin returns so many frames of a stream, with two missing after each.
+//
+// Parameters:
+//   - frames: the frames of the stream.
+//   - count: how many.
+//
+// Returns:
+//   - [][]byte: the frames that are left.
+func thin(frames [][]byte, count int) [][]byte {
+	kept := make([][]byte, 0, count)
+	for at := range count {
+		kept = append(kept, frames[3*at])
+	}
+
+	return kept
+}
+
 // TestStretchCount checks what the header right after the first frame of a stretch shows about their numbers.
 func TestStretchCount(t *testing.T) {
 	t.Parallel()
@@ -158,6 +175,41 @@ func TestStretchMeets(t *testing.T) {
 	}
 }
 
+// TestStretches checks where stretches start and end, and what their numbers count. The silence for damaged frames counts
+// only where the numbers go down.
+func TestStretches(t *testing.T) {
+	t.Parallel()
+
+	const size = 80
+
+	made := fixedStream(181, 2, 60, size)
+	part := func(from, to int) []byte { return slices.Concat(made.frames[from:to]...) }
+
+	// lost returns a frame of which nothing is left, and the damaged one after it.
+	lost := func(at int) []byte { return append(make([]byte, len(made.frames[at])), damaged(made.frames[at+1])...) }
+
+	// Two foreign frames, whose numbers count samples.
+	counted := append(noise(182, 2, size, 16).frame(900*size), noise(183, 2, size, 16).frame(901*size)...)
+
+	audio := slices.Concat(part(0, 20), lost(20), part(5, 10), lost(10), part(30, 31), counted, part(30, 31), part(2, 4))
+
+	decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, 0), audio...)))
+	require.NoError(t, err)
+
+	decoder.limit = place{offset: unknown, sample: unknown}
+
+	found, err := decoder.stretches(t.Context())
+	require.NoError(t, err)
+
+	got := make([][3]int64, 0, 6)
+	for _, each := range found.stretches {
+		got = append(got, [3]int64{each.first.sample / size, each.end.sample / size, int64(each.step)})
+	}
+
+	want := [][3]int64{{0, 22, size}, {5, 10, size}, {30, 31, size}, {900, 902, 1}, {30, 31, size}, {2, 4, size}}
+	assert.Equal(t, want, got)
+}
+
 // TestInspectCrowded checks what is left of the stretches after the last comparison. Numbers that count something else
 // need none.
 func TestInspectCrowded(t *testing.T) {
@@ -188,7 +240,7 @@ func TestInspectCrowded(t *testing.T) {
 		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(80, 0), slices.Concat(test.audio...)...)))
 		require.NoError(t, err, name)
 
-		found, err := decoder.inspect(t.Context())
+		found, err := decoder.inspect(t.Context(), decoder.limit)
 		require.NoError(t, err, name)
 
 		last := found.stretches[len(found.stretches)-1]
@@ -256,16 +308,6 @@ func TestLenCrowded(t *testing.T) {
 	// again returns the start of the stream with a frame of it again so many times. Each needs a comparison.
 	again := func(times int) [][]byte { return slices.Concat(made[:300], slices.Repeat(made[5:6], times)) }
 
-	// thin returns so many frames of the stream, with two missing after each.
-	thin := func(count int) [][]byte {
-		kept := make([][]byte, 0, count)
-		for at := range count {
-			kept = append(kept, made[3*at])
-		}
-
-		return kept
-	}
-
 	for name, test := range map[string]struct {
 		audio [][]byte
 		want  int64
@@ -273,15 +315,19 @@ func TestLenCrowded(t *testing.T) {
 		"the last comparison finds the highest": {slices.Concat(again(119), made[250:], repeat), frames},
 		"it comes after the last comparison":    {slices.Concat(again(120), made[250:], repeat), 300},
 		"the last goes up to the end":           {slices.Concat(again(140), made[250:]), frames},
-		"the last stretch is the highest":       {slices.Concat(thin(255), made[800:], repeat), frames},
-		"the highest comes after the last":      {slices.Concat(thin(256), made[800:], repeat), 766},
-		"after it, up to the end":               {slices.Concat(thin(256), made[800:]), frames},
+		"the last stretch is the highest":       {slices.Concat(thin(made, 255), made[800:], repeat), frames},
+		"the highest comes after the last":      {slices.Concat(thin(made, 256), made[800:], repeat), 766},
+		"after it, up to the end":               {slices.Concat(thin(made, 256), made[800:]), frames},
+		"another stream after the last":         {slices.Concat(thin(made, 280), made[850:], fixedStream(179, 2, 1200, size).frames), frames},
 	} {
-		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, 0), slices.Concat(test.audio...)...)))
-		require.NoError(t, err, name)
+		// A length that no frame ends at changes nothing.
+		for _, total := range []uint64{0, 1500 * size} {
+			decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, total), slices.Concat(test.audio...)...)))
+			require.NoError(t, err, name)
 
-		length, _ := decoder.Len()
-		assert.Equal(t, test.want*size, length, name)
+			length, _ := decoder.Len()
+			assert.Equal(t, test.want*size, length, name)
+		}
 	}
 }
 

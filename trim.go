@@ -110,13 +110,14 @@ func (d *Decoder) close(ctx context.Context, row *stretch) error {
 //
 // Parameters:
 //   - ctx: cancels the search for the frame.
+//   - first: the first frame of the stream.
 //   - low: the last frame before that place.
 //
 // Returns:
 //   - place: where that last frame ends, and the index of the first sample after it.
 //   - bool: whether another stream starts for certain.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) cross(ctx context.Context, low mark) (place, bool, error) {
+func (d *Decoder) cross(ctx context.Context, first, low mark) (place, bool, error) {
 	d.moveTo(low.place)
 
 	err := d.nextFrame(ctx, unknown)
@@ -127,30 +128,45 @@ func (d *Decoder) cross(ctx context.Context, low mark) (place, bool, error) {
 	}
 
 	err = d.nextFrame(ctx, unknown)
-	end.sample = d.position.next
 
 	// The decoder stays before a frame whose number goes back. It takes one whose number goes up.
 	if err != nil || len(d.block.channels) > 0 {
 		return end, false, err
 	}
 
+	end.sample = d.position.next
+
 	err = d.nextFrame(ctx, unknown)
 
-	return end, d.end != nil || d.starts(low, end.sample), err
+	next := mark{place: d.here(), header: d.position.last}
+
+	switch {
+	case err != nil || d.end != nil:
+		return end, d.end != nil, err
+	case d.confirmed(end.sample) && d.divides(low, next):
+		// Frames that end at that length are foreign when the stream goes on with one that it still lacks.
+		held, err := d.holds(ctx, first, low, next)
+
+		return end, held, err
+	default:
+		return end, d.total == 0 && d.renews(low, next), nil
+	}
 }
 
 // inspect goes through every header up to the limit. The decoder then stands at the start of the audio.
 //
 // Parameters:
 //   - ctx: cancels the search for the headers and for the frames to compare.
+//   - end: where the stream seems to end. The limit moves there when it is at the length in STREAMINFO and the frames
+//     before it are not all told apart.
 //
 // Returns:
 //   - survey: what the headers show.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) inspect(ctx context.Context) (survey, error) {
-	limit := d.limit
+func (d *Decoder) inspect(ctx context.Context, end place) (survey, error) {
+	limit, before := d.limit, d.position
 
-	defer d.leave(limit, d.position)
+	defer func() { d.leave(limit, before) }()
 
 	found, err := d.stretches(ctx)
 	if err != nil {
@@ -165,10 +181,54 @@ func (d *Decoder) inspect(ctx context.Context) (survey, error) {
 	}
 
 	if found.crowded {
+		// The first look can have found the end among the frames that are not told apart.
+		if found.hides(end.offset) && d.confirmed(end.sample) {
+			limit = end
+		}
+
 		found.cut(limit)
 	}
 
 	return found, nil
+}
+
+// look looks at a few frames for the end of the stream. It moves the limit back to each place where another stream
+// starts for certain.
+//
+// Parameters:
+//   - ctx: cancels the search for the frames.
+//   - first: the first frame of the stream.
+//   - last: where the last frame of the file starts.
+//
+// Returns:
+//   - place: the end of the frame before the last place where the numbers go down.
+//   - bool: whether the limit is the end of the stream. Otherwise only a look at every header can tell.
+//   - error: a read or seek error, or the context's error.
+func (d *Decoder) look(ctx context.Context, first mark, last int64) (place, bool, error) {
+	var end place
+
+	for range maxStarts {
+		low, err := d.climb(ctx, first, last)
+		if err != nil || low.offset == last {
+			return end, err == nil, err
+		}
+
+		var starts bool
+
+		end, starts, err = d.cross(ctx, first, low)
+		if err != nil || !starts {
+			return end, false, err
+		}
+
+		d.limit, last = end, low.offset
+
+		// No repeat comes before an end that the length in STREAMINFO confirms.
+		if d.confirmed(end.sample) {
+			return end, true, nil
+		}
+	}
+
+	return end, false, nil
 }
 
 // match compares the frames of a stretch with those that earlier ones have with the same numbers. Two origins become
@@ -261,46 +321,36 @@ func (d *Decoder) trace(ctx context.Context, found *survey, at int) error {
 // file. That frame can belong to another stream, or it can repeat an earlier one.
 //
 // In most files, a few frames show that the numbers go up to the end or that another stream starts. Where the numbers
-// go down for another reason, it takes every header.
+// go down for another reason, it takes every header. When the stream then does not end at the length in STREAMINFO,
+// that length is wrong or the stream is cut. The search starts again without it.
 //
 // Parameters:
 //   - ctx: cancels the search for the end.
 //   - first: the first frame of the stream.
+//   - last: where the last frame of the file starts.
 //
 // Returns:
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) trim(ctx context.Context, first mark) error {
-	last := d.current
+func (d *Decoder) trim(ctx context.Context, first mark, last int64) error {
+	limit := d.limit
 
-	for range maxStarts {
-		low, err := d.climb(ctx, first, last)
-		if err != nil || low.offset == last {
-			return err
-		}
-
-		end, starts, err := d.cross(ctx, low)
-		if err != nil {
-			return err
-		}
-
-		if !starts {
-			break
-		}
-
-		d.limit, last = end, low.offset
-
-		// No repeat comes before an end that the length in STREAMINFO confirms.
-		if d.confirmed(end.sample) {
-			return nil
-		}
+	end, certain, err := d.look(ctx, first, last)
+	if err != nil || certain {
+		return err
 	}
 
-	found, err := d.inspect(ctx)
+	found, err := d.inspect(ctx, end)
 	if err != nil {
 		return err
 	}
 
-	row := found.end(d.streamInfo.Samples)
+	if d.total > 0 && found.completed() == nil {
+		d.total, d.limit = 0, limit
+
+		return d.trim(ctx, first, last)
+	}
+
+	row := found.end()
 	if row.end != d.limit {
 		err = d.close(ctx, &row)
 	}

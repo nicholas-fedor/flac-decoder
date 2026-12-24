@@ -26,7 +26,7 @@ func (d *Decoder) find(ctx context.Context, sample int64) error {
 
 	d.stats, d.position.followed = stats, followed
 
-	found, err := d.inspect(ctx)
+	found, err := d.inspect(ctx, d.limit)
 	if err != nil {
 		return err
 	}

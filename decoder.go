@@ -46,6 +46,9 @@ type Decoder struct {
 	// limit is the end of the stream that the file starts with, or the zero place for a stream that cannot
 	// seek.
 	limit place
+	// total is the length in STREAMINFO. It is 0 when that is unknown, or when the headers of all frames have shown
+	// that the stream does not end there.
+	total int64
 	// first is the offset of the first whole frame, from which seek points count.
 	first int64
 	// current is the offset of the frame decoded last, or where the decoder moved since.
