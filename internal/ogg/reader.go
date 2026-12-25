@@ -27,8 +27,6 @@ type Reader struct {
 	links links
 	// pages cuts the Ogg stream into its pages.
 	pages pages
-	// from is the offset of the last move. Bytes before it are left out.
-	from int64
 	// loose reports whether the last part was outside the pages.
 	loose bool
 }
@@ -46,29 +44,32 @@ type Reader struct {
 //   - *Reader: the reader.
 func NewReader(source io.Reader, head []byte, offset int64, holds func(data []byte) bool) *Reader {
 	return &Reader{
-		rest:  nil,
-		links: links{current: nil, last: nil, met: nil, count: 0, opening: false},
+		rest: nil,
+		links: links{
+			current: nil, ending: ending{last: nil, bound: 0}, met: nil, from: offset, count: 0, opening: false,
+		},
 		pages: pages{
 			source: source, buffer: bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), source), bufferSize),
 			holds: holds, offset: offset, checked: 0, used: 0, mirror: [mirrorSize]byte{},
 		},
-		from:  offset,
 		loose: false,
 	}
 }
 
-// Confine makes the FLAC stream end where the link around an offset ends. It does nothing when that link has no FLAC
-// stream, as when the bytes there follow the pages of other streams.
+// Confine makes the FLAC stream end where the link around an offset ends, or a later one that repeats it. It does
+// nothing when that link has no FLAC stream, as when the bytes there follow the pages of other streams.
 //
 // Parameters:
 //   - offset: the offset in the file of a byte that the reader has given.
 func (r *Reader) Confine(offset int64) {
 	if around := r.links.at(offset); around != nil && around.found {
-		r.links.last = around
+		r.links.ending = ending{last: around, bound: 0}
+		r.links.ending.limit(around)
 	}
 }
 
-// Joins reports whether two bytes are in the pages of the same link, as far as the reader has met them.
+// Joins reports whether two bytes are in the pages of the same link, as far as the reader has met them. When the first
+// page of the stream comes again between them, they are not.
 //
 // Bytes after the last intact page of a link can belong to another stream, as where a native file follows an Ogg file.
 //
@@ -81,7 +82,8 @@ func (r *Reader) Confine(offset int64) {
 func (r *Reader) Joins(before, after int64) bool {
 	joined := r.links.at(before)
 
-	return joined != nil && after < joined.end
+	// The end of a link can lie past the start of a later one that the reader has met since.
+	return joined != nil && after < joined.end && r.links.at(after) == joined
 }
 
 // Metadata reads the next part of the metadata of the FLAC stream that the file starts with.
@@ -129,7 +131,7 @@ func (r *Reader) Metadata() (Part, error) {
 func (r *Reader) MoveTo(offset int64) int64 {
 	start := max(offset-maxPageSize+1, 0)
 
-	r.from, r.rest = offset, nil
+	r.rest = nil
 
 	r.pages.moveTo(start)
 	r.links.move(offset)
@@ -190,9 +192,9 @@ func (r *Reader) Read(dst []byte) (int, error) {
 	return count, nil
 }
 
-// Release undoes Confine, so that the FLAC stream goes on in the next link.
+// Release undoes Confine, so that the reader goes on into the next FLAC stream.
 func (r *Reader) Release() {
-	r.links.last = nil
+	r.links.ending = ending{last: nil, bound: 0}
 }
 
 // look returns the next page and the part of the FLAC stream in it. The page stays the next one until its bytes are
@@ -207,7 +209,7 @@ func (r *Reader) look() (page, Part, error) {
 
 	next, err := r.pages.next()
 
-	if err != nil || next.end <= r.from {
+	if err != nil || next.end <= r.links.from {
 		return next, none, err
 	}
 
@@ -218,7 +220,7 @@ func (r *Reader) look() (page, Part, error) {
 
 	data := next.audio()
 
-	data = data[max(int64(len(data))-(next.end-r.from), 0):]
+	data = data[max(int64(len(data))-(next.end-r.links.from), 0):]
 
 	return next, Part{Data: data, Offset: next.end - int64(len(data))}, nil
 }

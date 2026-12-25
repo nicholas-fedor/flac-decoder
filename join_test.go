@@ -360,3 +360,31 @@ func TestReadIntoHidden(t *testing.T) {
 		assert.Equal(t, int64(frames*size), decoder.Position())
 	}
 }
+
+// TestJoinedAgain checks an Ogg file whose first pages come again. The audio tells whether that is the same stream,
+// which then goes on to its end, or another one with the same number.
+func TestJoinedAgain(t *testing.T) {
+	t.Parallel()
+
+	const size, count = 80, 200
+
+	stream, other := fixedStream(221, 2, count, size), fixedStream(222, 2, 2*count, size)
+
+	for name, total := range map[string]uint64{"right": count, "unknown": 0, "too low": count / 2, "too high": 2 * count} {
+		head := fixedInfo(size, total*size)
+		pages := flactest.OggStream{Segments: 6, Serial: flacSerial}.Pages(head, stream.frames...)
+		later := flactest.OggStream{Segments: 6, Serial: flacSerial}.Pages(head, other.frames...)
+
+		for _, file := range [][][]byte{slices.Concat(pages[:20], pages), slices.Concat(pages, later)} {
+			decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(file...)))
+			require.NoError(t, err)
+
+			length, _ := decoder.Len()
+			assert.Equal(t, int64(count*size), length, name)
+			require.NoError(t, decoder.Seek(t.Context(), length/2), name)
+
+			got := play(t, decoder).samples
+			assert.True(t, slices.Equal(stream.samples[count*size:], got[:count*size]), name)
+		}
+	}
+}

@@ -37,6 +37,9 @@ const (
 // first is the body of the first page of a FLAC stream.
 const first = mapping + "\x00\x00\x00" + marker + "info"
 
+// audio is the body of a page that starts with a frame.
+const audio = "\xff\xf8"
+
 // madeFile is an Ogg file, along with which of its bytes belong to the FLAC stream.
 type madeFile struct {
 	// data holds the bytes of the file.
@@ -82,12 +85,12 @@ func (m *madeFile) give(data string) {
 // add adds a page. The bytes of its body after the given number belong to the FLAC stream.
 func (m *madeFile) add(serial uint32, flags byte, body string, skipped int) {
 	whole := flactest.OggPacket(serial, flags, body)
-	audio := len(body) - skipped
+	given := len(body) - skipped
 
 	m.starts = append(m.starts, int64(len(m.data)))
-	m.data = append(m.data, whole[:len(whole)-audio]...)
+	m.data = append(m.data, whole[:len(whole)-given]...)
 
-	m.give(string(whole[len(whole)-audio:]))
+	m.give(string(whole[len(whole)-given:]))
 }
 
 // other adds a page of another stream.
@@ -215,4 +218,14 @@ func takes(t *testing.T, met *links, next page) bool {
 	require.NoError(t, err)
 
 	return ours
+}
+
+// confine makes the FLAC stream end with the link around an offset.
+func confine(met *links, offset int64) {
+	reader := new(Reader)
+	reader.links = *met
+
+	reader.Confine(offset)
+
+	met.ending = reader.links.ending
 }

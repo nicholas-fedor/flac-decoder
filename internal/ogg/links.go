@@ -13,10 +13,12 @@ import (
 type links struct {
 	// current is the link that the reader is in, or nil when the next page starts one.
 	current *link
-	// last is the link that the FLAC stream ends with, or nil when it goes on in the next one.
-	last *link
+	// ending tells where the FLAC stream ends.
+	ending ending
 	// met holds the links that the reader has met, in the order of the file.
 	met []*link
+	// from is the offset of the last move, or where the reader started. Bytes before it are left out.
+	from int64
 	// count is the number of streams that the links hold.
 	count int
 	// opening reports whether every page since the start of the current link was the first one of a stream, with no
@@ -44,40 +46,6 @@ func (l *links) at(offset int64) *link {
 	return l.met[after-1]
 }
 
-// doubts reports whether a page seems to be in a later link. That is only so after a move. The start of the later link
-// then lies where the reader has not been.
-//
-// An intact page of a stream that the link does not hold shows it. When the start of the link is missing, the link
-// holds no streams, so such a page shows nothing. The number of the FLAC stream can also be missing, or come from a
-// damaged page and be wrong. Only the pages in between can then show which link the page is in.
-//
-// Parameters:
-//   - next: the page.
-//
-// Returns:
-//   - bool: whether it does.
-func (l *links) doubts(next page) bool {
-	current := l.current
-
-	if !next.intact || current.confirms(next) {
-		return false
-	}
-
-	return len(current.streams) > 0 || !current.proven
-}
-
-// ended reports whether a page shows that the FLAC stream has ended, which can only be when it has a last link. A later
-// link shows it, and so does a page that seems to be in one.
-//
-// Parameters:
-//   - next: the page.
-//
-// Returns:
-//   - bool: whether it does.
-func (l *links) ended(next page) bool {
-	return l.last != nil && (l.current.start > l.last.start || l.doubts(next))
-}
-
 // enter finds out whether a page starts a link.
 //
 // All streams of a link start before any of them goes on, so their first pages follow each other. A first page that
@@ -97,7 +65,7 @@ func (l *links) enter(next page) {
 			l.open(start)
 		}
 
-		l.opening = false
+		l.settle()
 
 		return
 	}
@@ -136,7 +104,7 @@ func (l *links) lacks(next page) bool {
 //   - bool: whether they do.
 //   - error: [io.EOF] when the stream has ended before them.
 func (l *links) meet(next page) (bool, error) {
-	if l.last != nil && l.last.past(next) {
+	if l.ending.past(l.current, next) {
 		return false, io.EOF
 	}
 
@@ -147,14 +115,16 @@ func (l *links) meet(next page) (bool, error) {
 	}
 
 	l.enter(next)
+	l.current.choose(next)
 
-	if l.ended(next) {
+	if l.ending.reached(l.current, next) {
 		return false, io.EOF
 	}
 
-	taken := l.takes(next)
+	taken := l.current.takes(next)
 
 	l.place(next)
+	l.ending.limit(l.current)
 
 	return taken, nil
 }
@@ -164,7 +134,7 @@ func (l *links) meet(next page) (bool, error) {
 // Parameters:
 //   - offset: the offset in the file.
 func (l *links) move(offset int64) {
-	l.current, l.opening = l.at(offset), false
+	l.current, l.from, l.opening = l.at(offset), offset, false
 }
 
 // open goes to the link that starts at an offset.
@@ -179,7 +149,7 @@ func (l *links) open(start int64) {
 	} else {
 		l.current = &link{
 			streams: map[uint32]bool{}, start: start, body: start, end: start, reach: start, closed: 0, serial: 0,
-			found: false, proven: false,
+			found: false, passed: false, proven: false,
 		}
 
 		if len(l.met) < maxMet {
@@ -200,10 +170,13 @@ func (l *links) pass(next page) {
 		l.current.reach = max(l.current.reach, next.end)
 	}
 
-	l.opening = l.opening && !next.starts()
+	if next.starts() {
+		l.settle()
+	}
 }
 
-// place notes how far the current link reaches, once a page is known to be in it.
+// place notes how far the current link reaches, once a page is known to be in it. It also notes where the FLAC stream
+// of the link ends.
 //
 // Parameters:
 //   - next: the page.
@@ -222,6 +195,10 @@ func (l *links) place(next page) {
 	}
 
 	current.end = max(current.end, next.end)
+
+	if current.owns(next) {
+		current.extend(next)
+	}
 
 	// A stream whose first page is damaged shows later. When the start of the link is missing, the streams that the
 	// reader has met are not all of them, so it notes none.
@@ -261,35 +238,12 @@ func (l *links) search(start int64) (int, bool) {
 	})
 }
 
-// takes reports whether a page belongs to the FLAC stream of the link. The first page that shows a FLAC stream
-// chooses it.
-//
-// The header of a damaged page can be wrong. The page is taken unless its number is that of another stream whose first
-// page the reader has met. The number that it gives for the FLAC stream only counts until an intact page shows one.
-//
-// The first page of the FLAC stream can be missing. While the link has none, an intact page is taken in the same way.
-//
-// Parameters:
-//   - next: the page.
-//
-// Returns:
-//   - bool: whether it does.
-func (l *links) takes(next page) bool {
-	current := l.current
-
-	if !current.proven && next.shows() && !l.doubts(next) {
-		current.serial, current.found, current.proven = next.serial, true, next.intact
+// settle notes that all streams of the current link have started. The reader has only met the first page of each one
+// when it has come from before the link. A move into the link can pass over some of them.
+func (l *links) settle() {
+	if l.opening && l.current.start > l.from {
+		l.current.passed = true
 	}
 
-	if current.owns(next) {
-		current.extend(next)
-
-		return true
-	}
-
-	if next.intact && (current.found || next.flags&flagFirst != 0) {
-		return false
-	}
-
-	return !current.streams[next.serial]
+	l.opening = false
 }

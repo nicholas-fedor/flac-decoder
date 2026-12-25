@@ -156,21 +156,33 @@ A crafted file can hold the start of a page every few bytes, each with a checksu
 
 An Ogg file can hold several streams side by side, such as the audio and the video of a film. They start together, and the reader takes the first one that is FLAC. It leaves out the pages of the others.
 
-One Ogg stream can also follow another. The first page of a stream that comes after other pages shows it. `Read` plays on into the next FLAC stream, and `Len` ends before it.
+One Ogg stream can also follow another. Streams that start together form a group. A first page that comes after any other kind of page starts the next one. `Read` plays on into the next FLAC stream, and `Len` ends before it.
 
-Damage can destroy that first page, as it can where a recording of a web radio goes from one song to the next. The pages after it then have a number that the reader does not know. The first intact one of them that holds audio starts the next group. FFmpeg also takes a page with an unknown number for the start of another stream. Two FLAC streams side by side are told apart by their first pages. When the first page of the second one is lost too, its audio plays in between that of the first one.
+The first page of the same stream can also come again, as where a download has started again. RFC 3533 gives every stream of a file a number of its own. libogg, libFLAC and FFmpeg therefore go on with the stream when a later group has its number.
 
-`Open` takes the end of the stream from the pages, which are exact where the [numbers of the frames](#length) are not. While it looks for the length, the stream ends with the first group of streams.
+`Open` does not take the number for proof. Some programs number the streams of every file in the same way, and two such files can follow each other. The rules for [native files](#length) decide instead, since they compare the audio. A later group can also have no FLAC stream. It ends the stream, unless all of its numbers are also in the first group. The first page of the FLAC stream can then be lost.
+
+Damage can destroy the first page of the next stream, as it can where a recording of a web radio goes from one song to the next. The pages after it then have a number that the reader does not know. The first intact one of them that holds audio starts the next group. FFmpeg also takes a page with an unknown number for the start of another stream. Two FLAC streams side by side are told apart by their first pages. When the first page of the second one is lost too, its audio plays in between that of the first one.
+
+`Open` takes the end of the stream from the pages, which are exact where the [numbers of the frames](#length) are not. While it looks for the length, the stream ends with the first group, or with the last of the groups right after it whose FLAC stream has the same number.
 
 | What `Open` meets | What it shows |
 | --- | --- |
 | Anything after an intact page with the flag for the last page of the stream | The stream has ended |
-| The first page of a stream after other pages | The group has ended |
-| After a move, an intact page of a stream that the group does not hold | The group has ended |
+| A later group with another FLAC stream | The stream has ended, whatever comes after that group |
+| A later group without a FLAC stream, once a page after its first pages has a number that the first group does not have | The stream has ended, whatever comes after that group |
+| A later group whose FLAC stream has the same number | Nothing yet. The rules for [native files](#length) tell |
+| After a move, an intact page of a stream that the group does not hold | The stream has ended |
 | Numbers that start again between two pages of the group | The stream repeats frames |
 | Numbers that start again outside those pages, as where a native file follows an Ogg file | Another stream can start there. The rules for [native files](#length) tell |
 
-The flag of a damaged page can be wrong, so it does not count. Until an intact page shows the number of the FLAC stream, a move cannot tell which group it lands in. The pages in between are then read too. The length can still be wrong when damage in several places hides where a stream ends, such as in both pages at the end of one stream and in the first frame of the next.
+The flag of a damaged page can be wrong, so it does not count. Until an intact page shows the number of the FLAC stream, a move cannot tell which group it lands in. The pages in between are then read too.
+
+The length can still be wrong in these cases:
+
+- Damage in several places hides where a stream ends, such as in both pages at the end of one stream and in the first frame of the next.
+- A later group holds a second FLAC stream, and a move into the group comes to a page of that one first. The reader takes the page for the start of a group without the first stream, so the stream can seem to end there.
+- A move passes over the group that ends the stream, or leads to one of its first pages. It then comes to a later group with the number of the stream, so the stream can seem to go on there.
 
 The first page of a FLAC stream names it. A stream that is joined midway has no such page. A page then shows it when one of its packets starts as a frame. The oldest FLAC streams in Ogg start with the native marker instead, and are read too.
 
@@ -308,7 +320,7 @@ The numbers of the frames decide where a marker proves nothing:
 - It comes after a copy, or after another marker that proves nothing, and before the next whole frame. The metadata there can hold the marker of other data, such as a stream in an application block.
 - The length in STREAMINFO ends at the last frame of the file. The file then mostly holds one stream, and libFLAC takes that length without looking for another. Only the look at every header, as described below, still counts a marker there.
 - The stream goes on after it and ends at the length in STREAMINFO. The marker then belongs to foreign frames. libFLAC looks for no marker among the frames.
-- It lies inside the pages of one Ogg stream. No other stream starts there. The pages reach up to the last intact one, since a damaged page can claim bytes that are not its own.
+- It lies inside the pages of one Ogg stream. No other stream starts there. The pages reach up to the last intact one, since a damaged page can claim bytes that are not its own. They also end where the first page of the stream comes again.
 - The stream has no STREAMINFO of its own, since it was joined midway.
 
 The numbers in one stream only go up. `Open` therefore looks for a frame with a lower number than one before it:

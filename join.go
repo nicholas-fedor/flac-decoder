@@ -49,7 +49,7 @@ func (d *Decoder) begins(ctx context.Context, stream *stretch, next mark) (bool,
 
 // divides reports whether another stream can start with a frame.
 //
-// None does before the end that Open has found, nor inside the pages of one Ogg stream.
+// None does before the end that Open has found, nor where the pages of an Ogg file show that the stream goes on.
 //
 // Parameters:
 //   - low: the frame before it.
@@ -63,7 +63,8 @@ func (d *Decoder) divides(low, next mark) bool {
 
 // joined reports whether the pages of an Ogg file show that a frame belongs to the same stream as one before it.
 //
-// Another stream starts with a page of its own.
+// Another stream starts with a first page. When one with the same number comes between the frames, the pages do not
+// tell. The stream can have started again there, or another one can have that number.
 //
 // Parameters:
 //   - before: where that one starts.
@@ -214,8 +215,9 @@ func (d *Decoder) starts(ctx context.Context, first, low mark, end int64) (bool,
 
 // harmless reports whether the marker that the unused bytes start with starts no other stream.
 //
-// None starts among the pages of an Ogg stream that hold the last frame. A marker with the STREAMINFO of the stream
-// itself after it is a copy. It can follow a part of the stream, as where a download has started again.
+// None starts where the pages of an Ogg file show that the stream goes on after the last frame. A marker with the
+// STREAMINFO of the stream itself after it is a copy. It can follow a part of the stream, as where a download has
+// started again.
 //
 // Returns:
 //   - bool: whether it starts none. It is false when the stream ends inside the block.

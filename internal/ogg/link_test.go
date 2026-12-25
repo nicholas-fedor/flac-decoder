@@ -14,20 +14,18 @@ import (
 func TestLinkOver(t *testing.T) {
 	t.Parallel()
 
-	const frame = "\xff\xf8"
-
 	for name, tt := range map[string]struct {
 		next   page
 		proven bool
 		want   bool
 	}{
-		"unknown stream":              {at(400, 9, 0, frame), true, true},
-		"stream without a first page": {at(400, 3, 0, frame), true, true},
+		"unknown stream":              {at(400, 9, 0, audio), true, true},
+		"stream without a first page": {at(400, 3, 0, audio), true, true},
 		"stream of something else":    {at(400, 9, 0, "other"), true, false},
-		"another stream of the link":  {at(400, 2, 0, frame), true, false},
-		"FLAC stream of the link":     {at(400, 1, 0, frame), true, false},
-		"damaged page":                {damaged(at(400, 9, 0, frame)), true, false},
-		"number from a damaged page":  {at(400, 9, 0, frame), false, false},
+		"another stream of the link":  {at(400, 2, 0, audio), true, false},
+		"FLAC stream of the link":     {at(400, 1, 0, audio), true, false},
+		"damaged page":                {damaged(at(400, 9, 0, audio)), true, false},
+		"number from a damaged page":  {at(400, 9, 0, audio), false, false},
 	} {
 		met := link{
 			streams: map[uint32]bool{1: true, 2: true, 3: false}, start: 0, body: 200, end: 400, reach: 400, closed: 0,
@@ -38,8 +36,8 @@ func TestLinkOver(t *testing.T) {
 	}
 }
 
-// TestLinkExtend checks where the FLAC stream of a link ends. Only an intact page shows it, and an earlier page that the
-// reader meets again after a move does not change it.
+// TestLinkExtend checks where the FLAC stream of a link ends. An earlier page that the reader meets again after a
+// move does not change it.
 func TestLinkExtend(t *testing.T) {
 	t.Parallel()
 
@@ -49,7 +47,7 @@ func TestLinkExtend(t *testing.T) {
 		next   page
 		closed int64
 	}{
-		{damaged(at(0, 1, flagLast, "")), 0}, {at(100, 1, 0, ""), 0}, {at(200, 1, flagLast, ""), 300}, {at(100, 1, 0, ""), 300},
+		{at(100, 1, 0, ""), 0}, {at(200, 1, flagLast, ""), 300}, {at(100, 1, 0, ""), 300},
 	} {
 		met.extend(tt.next)
 		assert.Equal(t, tt.closed, met.closed, "page at %d", tt.next.start())

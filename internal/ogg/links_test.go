@@ -19,7 +19,7 @@ func TestLinksDamage(t *testing.T) {
 	found := new(links)
 
 	assert.True(t, takes(t, found, start))
-	assert.True(t, takes(t, found, at(100, 1, 0, "\xff\xf8")))
+	assert.True(t, takes(t, found, at(100, 1, 0, audio)))
 	assert.False(t, takes(t, found, at(200, 9, 0, "more")), "an intact page has shown another number")
 
 	proven := new(links)
@@ -27,7 +27,7 @@ func TestLinksDamage(t *testing.T) {
 	assert.True(t, takes(t, proven, start))
 	assert.True(t, takes(t, proven, at(100, 9, 0, "tags")))
 	assert.Zero(t, proven.current.start)
-	assert.True(t, takes(t, proven, at(200, 1, 0, "\xff\xf8")))
+	assert.True(t, takes(t, proven, at(200, 1, 0, audio)))
 	assert.Equal(t, int64(200), proven.current.start, "an intact page has shown the same number")
 }
 
@@ -38,7 +38,7 @@ func TestLinksDamagedStart(t *testing.T) {
 	met := new(links)
 
 	assert.True(t, takes(t, met, at(0, 1, flagFirst, first)))
-	assert.True(t, takes(t, met, at(100, 1, 0, "\xff\xf8")))
+	assert.True(t, takes(t, met, at(100, 1, 0, audio)))
 	assert.True(t, takes(t, met, damaged(at(200, 1, flagFirst, "more"))))
 	assert.Zero(t, met.current.start)
 	assert.True(t, takes(t, met, at(300, 1, 0, "more")))
@@ -55,7 +55,7 @@ func TestLinksOther(t *testing.T) {
 
 		assert.True(t, takes(t, met, at(1000*start, serial, flagFirst, first)))
 		assert.False(t, takes(t, met, at(1000*start+100, serial+1, flagFirst, "other")))
-		assert.True(t, takes(t, met, at(1000*start+200, serial, 0, "\xff\xf8")))
+		assert.True(t, takes(t, met, at(1000*start+200, serial, 0, audio)))
 		assert.True(t, takes(t, met, damaged(at(1000*start+300, serial, 0, "more"))))
 		assert.False(t, takes(t, met, damaged(at(1000*start+400, serial+1, 0, "other"))))
 	}
@@ -75,7 +75,7 @@ func TestLinksEnded(t *testing.T) {
 	}{
 		{"page of the FLAC stream", at(500, 1, 0, "more"), nil, 600},
 		{"page of the other stream", at(500, 2, 0, "more"), nil, 600},
-		{"page of another link", at(500, 9, 0, "\xff\xf8"), io.EOF, 300},
+		{"page of another link", at(500, 9, 0, audio), io.EOF, 300},
 		{"first page of another link", at(500, 9, flagFirst, first), io.EOF, 300},
 		{"damaged page", damaged(at(500, 9, 0, "more")), nil, 300},
 		{"damaged page of the FLAC stream", damaged(at(500, 1, 0, "more")), nil, 600},
@@ -88,16 +88,16 @@ func TestLinksEnded(t *testing.T) {
 
 		assert.True(t, takes(t, met, at(0, 1, flagFirst, first)))
 		assert.False(t, takes(t, met, at(100, 2, flagFirst, "other")))
-		assert.True(t, takes(t, met, at(200, 1, 0, "\xff\xf8")))
+		assert.True(t, takes(t, met, at(200, 1, 0, audio)))
 
-		met.last = met.at(200)
+		confine(met, 200)
 		met.move(500)
 
 		_, err := met.meet(tt.next)
 		assert.Equal(t, tt.err, err, tt.name)
-		assert.Equal(t, tt.reach, met.last.reach, tt.name)
+		assert.Equal(t, tt.reach, met.ending.last.reach, tt.name)
 
-		met.last = nil
+		met.ending.last = nil
 
 		met.move(500)
 		takes(t, met, tt.next)
@@ -114,17 +114,17 @@ func TestLinksClosed(t *testing.T) {
 
 	assert.True(t, takes(t, met, at(0, 1, flagFirst, first)))
 	assert.False(t, takes(t, met, at(100, 2, flagFirst, "other")))
-	assert.True(t, takes(t, met, at(200, 1, flagLast, "\xff\xf8")))
+	assert.True(t, takes(t, met, at(200, 1, flagLast, audio)))
 	assert.True(t, takes(t, met, other))
 
-	met.last = met.at(0)
+	confine(met, 0)
 
-	for _, next := range []page{other, at(300, 2, 0, "other"), at(300, 1, 0, "\xff\xf8"), at(300, 9, flagFirst, first)} {
+	for _, next := range []page{other, at(300, 2, 0, "other"), at(300, 1, 0, audio), at(300, 9, flagFirst, first)} {
 		_, err := met.meet(next)
 		assert.Equal(t, io.EOF, err)
 	}
 
-	assert.True(t, takes(t, met, at(200, 1, flagLast, "\xff\xf8")))
+	assert.True(t, takes(t, met, at(200, 1, flagLast, audio)))
 }
 
 // TestLinksPass checks bytes outside the pages. A link goes on after those that follow it. After those that come after
@@ -137,9 +137,9 @@ func TestLinksPass(t *testing.T) {
 
 		met.pass(junk(offset, offset+100))
 		assert.True(t, takes(t, met, at(0, 1, flagFirst, first)))
-		assert.True(t, takes(t, met, at(100, 1, 0, "\xff\xf8")))
+		assert.True(t, takes(t, met, at(100, 1, 0, audio)))
 
-		met.last = met.at(0)
+		confine(met, 0)
 		met.move(offset)
 		met.pass(junk(offset, offset+100))
 
@@ -147,11 +147,11 @@ func TestLinksPass(t *testing.T) {
 		assert.Equal(t, want, err)
 
 		// What the reader has met stays known when it goes back.
-		reach := met.last.reach
+		reach := met.ending.last.reach
 
 		met.pass(junk(100, 150))
-		takes(t, met, at(100, 1, 0, "\xff\xf8"))
-		assert.Equal(t, reach, met.last.reach)
+		takes(t, met, at(100, 1, 0, audio))
+		assert.Equal(t, reach, met.ending.last.reach)
 	}
 }
 
@@ -164,7 +164,7 @@ func TestLinksShown(t *testing.T) {
 
 	takes(t, met, damaged(at(0, 1, 0, "lost")))
 	met.move(500)
-	assert.True(t, takes(t, met, at(500, 1, 0, "\xff\xf8")))
+	assert.True(t, takes(t, met, at(500, 1, 0, audio)))
 }
 
 // TestLinksMovedBack checks that the first pages of a link start no other one after a move to its start.
@@ -189,9 +189,9 @@ func TestLinksJoined(t *testing.T) {
 
 	met := new(links)
 
-	assert.True(t, takes(t, met, at(0, 1, 0, "\xff\xf8")))
+	assert.True(t, takes(t, met, at(0, 1, 0, audio)))
 
-	met.last = met.at(0)
+	confine(met, 0)
 	assert.False(t, takes(t, met, at(100, 4, 0, "another")))
 
 	met.move(200)
@@ -215,11 +215,11 @@ func TestLinksUnknown(t *testing.T) {
 	assert.True(t, takes(t, met, damaged(at(200, 3, flagFirst, "another"))))
 	assert.True(t, takes(t, met, at(300, 1, 0, "tags")))
 
-	met.last = met.at(300)
+	confine(met, 300)
 	assert.False(t, takes(t, met, at(400, 3, 0, "another")))
 
 	met.move(500)
-	assert.True(t, takes(t, met, at(500, 1, 0, "\xff\xf8")))
+	assert.True(t, takes(t, met, at(500, 1, 0, audio)))
 	assert.False(t, takes(t, met, at(600, 3, 0, "another")))
 
 	met.move(900)
@@ -237,20 +237,20 @@ func TestLinksUnproven(t *testing.T) {
 		met := new(links)
 
 		assert.True(t, takes(t, met, damaged(at(0, 1, flagFirst, first))))
-		assert.True(t, takes(t, met, damaged(at(100, 1, 0, "\xff\xf8"))))
+		assert.True(t, takes(t, met, damaged(at(100, 1, 0, audio))))
 
 		if confined {
-			met.last = met.at(0)
+			confine(met, 0)
 		}
 
 		met.move(500)
 
-		ours, err := met.meet(at(500, 9, 0, "\xff\xf8"))
+		ours, err := met.meet(at(500, 9, 0, audio))
 		assert.False(t, ours)
 		assert.Equal(t, confined, err != nil)
 
 		met.move(150)
-		assert.True(t, takes(t, met, at(200, 2, 0, "\xff\xf8")), "the number in the damaged pages was wrong")
+		assert.True(t, takes(t, met, at(200, 2, 0, audio)), "the number in the damaged pages was wrong")
 		assert.True(t, met.current.proven)
 	}
 }
@@ -262,7 +262,7 @@ func TestLinksRenamed(t *testing.T) {
 
 	met := new(links)
 	pages := []page{
-		damaged(at(0, 1, flagLast, "other")), damaged(at(100, 9, flagFirst, "\xff\xf8")), damaged(at(200, 1, 0, "\xff\xf8")),
+		damaged(at(0, 1, flagLast, "other")), damaged(at(100, 9, flagFirst, audio)), damaged(at(200, 1, 0, audio)),
 	}
 
 	for range 2 {
@@ -284,12 +284,12 @@ func TestLinksLostStart(t *testing.T) {
 
 	assert.True(t, takes(t, met, at(0, 1, flagFirst, first)))
 	assert.False(t, takes(t, met, at(100, 2, flagFirst, "other")))
-	assert.True(t, takes(t, met, at(200, 1, 0, "\xff\xf8")))
+	assert.True(t, takes(t, met, at(200, 1, 0, audio)))
 	assert.False(t, takes(t, met, at(300, 9, 0, "tags")))
 	assert.Zero(t, met.current.start)
 
 	for range 2 {
-		assert.True(t, takes(t, met, at(400, 9, 0, "\xff\xf8")))
+		assert.True(t, takes(t, met, at(400, 9, 0, audio)))
 		assert.Equal(t, int64(400), met.current.start)
 		assert.False(t, takes(t, met, at(500, 1, 0, "more")))
 		met.move(400)
@@ -301,11 +301,9 @@ func TestLinksLostStart(t *testing.T) {
 func TestLinksSamePages(t *testing.T) {
 	t.Parallel()
 
-	const frame = "\xff\xf8"
-
 	// The later stream shows after the damaged page that it has no audio. The only one shows late that it has some.
-	later := []page{at(0, 1, flagFirst, first), damaged(at(100, 9, 0, frame)), at(200, 9, 0, "more")}
-	only := []page{at(0, 2, flagFirst, "other"), at(100, 9, 0, "more"), at(200, 9, 0, frame)}
+	later := []page{at(0, 1, flagFirst, first), damaged(at(100, 9, 0, audio)), at(200, 9, 0, "more")}
+	only := []page{at(0, 2, flagFirst, "other"), at(100, 9, 0, "more"), at(200, 9, 0, audio)}
 
 	for _, tt := range []struct {
 		pages []page
@@ -331,8 +329,8 @@ func TestLinksTwoTracks(t *testing.T) {
 
 	assert.True(t, takes(t, met, at(0, 1, flagFirst, first)))
 	assert.False(t, takes(t, met, at(100, 2, flagFirst, first)))
-	assert.True(t, takes(t, met, at(200, 1, 0, "\xff\xf8")))
-	assert.False(t, takes(t, met, at(300, 2, 0, "\xff\xf8")))
+	assert.True(t, takes(t, met, at(200, 1, 0, audio)))
+	assert.False(t, takes(t, met, at(300, 2, 0, audio)))
 	assert.Zero(t, met.current.start)
 }
 
@@ -387,7 +385,7 @@ func TestLinksLimit(t *testing.T) {
 	for index := range int64(maxMet + 100) {
 		assert.False(t, takes(t, streams, at(index*100, uint32(index), flagFirst, "other")))
 		assert.True(t, takes(t, chain, at(index*200, uint32(index), flagFirst, first)))
-		assert.True(t, takes(t, chain, at(index*200+100, uint32(index), 0, "\xff\xf8")))
+		assert.True(t, takes(t, chain, at(index*200+100, uint32(index), 0, audio)))
 	}
 
 	assert.Len(t, streams.current.streams, maxMet)
