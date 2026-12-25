@@ -64,7 +64,10 @@ func (d *Decoder) divides(low, next mark) bool {
 // joined reports whether the pages of an Ogg file show that a frame belongs to the same stream as one before it.
 //
 // Another stream starts with a first page. When one with the same number comes between the frames, the pages do not
-// tell. The stream can have started again there, or another one can have that number.
+// tell. The stream can have started again there, or another one can have that number. A frame after the last page of
+// the stream does not belong to it.
+//
+// The decoder has to have read on from the first frame to the second. Pages that it has jumped over do not count.
 //
 // Parameters:
 //   - before: where that one starts.

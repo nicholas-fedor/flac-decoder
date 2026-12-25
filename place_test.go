@@ -248,18 +248,7 @@ func TestVideoErrors(t *testing.T) {
 	made, other := fixedStream(311, 2, 40, 300).frames, fixedStream(312, 2, 12, 300).frames
 	data := film(func(int, int) int { return 3000 }, 40*300/partBlock, other, made[1:])
 
-	for left := 1; ; left++ {
-		file := &hiccupFile{Reader: bytes.NewReader(data), left: left, size: readSize}
-
-		_, err := Open(t.Context(), file)
-		if file.left > 0 {
-			require.NoError(t, err)
-
-			return
-		}
-
-		require.ErrorIs(t, err, errBroken, "read %d", left)
-	}
+	requireReadErrors(t, data)
 }
 
 // TestSourceStreamAt checks that an offset in the file gives the one in the FLAC stream, wherever the source is.

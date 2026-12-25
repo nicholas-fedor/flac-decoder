@@ -46,7 +46,7 @@ func (e *ending) limit(current *link) {
 // Returns:
 //   - bool: whether they do.
 func (e *ending) past(current *link, next page) bool {
-	return e.covers(current) && (current.past(next) || e.bound > 0 && current.start >= e.bound)
+	return e.covers(current) && (current.past(next.start()) || e.bound > 0 && current.start >= e.bound)
 }
 
 // reached finds out whether a page shows that the FLAC stream has ended. Without a last link, none does.

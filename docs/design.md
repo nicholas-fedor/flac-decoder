@@ -182,7 +182,7 @@ The length can still be wrong in these cases:
 
 - Damage in several places hides where a stream ends, such as in both pages at the end of one stream and in the first frame of the next.
 - A later group holds a second FLAC stream, and a move into the group comes to a page of that one first. The reader takes the page for the start of a group without the first stream, so the stream can seem to end there.
-- A move passes over the group that ends the stream, or leads to one of its first pages. It then comes to a later group with the number of the stream, so the stream can seem to go on there.
+- A move passes over the group that ends the stream, or leads to one of its first pages. It then comes to a later group with the number of the stream, so the stream can seem to go on there. When the frames there go past the length in STREAMINFO, `Open` reads the pages in between and finds the end.
 
 The first page of a FLAC stream names it. A stream that is joined midway has no such page. A page then shows it when one of its packets starts as a frame. The oldest FLAC streams in Ogg start with the native marker instead, and are read too.
 
@@ -337,7 +337,7 @@ Another stream starts at that place for certain in these cases:
 - STREAMINFO has no length, the number is 0 after one above 0, and one of the first eight frames differs from that of the first stream. Only frames that start within 32 KiB count, since those further on can come from a third stream.
 - The frame before ends at the length in STREAMINFO, and the stream has already had the frame that comes next. It needs no frame where silence stands for its first ones, nor one at or after that length. When the stream still lacks that frame, the one before it is a foreign one that ends there by chance.
 
-When the numbers go up to the last frame of the file but past the length in STREAMINFO, that length is wrong or the last frames belong to another stream. In an Ogg file, the pages can show that those frames belong to the same stream, so the length is wrong. `Open` otherwise reads every header too, as described below.
+When the numbers go up to the last frame of the file but past the length in STREAMINFO, that length is wrong or the last frames belong to another stream. In an Ogg file, the pages can show that those frames belong to the same stream, so the length is wrong. The first look jumps over most pages, and one of those can start another stream or end the first one. `Open` therefore reads every page up to the last frame first. In a native file, or when the pages do not show it, `Open` reads every header too, as described below.
 
 `Open` checks the part before a place where another stream starts in the same way, since the stream can end with a repeat. Such a repeat goes back over more frames than come after it, so the shorter steps near the end do not pass over it. The part needs no second check when the length in STREAMINFO ends there. After four such places, `Open` reads every header instead, as described below. No other stream starts inside the pages of one Ogg stream.
 
@@ -463,6 +463,7 @@ A right length in STREAMINFO does not help in these cases:
 - The stream lacks its first frame and is cut, and frames of another one go past that length. They take at least four times as many bytes, so they look like the stream after some foreign frames.
 - The stream is cut, and foreign frames lie between its end and another stream whose numbers go on a little above that end. The foreign frames then seem to have taken the place of missing ones.
 - Foreign frames have numbers that the stream has had, and the stream goes on right from theirs. Its frames then look like more of the foreign ones, unless both together take at least four times as many bytes as the ones that the stream has had. The length ends before them, unless `Open` misses the foreign ones.
+- The stream is cut, and the numbers of another one go on right from its end and past that length. The two then look like one stream, and that length looks wrong. A first page between them in an Ogg file does not help, since the stream itself can go on after it.
 - Foreign frames go on from exactly that length without a marker. The length in STREAMINFO then looks wrong, and theirs counts.
 - The stream lacks some frames with nothing left of their bytes, and another one that has exactly that length follows without a marker. The first frame of the other one is in that gap. The length is right, but the stream seems to end after the other one. A seek can then lead into the other one.
 - The file starts with foreign frames, and a marker and the whole stream follow them. That looks the same as a cut stream before another one that has exactly that length. The length then ends at the marker.

@@ -183,7 +183,7 @@ func TestLenPastCompared(t *testing.T) {
 }
 
 // TestLenPastPages checks that frames after the length in STREAMINFO belong to the stream when the pages of an Ogg file
-// show it. A marker inside those pages starts no other stream.
+// show it. That length then counts as unknown. A marker inside those pages starts no other stream.
 func TestLenPastPages(t *testing.T) {
 	t.Parallel()
 
@@ -212,7 +212,7 @@ func TestLenPastPages(t *testing.T) {
 
 		length, _ := decoder.Len()
 		assert.Equal(t, int64(650*size), length, name)
-		assert.Equal(t, test.total == 650, decoder.confirmed(length), name)
+		assert.Equal(t, test.total == 650, decoder.total > 0, name)
 	}
 }
 

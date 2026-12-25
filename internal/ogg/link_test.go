@@ -4,6 +4,7 @@
 package ogg
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -51,7 +52,34 @@ func TestLinkExtend(t *testing.T) {
 	} {
 		met.extend(tt.next)
 		assert.Equal(t, tt.closed, met.closed, "page at %d", tt.next.start())
-		assert.Equal(t, tt.closed > 0, met.past(at(300, 9, 0, "")))
-		assert.False(t, met.past(at(299, 9, 0, "")))
+		assert.Equal(t, tt.closed > 0, met.past(300))
+		assert.False(t, met.past(299))
 	}
+}
+
+// TestLinkClosedJoins checks that pages after the last one of a FLAC stream do not belong to it, although they have its
+// number and the reader has met them first.
+func TestLinkClosedJoins(t *testing.T) {
+	t.Parallel()
+
+	made := new(madeFile)
+
+	made.add(flacSerial, flagFirst, first, mappingSize)
+	made.add(flacSerial, 0, "\xff\xf8one", 0)
+	made.add(flacSerial, flagLast, "\xff\xf8two", 0)
+	made.add(flacSerial, 0, "\xff\xf8later", 0)
+
+	file := bytes.NewReader(made.data)
+	reader := startReader(file)
+
+	collect(t, made.data, reader.Metadata)
+
+	move(t, reader, file, made.starts[3])
+	collect(t, made.data, reader.all)
+	assert.True(t, reader.Joins(made.starts[1], made.starts[3]))
+
+	move(t, reader, file, made.starts[1])
+	collect(t, made.data, reader.all)
+	assert.True(t, reader.Joins(made.starts[1], made.starts[2]))
+	assert.False(t, reader.Joins(made.starts[1], made.starts[3]))
 }

@@ -149,15 +149,15 @@ func (l *link) owns(next page) bool {
 	return l.found && next.serial == l.serial
 }
 
-// past reports whether a page, or bytes outside the pages, come after the last page of the FLAC stream.
+// past reports whether an offset comes after the last page of the FLAC stream.
 //
 // Parameters:
-//   - next: the page, or the bytes.
+//   - offset: the offset in the file.
 //
 // Returns:
-//   - bool: whether they do.
-func (l *link) past(next page) bool {
-	return l.closed > 0 && next.start() >= l.closed
+//   - bool: whether it does. It is false before the reader has met that page.
+func (l *link) past(offset int64) bool {
+	return l.closed > 0 && offset >= l.closed
 }
 
 // takes reports whether a page belongs to the FLAC stream of the link.

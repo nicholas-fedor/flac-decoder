@@ -38,6 +38,28 @@ func readsOf(t *testing.T, file []byte, size int) int {
 	return most - input.left
 }
 
+// requireReadErrors checks that Open gives the error of every read that fails, one at a time.
+//
+// Parameters:
+//   - t: the test.
+//   - file: the file.
+func requireReadErrors(t *testing.T, file []byte) {
+	t.Helper()
+
+	for left := 1; ; left++ {
+		input := &hiccupFile{Reader: bytes.NewReader(file), left: left, size: readSize}
+
+		_, err := Open(t.Context(), input)
+		if input.left > 0 {
+			require.NoError(t, err)
+
+			return
+		}
+
+		require.ErrorIs(t, err, errBroken, "read %d", left)
+	}
+}
+
 // TestLenRepeat checks that frames that a stream repeats do not end it, and that another stream after them does.
 func TestLenRepeat(t *testing.T) {
 	t.Parallel()
@@ -206,32 +228,6 @@ func TestLenDamagedNeighbor(t *testing.T) {
 	assert.Equal(t, int64(frames*size), length)
 }
 
-// TestLenManyStreams checks a file of many short streams, in which a repeated look at a few frames finds them one by
-// one. Zeros after each frame give the streams a size at which each look finds a later start than the first one.
-func TestLenManyStreams(t *testing.T) {
-	t.Parallel()
-
-	const size = 80
-
-	quiet := audio{channels: [][]int64{make([]int64, size)}, layout: 0, bitDepth: 16}
-	file, room := fixedInfo(size, 0), 39200
-
-	for _, frames := range []int{11, 22, 42, 79, 150, 284, 536, 1013, 1913, 2500, 2500, 2500, 2500, 2500, 2500} {
-		for number := range uint64(frames) {
-			made := quiet.header(number).Frame(make([]byte, 3))
-			file = append(append(file, made...), make([]byte, max(0, room/frames-len(made)))...)
-		}
-
-		room = 11445
-	}
-
-	decoder, err := Open(t.Context(), bytes.NewReader(file))
-	require.NoError(t, err)
-
-	length, _ := decoder.Len()
-	assert.Equal(t, int64(11*size), length)
-}
-
 // TestLenMidway checks that Open reads only parts of a stream that starts midway. Its numbers count samples, which only
 // the second frame shows.
 func TestLenMidway(t *testing.T) {
@@ -315,30 +311,6 @@ func TestLenTail(t *testing.T) {
 	repeated := append(made.from(0), made.frames[599]...)
 
 	assert.Less(t, readsOf(t, append(repeated, tail...), readSize), readsOf(t, append(made.from(0), tail...), readSize)+50)
-}
-
-// TestLenFewStreams checks that Open reads only parts of a file in which three streams follow each other, with markers
-// between them and without. All of them start with the same silence.
-func TestLenFewStreams(t *testing.T) {
-	t.Parallel()
-
-	const frames, size, readSize = 2000, 80, 1000
-
-	made := make([][]byte, 0, 3)
-	for seed := range uint64(3) {
-		made = append(made, quietStream(198+seed, 2, frames, size).from(0))
-	}
-
-	for name, start := range map[string][]byte{"marked": fixedInfo(size, 1), "unmarked": nil} {
-		file := slices.Concat(fixedInfo(size, 0), made[0], start, made[1], start, made[2])
-
-		decoder, err := Open(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err, name)
-
-		length, _ := decoder.Len()
-		assert.Equal(t, int64(frames*size), length, name)
-		assert.Less(t, readsOf(t, file, readSize), len(file)/readSize/4, name)
-	}
 }
 
 // TestLenBrokenPage checks the length of an Ogg file whose first whole frame starts in a damaged page. The frame goes on

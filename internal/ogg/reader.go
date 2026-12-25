@@ -69,7 +69,8 @@ func (r *Reader) Confine(offset int64) {
 }
 
 // Joins reports whether two bytes are in the pages of the same link, as far as the reader has met them. When the first
-// page of the stream comes again between them, they are not.
+// page of the stream comes again between them, they are not. Nor are they when the second one comes after the last page
+// of the stream.
 //
 // Bytes after the last intact page of a link can belong to another stream, as where a native file follows an Ogg file.
 //
@@ -83,7 +84,7 @@ func (r *Reader) Joins(before, after int64) bool {
 	joined := r.links.at(before)
 
 	// The end of a link can lie past the start of a later one that the reader has met since.
-	return joined != nil && after < joined.end && r.links.at(after) == joined
+	return joined != nil && !joined.past(after) && after < joined.end && r.links.at(after) == joined
 }
 
 // Metadata reads the next part of the metadata of the FLAC stream that the file starts with.
