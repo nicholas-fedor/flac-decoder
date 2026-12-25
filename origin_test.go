@@ -333,6 +333,7 @@ func TestSurveyCut(t *testing.T) {
 
 		limit, last := place{offset: 900 * frameBytes, sample: test.limit * partBlock}, &found.stretches[1]
 
+		found.crowded = true
 		found.cut(limit)
 
 		// The stream itself goes on after foreign frames and those past the length.
@@ -343,6 +344,7 @@ func TestSurveyCut(t *testing.T) {
 	// The last block can be shorter than its number counts.
 	found, limit := surveyOf([]int{0}, [2]int64{0, 50}), place{offset: 60 * frameBytes, sample: 50*partBlock - 50}
 	found.stretches[0].end.sample -= 50
+	found.crowded = true
 
 	found.cut(limit)
 	assert.Equal(t, limit, found.stretches[0].end, "a short last block")
@@ -350,22 +352,6 @@ func TestSurveyCut(t *testing.T) {
 	limit.sample, found.total = 40*partBlock, 40*partBlock
 	found.cut(limit)
 	assert.Equal(t, limit, found.stretches[0].end, "the first origin goes past the length")
-}
-
-// TestSurveyMerge checks that two origins become one with the highest stretch of both.
-func TestSurveyMerge(t *testing.T) {
-	t.Parallel()
-
-	for _, last := range []int64{70, 90} {
-		found := surveyOf([]int{0, 1, 2}, [2]int64{0, 50}, [2]int64{60, 80}, [2]int64{last - 5, last})
-
-		assert.Equal(t, 1, found.merge(3, 1), "none yet")
-		assert.Equal(t, 1, found.merge(1, 2))
-		assert.Equal(t, 1, found.stretches[2].origin)
-		assert.Equal(t, int64(max(last, 80)*80), found.stretches[found.origins[1].top].next)
-		assert.Equal(t, 0, found.stretches[0].origin)
-		assert.False(t, found.owns(2), "none has it any more")
-	}
 }
 
 // TestSurveySource checks that a stretch goes on only from the highest one of an origin. Bytes that hold frames of that

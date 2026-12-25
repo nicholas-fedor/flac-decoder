@@ -33,6 +33,9 @@ type stretch struct {
 	origin int
 	// foreign reports whether one of the frames differs from the one that the stream has in its place.
 	foreign bool
+	// restarted reports whether the frames of its origin start again here with the number 0. They are more than
+	// silence, and no marker comes right before them.
+	restarted bool
 	// marked reports whether a marker comes right after the last frame, or after the damaged ones that follow it.
 	marked bool
 }
@@ -42,9 +45,6 @@ const (
 	// maxStretches is the most stretches that are told apart. In a file with more, the numbers are no guide. The work
 	// to tell them apart grows faster than their number.
 	maxStretches = 256
-	// maxComparisons is the most pairs of stretches whose frames are compared. Damage gives few that have the same
-	// numbers, but a crafted file could have thousands.
-	maxComparisons = 120
 	// maxBreaks is the most places passed where a number does not go on from the one before. One or two frames are
 	// decoded at each.
 	maxBreaks = 4096
@@ -376,6 +376,10 @@ func (d *Decoder) stretches(ctx context.Context) (survey, error) {
 		row = d.begin(step)
 
 		d.bound(last, &row)
+
+		if d.end != nil {
+			return found, nil //nolint:nilerr // The end of the stream is no failure.
+		}
 
 		over, err := d.ends(ctx, &found, &row)
 		if err != nil || over {

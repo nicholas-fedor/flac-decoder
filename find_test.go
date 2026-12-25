@@ -323,7 +323,7 @@ func TestSeekWhole(t *testing.T) {
 
 	// Constant subframes take six bytes, so the frames that are lost here are far smaller than the one before them or the
 	// one after them.
-	silent, quiet := audio{channels: [][]int64{make([]int64, partBlock), make([]int64, partBlock)}, layout: 1, bitDepth: 16}, slices.Clone(made.frames)
+	silent, quiet := silence(partBlock), slices.Clone(made.frames)
 	for at := 400; at < 600; at++ {
 		quiet[at] = silent.header(uint64(at)).Frame(make([]byte, 6))
 		if at < 410 || at >= 590 {
@@ -343,7 +343,7 @@ func TestSeekWhole(t *testing.T) {
 		"variable, wrongly described": append(slices.Clone(info), variableStream(true).from(0)...),
 		"old variable":                append(streamInfo(44100, 2, 16), variableStream(false).from(0)...),
 		"joined midway":               made.from(300),
-		"another stream":              slices.Concat(info, made.from(0), info, made.from(0)),
+		"another stream":              slices.Concat(info, made.from(0), info, fixedStream(162, 2, 1200, partBlock).from(0)),
 		"another format inside":       slices.Concat(info, slices.Concat(made.frames[:600]...), mono, made.from(610)),
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
@@ -383,4 +383,14 @@ func TestSeekManyStretches(t *testing.T) {
 			requireAt(t, decoder, made, int64(at*partBlock+3), "between them")
 		}
 	}
+
+	// Open jumps over this part of the file. The last stretch that a seek tells apart there is foreign.
+	stray := foreign.frames[550:551]
+	audio = slices.Concat(made.frames[:500], stray, made.frames[500:600], slices.Repeat(stray, 125), made.frames[600:])
+
+	decoder, err = Open(t.Context(), bytes.NewReader(append(fixedInfo(partBlock, frames*partBlock), slices.Concat(audio...)...)))
+	require.NoError(t, err)
+	require.Empty(t, decoder.parts)
+	requireAt(t, decoder, made, 601*partBlock, "after the foreign frames")
+	requireAt(t, decoder, made, 550*partBlock, "after one with the same number")
 }

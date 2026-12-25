@@ -150,56 +150,35 @@ func (d *Decoder) cross(ctx context.Context, first, low mark) (place, bool, erro
 
 	err = d.nextFrame(ctx, unknown)
 
-	next := mark{place: d.here(), header: d.position.last}
-
-	switch {
-	case err != nil || d.end != nil:
+	if err != nil || d.end != nil {
 		return end, d.end != nil, err
-	case d.confirmed(end.sample) && d.divides(low, next):
-		// Frames that end at that length are foreign when the stream goes on with one that it still lacks.
-		held, err := d.holds(ctx, first, low, next)
-
-		return end, held, err
-	default:
-		return end, d.total == 0 && d.renews(low, next), nil
 	}
+
+	starts, err := d.starts(ctx, first, low, end.sample)
+
+	return end, starts, err
 }
 
-// inspect goes through every header up to the limit. The decoder then stands at the start of the audio.
+// inspect goes through every header up to the limit, and finds the origins of the frames. The decoder then stands at
+// the start of the audio.
 //
 // Parameters:
 //   - ctx: cancels the search for the headers and for the frames to compare.
-//   - end: where the stream seems to end. The limit moves there when it is at the length in STREAMINFO and the frames
-//     before it are not all told apart.
 //
 // Returns:
 //   - survey: what the headers show.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) inspect(ctx context.Context, end place) (survey, error) {
-	limit, before := d.limit, d.position
+func (d *Decoder) inspect(ctx context.Context) (survey, error) {
+	defer d.leave(d.limit, d.position)
 
-	defer func() { d.leave(limit, before) }()
+	d.source.allow(d.limit.offset - d.first)
 
 	found, err := d.stretches(ctx)
-	if err != nil {
-		return found, err
+	if err == nil {
+		err = d.traceRest(ctx, &found)
 	}
 
-	err = d.traceRest(ctx, &found)
-	if err != nil {
-		return found, err
-	}
-
-	if found.crowded {
-		// The first look can have found the end among the frames that are not told apart.
-		if found.hides(end.offset) && d.confirmed(end.sample) {
-			limit = end
-		}
-
-		found.cut(limit)
-	}
-
-	return found, nil
+	return found, err
 }
 
 // look looks at a few frames for the end of the stream. It moves the limit back to each place where another stream
@@ -253,7 +232,7 @@ func (d *Decoder) look(ctx context.Context, first mark, last int64) (place, bool
 //
 // In most files, a few frames show that the numbers go up to the end or that another stream starts. Where they go down
 // for another reason or past the length in STREAMINFO, it takes every header. When the stream does not end at that
-// length, the length is wrong or the stream is cut.
+// length, the length is wrong or unknown, or the stream is cut.
 //
 // Parameters:
 //   - ctx: cancels the search for the end.
@@ -275,12 +254,20 @@ func (d *Decoder) trim(ctx context.Context, first mark, last int64) error {
 		d.source.markers = d.first
 	}
 
-	found, err := d.inspect(ctx, end)
+	found, err := d.inspect(ctx)
 	if err != nil {
 		return err
 	}
 
-	if d.total == 0 || found.completed() != nil {
+	if d.total == 0 {
+		return d.separate(ctx, &found)
+	}
+
+	d.limit = found.latest(d.limit, end)
+
+	found.cut(d.limit)
+
+	if found.completed() != nil {
 		return d.close(ctx, &found)
 	}
 
@@ -291,12 +278,5 @@ func (d *Decoder) trim(ctx context.Context, first mark, last int64) error {
 		return d.trim(ctx, first, last)
 	}
 
-	err = d.separate(ctx, &found)
-	if err != nil {
-		return err
-	}
-
-	d.surveyed = true
-
-	return d.close(ctx, &found)
+	return d.separate(ctx, &found)
 }

@@ -26,10 +26,12 @@ func (d *Decoder) find(ctx context.Context, sample int64) error {
 
 	d.stats, d.position.followed = stats, followed
 
-	found, err := d.inspect(ctx, d.limit)
+	found, err := d.inspect(ctx)
 	if err != nil {
 		return err
 	}
+
+	found.cut(d.limit)
 
 	d.parts = found.parts(d.limit, d.position.step)
 

@@ -45,6 +45,11 @@ type source struct {
 	afterMarker bool
 	// moved reports whether file has to move to the end of the unused bytes before the next read.
 	moved bool
+	// work is how much work the searches have done so far. Each byte in the file that the source has gone over counts
+	// as one, used or not. So do every eight samples that have been decoded.
+	work int64
+	// allowed is how much work there can be before searches that go over the same bytes many times stop.
+	allowed int64
 	// markers is the offset from which on a search for a frame header also stops at a marker that starts a stream, or
 	// unknown when no search does.
 	markers int64
@@ -64,6 +69,10 @@ const (
 	// maxKept is the largest buffer that is kept once the bytes in it are used. The largest frame that is
 	// not damaged takes about 2 MiB, so only damage makes a larger one.
 	maxKept = 8 << 20
+	// maxWalks is how many times searches can go over a part of the file. Each one can go over a long gap again.
+	maxWalks = 4
+	// extraWork is how much work they can do on top of that. In a short part, many of them meet the same frames.
+	extraWork = 16 << 20
 )
 
 // Errors of a source.
@@ -89,6 +98,14 @@ func (s *source) More() ([]byte, error) {
 	err := s.fill(unknown)
 
 	return s.buffer.Bytes(), err
+}
+
+// allow lets searches go over a part of the file again and again, up to a limit.
+//
+// Parameters:
+//   - size: the number of bytes in that part.
+func (s *source) allow(size int64) {
+	s.allowed = s.work + maxWalks*size + extraWork
 }
 
 // fill reads once into the buffer.
@@ -226,7 +243,11 @@ func (s *source) moveTo(offset int64) {
 func (s *source) pass(count int) []byte {
 	used := s.buffer.Next(count)
 	if len(used) > 0 {
-		s.end, s.offset = s.places.pass(len(used))
+		end, offset := s.places.pass(len(used))
+
+		s.work += end - s.end
+
+		s.end, s.offset = end, offset
 		s.ahead, s.held = max(s.ahead-len(used), 0), landmarkNone
 	}
 
@@ -241,4 +262,12 @@ func (s *source) release() {
 	if s.pages != nil {
 		s.pages.Release()
 	}
+}
+
+// spent reports whether searches have come to the limit that they were given.
+//
+// Returns:
+//   - bool: whether they have.
+func (s *source) spent() bool {
+	return s.work >= s.allowed
 }

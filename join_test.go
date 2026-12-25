@@ -5,6 +5,7 @@ package flac
 
 import (
 	"bytes"
+	"io"
 	"slices"
 	"testing"
 
@@ -14,67 +15,6 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
-
-// TestLenOtherAudio checks that other audio in the place of a frame starts another stream, when no marker shows it. One
-// of eight frames has to differ, since two streams can both start with silence.
-func TestLenOtherAudio(t *testing.T) {
-	t.Parallel()
-
-	const frames, size = 600, 80
-
-	first, other := fixedStream(134, 2, frames, size), fixedStream(135, 2, 700, size)
-
-	third := fixedStream(119, 2, 700, size).from(0)
-
-	// The indexes of this stream go up from those of a short one, but its numbers go down.
-	late := fixedStream(125, 2, 90, 400).from(3)
-
-	quiet := audio{channels: [][]int64{make([]int64, size), make([]int64, size)}, layout: 1, bitDepth: 16}
-
-	silence := make([][]byte, 9)
-
-	for number := range silence {
-		silence[number] = quiet.frame(uint64(number))
-	}
-
-	// after returns some silent frames of a stream and then the rest of it.
-	after := func(from, to int, stream *madeStream) []byte {
-		return append(slices.Concat(silence[from:to]...), stream.from(to)...)
-	}
-
-	for name, test := range map[string]struct {
-		first []byte
-		other []byte
-		total uint64
-		want  int64
-	}{
-		"without its first frames":     {first.from(0), other.from(7), 0, frames * size},
-		"with a wrong total":           {first.from(0), other.from(7), 500 * size, frames * size},
-		"with sample numbers":          {first.from(0), variableStream(true).from(10), 0, frames * size},
-		"with unmarked sample numbers": {first.from(0), variableStream(false).from(3), 0, frames * size},
-		"all of those after one frame": {first.frames[0], variableStream(false).from(0), 0, size},
-		"after shorter blocks":         {slices.Concat(first.frames[:10]...), late, 10 * size, 10 * size},
-		"after sample numbers":         {slices.Concat(variableStream(false).frames[:5]...), late, 570, 570},
-		"after a long gap":             {append(first.from(0), make([]byte, 200<<10)...), other.from(300), 0, frames * size},
-		"after a single frame":         {first.frames[0], other.from(0), 0, size},
-		"a few frames before a third":  {slices.Concat(first.frames[:200]...), append(slices.Concat(other.frames[190:250]...), third...), 0, 200 * size},
-		"when the first lacks it":      {append(slices.Concat(first.frames[:7]...), first.from(8)...), other.from(7), 0, frames * size},
-		"both start with silence":      {after(0, 3, first), after(0, 3, other), 0, frames * size},
-		"both go on with silence":      {after(0, 8, first), after(1, 8, other), 0, frames * size},
-		"both are silent for too long": {after(0, 9, first), after(1, 9, other), 0, 700 * size},
-		"the total shows it then":      {after(0, 9, first), after(1, 9, other), frames * size, frames * size},
-		"and the number 0 too":         {after(0, 9, first), after(0, 9, other), 0, frames * size},
-		"and with a wrong total":       {after(0, 9, first), after(0, 9, other), 500 * size, frames * size},
-		"repeat of the first ones":     {first.from(0), first.from(0), frames * size, frames * size},
-		"repeat of silence":            {after(0, 3, first), after(0, 3, first), frames * size, frames * size},
-	} {
-		decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(fixedInfo(size, test.total), test.first, test.other)))
-		require.NoError(t, err, name)
-
-		length, _ := decoder.Len()
-		assert.Equal(t, test.want, length, name)
-	}
-}
 
 // TestLenFailure checks that a read that fails once always gives an error, whichever read it is and whether STREAMINFO
 // has the length or not.
@@ -152,96 +92,6 @@ func TestLenLongBlocks(t *testing.T) {
 
 		length, _ := decoder.Len()
 		assert.Equal(t, int64((frames+1)*size), length, "frames repeated from %d to %d", repeat[0], repeat[1])
-	}
-}
-
-// TestCompare checks the comparison of two stretches whose numbers count samples, in a file whose first stream counts
-// frames. One of eight frames has to differ, and frames that one of the two lacks show nothing.
-func TestCompare(t *testing.T) {
-	t.Parallel()
-
-	const size = 80
-
-	made := fixedStream(188, 2, 40, size)
-
-	// counted returns twelve frames that count samples, with other audio in one of them.
-	counted := func(changed uint64) [][]byte {
-		run := make([][]byte, 0, 12)
-
-		for number := range uint64(12) {
-			seed := 200 + number
-			if number == changed {
-				seed = 300
-			}
-
-			run = append(run, noise(seed, 2, size, 16).frame((100+number)*size))
-		}
-
-		return run
-	}
-
-	for name, test := range map[string]struct {
-		again [][]byte
-		want  likeness
-	}{
-		"the same":               {counted(unknown), likenessSame},
-		"another eighth":         {counted(7), likenessOther},
-		"another ninth":          {counted(8), likenessSame},
-		"without the first ones": {counted(unknown)[3:], likenessSame},
-		"other after a lost one": {slices.Concat(counted(5)[:3], counted(5)[4:]), likenessOther},
-	} {
-		audio := slices.Concat(made.frames[:20], counted(unknown), made.frames[:1], test.again)
-
-		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, 0), slices.Concat(audio...)...)))
-		require.NoError(t, err)
-
-		decoder.limit = place{offset: unknown, sample: unknown}
-
-		found, err := decoder.stretches(t.Context())
-		require.NoError(t, err)
-
-		require.GreaterOrEqual(t, len(found.stretches), 4, name)
-
-		shown, err := decoder.compare(t.Context(), &found.stretches[len(found.stretches)-1], &found.stretches[1])
-		require.NoError(t, err)
-		assert.Equal(t, test.want, shown, name)
-	}
-}
-
-// TestLenDamagedRepeat checks the length when the numbers go back to frames that are all damaged where they came first.
-// The whole frames after those can still show a repeat. They do not show another stream, since they can be foreign.
-func TestLenDamagedRepeat(t *testing.T) {
-	t.Parallel()
-
-	const size = 80
-
-	made, other := fixedStream(192, 2, 600, size), fixedStream(193, 2, 600, size)
-
-	start := slices.Clone(made.frames[:200])
-	for at := range maxCompared + 2 {
-		start[100+at] = damaged(start[100+at])
-	}
-
-	foreign := slices.Clone(other.frames[:260])
-	for at := range maxCompared {
-		foreign[160+at] = damaged(foreign[160+at])
-	}
-
-	for name, test := range map[string]struct {
-		audio [][]byte
-		// total is the number of frames by the length in STREAMINFO.
-		total uint64
-		want  int64
-	}{
-		"a repeat":       {slices.Concat(start, made.frames[100:]), 300, 600},
-		"another stream": {slices.Concat(start, other.frames[100:]), 300, 200},
-		"foreign frames": {slices.Concat(made.frames[:160], foreign[160:], made.frames[160:500]), 500, 500},
-	} {
-		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, test.total*size), slices.Concat(test.audio...)...)))
-		require.NoError(t, err, name)
-
-		length, _ := decoder.Len()
-		assert.Equal(t, test.want*size, length, name)
 	}
 }
 
@@ -396,5 +246,117 @@ func TestLenLateMarker(t *testing.T) {
 
 		length, _ := decoder.Len()
 		assert.Equal(t, int64(frames*size), length, name)
+	}
+}
+
+// TestReadIntoNext checks that Read goes on into the next stream after a seek has read every header of the first one. A
+// marker then stops no search.
+func TestReadIntoNext(t *testing.T) {
+	t.Parallel()
+
+	made, audio := strays{frames: 1200, at: 300, long: 4, from: 20, block: partBlock}.parts()
+	next := append(fixedInfo(100, 0), fixedStream(222, 2, 50, 100).from(0)...)
+	file := slices.Concat(fixedInfo(partBlock, 1200*partBlock), slices.Concat(audio...), next)
+
+	decoder, err := Open(t.Context(), bytes.NewReader(file))
+	require.NoError(t, err)
+
+	requireAt(t, decoder, made, 350*partBlock, "past the foreign frames")
+	require.NotEmpty(t, decoder.parts)
+
+	assert.Equal(t, io.EOF, play(t, decoder).end)
+	assert.Equal(t, int64(50*100), decoder.Position())
+}
+
+// TestBeginsGap checks that the search for another stream does not go over a gap in the first one. The first stream has
+// none of the whole frames after the number 0 before that gap.
+func TestBeginsGap(t *testing.T) {
+	t.Parallel()
+
+	const size, gap = 80, 1 << 20
+
+	made := fixedStream(225, 2, 30, size).frames
+
+	again := slices.Clone(made[:12])
+	for at := range maxCompared {
+		again[1+at] = damaged(again[1+at])
+	}
+
+	file := slices.Concat(fixedInfo(size, 0), slices.Concat(made[1:9]...), make([]byte, gap), slices.Concat(made[9:]...),
+		slices.Concat(again...))
+
+	decoder, err := Open(t.Context(), bytes.NewReader(file))
+	require.NoError(t, err)
+
+	// Open has found the length, and the frames after it do not count anymore.
+	decoder.limit = place{offset: int64(len(file)), sample: unknown}
+
+	found, err := decoder.stretches(t.Context())
+	require.NoError(t, err)
+	require.Len(t, found.stretches, 2)
+
+	before := decoder.source.work
+
+	begins, err := decoder.begins(t.Context(), &found.stretches[0], found.stretches[1].first)
+	require.NoError(t, err)
+	assert.False(t, begins)
+	assert.Less(t, decoder.source.work-before, int64(walkSize))
+}
+
+// TestReadIntoCrowded checks that the samples of the next stream count from 0 when the first one repeats a frame too often
+// for Open to find where the next one starts. That one has larger blocks.
+func TestReadIntoCrowded(t *testing.T) {
+	t.Parallel()
+
+	const size, frames = 80, 700
+
+	made := fixedStream(226, 2, 300, size).frames
+	next := fixedStream(227, 2, frames, size+20).frames
+	audio := slices.Concat(made, slices.Repeat(made[5:6], maxStretches), next)
+
+	decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, 0), slices.Concat(audio...)...)))
+	require.NoError(t, err)
+
+	assert.Equal(t, io.EOF, play(t, decoder).end)
+	assert.Equal(t, int64(frames*(size+20)), decoder.Position())
+}
+
+// TestReadRepeatInPages checks that an Ogg stream that starts again is still one that ends before the length in
+// STREAMINFO. Its pages do not hide another stream.
+func TestReadRepeatInPages(t *testing.T) {
+	t.Parallel()
+
+	const size = 80
+
+	// A frame of another stream in the pages does not start one, since its number is not 0.
+	audio := slices.Insert(fixedStream(228, 2, 100, size).frames, 50, fixedStream(229, 2, 11, size).frames[10])
+	pages := flactest.OggStream{Segments: 20, Serial: flacSerial}.Pages(fixedInfo(size, 150*size), audio...)
+
+	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(slices.Concat(pages[:6]...), slices.Concat(pages[1:]...))))
+	require.NoError(t, err)
+
+	length, _ := decoder.Len()
+	assert.Equal(t, int64(100*size), length)
+	assert.Equal(t, io.ErrUnexpectedEOF, play(t, decoder).end)
+}
+
+// TestReadIntoHidden checks that the samples of the next Ogg stream count from 0 although damage hides its start. No page
+// of the first stream is whole, so those of the next one look like more of it.
+func TestReadIntoHidden(t *testing.T) {
+	t.Parallel()
+
+	const frames, size = 12, 100
+
+	pages := flactest.OggStream{Segments: 32, Serial: flacSerial}.Pages(fixedInfo(40, 0), fixedStream(223, 2, frames, 40).frames...)
+	next := flactest.OggStream{Segments: 32, Serial: flacSerial + 1}.Pages(fixedInfo(size, 0), fixedStream(224, 2, frames, size).frames...)
+
+	for _, page := range slices.Concat(pages, next[:1]) {
+		// Only the checksum is wrong.
+		page[22] ^= 1
+	}
+
+	for _, decoder := range openBoth(t, slices.Concat(slices.Concat(pages...), slices.Concat(next...))) {
+		assert.Equal(t, io.EOF, play(t, decoder).end)
+		assert.Equal(t, int64(frames*size), decoder.Position())
 	}
 }

@@ -270,8 +270,10 @@ func TestInspectCrowded(t *testing.T) {
 		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(80, 0), slices.Concat(test.audio...)...)))
 		require.NoError(t, err, name)
 
-		found, err := decoder.inspect(t.Context(), decoder.limit)
+		found, err := decoder.inspect(t.Context())
 		require.NoError(t, err, name)
+
+		found.cut(decoder.limit)
 
 		last := found.stretches[len(found.stretches)-1]
 
@@ -298,7 +300,7 @@ func TestLenStretches(t *testing.T) {
 	}
 
 	// Two constant subframes take six bytes, so this frame is far smaller than the others.
-	quiet := audio{channels: [][]int64{make([]int64, size), make([]int64, size)}, layout: 1, bitDepth: 16}
+	quiet := silence(size)
 	small := [][]byte{quiet.header(100).Frame(make([]byte, 6))}
 
 	// These frames have one channel.

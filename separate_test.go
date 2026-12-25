@@ -275,7 +275,7 @@ func TestPositionPast(t *testing.T) {
 	}{
 		"foreign frames":             {slices.Concat(made[:300], foreign, made[310:]), 900, 600, io.ErrUnexpectedEOF},
 		"a right length":             {slices.Concat(made[:300], foreign, made[310:]), 600, 600, io.EOF},
-		"a copy and a damaged frame": {slices.Concat(made[:400], made[:400], [][]byte{damaged(made[400])}), 900, 401, io.EOF},
+		"a copy and a damaged frame": {slices.Concat(made[:400], made[:400], [][]byte{damaged(made[400])}), 900, 401, io.ErrUnexpectedEOF},
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, test.total*size), slices.Concat(test.audio...)...)))
 		require.NoError(t, err, name)
@@ -292,16 +292,7 @@ func TestLenQuietStarts(t *testing.T) {
 
 	const size = 80
 
-	quiet := audio{channels: [][]int64{make([]int64, size), make([]int64, size)}, layout: 1, bitDepth: 16}
-
-	track := func(seed uint64, frames int) []byte {
-		made := fixedStream(seed, 2, frames, size)
-		for number := range uint64(maxCompared + 2) {
-			made.frames[number] = quiet.frame(number)
-		}
-
-		return made.from(0)
-	}
+	track := func(seed uint64, frames int) []byte { return quietStream(seed, maxCompared+2, frames, size).from(0) }
 
 	for name, marker := range map[string][]byte{"marked": fixedInfo(size, 0), "unmarked": nil} {
 		file := slices.Concat(fixedInfo(size, 700*size), track(171, 400), marker, track(172, 800), marker, track(188, 850))
@@ -343,6 +334,7 @@ func TestSurveyContinues(t *testing.T) {
 		"only foreign frames":       {[]int{0, 1, 1}, [][2]int64{{0, 50}, {0, 5}, {50, 60}}, 1, false},
 		"only frames that it has":   {[]int{0, 1, 0}, [][2]int64{{0, 50}, {0, 5}, {40, 50}}, 1, false},
 		"the next frames":           {[]int{0, 1, 0}, [][2]int64{{0, 50}, {0, 5}, {50, 60}}, 1, true},
+		"higher foreign ones first": {[]int{0, 1, 0}, [][2]int64{{0, 50}, {70, 90}, {50, 60}}, 1, true},
 		"a step back":               {[]int{0, 1, 0}, [][2]int64{{0, 50}, {0, 5}, {40, 60}}, 1, true},
 		"its first frame":           {[]int{0, 1, 0, 0}, [][2]int64{{0, 50}, {0, 5}, {0, 60}, {60, 70}}, 1, false},
 		"frames after a repeat":     {[]int{0, 1, 0, 0}, [][2]int64{{0, 50}, {0, 5}, {0, 10}, {50, 70}}, 1, true},

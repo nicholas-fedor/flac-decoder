@@ -132,6 +132,24 @@ func (s *survey) lacks(count int, sample int64) bool {
 		})
 }
 
+// latest returns the last place where the stream can end. The first look at a few frames can have found its end among
+// those that are not told apart.
+//
+// Parameters:
+//   - limit: the end of the last frame that the survey has gone through.
+//   - end: where the stream seems to end after the first look.
+//
+// Returns:
+//   - place: the second one when it is at the length in STREAMINFO and frames before it are not told apart. Otherwise
+//     it is the first one.
+func (s *survey) latest(limit, end place) place {
+	if s.hides(end.offset) && end.sample == s.total {
+		return end
+	}
+
+	return limit
+}
+
 // outweighs reports whether the origin of a stretch takes so many bytes that the frames in its place from those before
 // it are the foreign ones. What comes after the stretch does not count, and frames with the same number count once.
 //
@@ -197,8 +215,13 @@ func (s *survey) recovers(at int) bool {
 //   - next: the stretch that comes after it in the file.
 //
 // Returns:
-//   - bool: whether it does. A foreign last stretch is none of the stream's when the stream goes on with the next one.
+//   - bool: whether it does. It is also true when no other stretch can be told apart. A foreign last stretch is none of
+//     the stream's when the stream goes on with the next one.
 func (s *survey) stops(next *stretch) bool {
+	if s.crowded {
+		return true
+	}
+
 	count := len(s.stretches)
 	last := &s.stretches[count-1]
 
@@ -211,6 +234,23 @@ func (s *survey) stops(next *stretch) bool {
 	// After a marker, another stream can start with a frame that the first one lacks.
 	return !last.foreign || !s.lacks(count-1, next.first.sample) ||
 		last.marked && s.source(count, next) == len(s.origins)
+}
+
+// arrives reports whether the stream can end before a stretch because it has come to the length in STREAMINFO.
+//
+// Frames that end at that length are foreign when the stream goes on with one that it still lacks.
+//
+// Parameters:
+//   - found: the stretches before it.
+//   - next: the stretch.
+//
+// Returns:
+//   - bool: whether it can.
+func (d *Decoder) arrives(found *survey, next *stretch) bool {
+	count := len(found.stretches)
+	last := &found.stretches[count-1]
+
+	return found.completes(last, next) && !found.lacks(count, next.first.sample) && d.divides(last.last, next.first)
 }
 
 // confirmed reports whether the length in STREAMINFO ends at a sample.
@@ -231,33 +271,33 @@ func (d *Decoder) confirmed(end int64) bool {
 // Parameters:
 //   - ctx: cancels the search for the frames to compare.
 //   - found: the stretches before it.
-//   - next: the stretch, which only starts at the limit when the frames have run out. The decoder stands after its
-//     first frame, unless the stream ends.
+//   - next: the stretch. The decoder stands after its first frame, unless the stream ends.
 //
 // Returns:
 //   - bool: whether it does for certain. It is also true when no other stretch can be told apart.
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) ends(ctx context.Context, found *survey, next *stretch) (bool, error) {
-	if d.end != nil {
-		return true, nil //nolint:nilerr // The end of the stream is no failure.
-	}
+	last := &found.stretches[len(found.stretches)-1]
 
-	count := len(found.stretches)
-	last := &found.stretches[count-1]
+	var (
+		over bool
+		err  error
+	)
 
-	if found.total == 0 {
-		return d.renews(last.last, next.first), nil
-	}
-
-	// Frames that end at the length in STREAMINFO are foreign when the stream goes on with one that it still lacks.
-	if !found.completes(last, next) || found.lacks(count, next.first.sample) || !d.divides(last.last, next.first) {
+	switch {
+	case found.total == 0 && d.renews(last.last, next.first) && !d.source.spent():
+		// The rest of the file belongs to other streams then, so its headers do not matter.
+		over, err = d.begins(ctx, &found.stretches[0], next.first)
+	case d.arrives(found, next):
+		// The frames can also be foreign because they differ from those of the stream.
+		err = d.traceRest(ctx, found)
+		over = err == nil && found.stops(next)
+	default:
 		return false, nil
 	}
 
-	// They can also be foreign when they differ from those of the stream.
-	err := d.traceRest(ctx, found)
-	if err != nil || found.crowded || found.stops(next) {
-		return err == nil, err
+	if err != nil || over {
+		return over, err
 	}
 
 	d.moveTo(next.first.place)
@@ -267,8 +307,8 @@ func (d *Decoder) ends(ctx context.Context, found *survey, next *stretch) (bool,
 
 // misses reports whether a frame before the limit can start another stream that Open has not found.
 //
-// Open can miss one, unless the length in STREAMINFO ends at the limit or the headers of all frames have shown the end
-// in place of a wrong length. The number 0 still shows it, but proves nothing while Open looks for the limit.
+// Open can miss one, unless the length in STREAMINFO ends at the limit or the headers of all frames have shown the end.
+// The number 0 still shows it, but proves nothing while Open looks for the limit.
 //
 // Parameters:
 //   - header: the frame's header. Its number is not above that of the frame before it.

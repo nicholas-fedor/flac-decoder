@@ -155,6 +155,57 @@ func TestInterleave(t *testing.T) {
 	assert.Zero(t, decoded.interleave(make([]int32, 3), 3))
 }
 
+// quietStream returns a stereo stream of 16-bit noise that starts with silence.
+//
+// Parameters:
+//   - seed: the seed of the noise.
+//   - silent: the number of silent frames.
+//   - frames: the number of all frames.
+//   - size: the number of samples in each channel of a frame.
+//
+// Returns:
+//   - *madeStream: the stream.
+func quietStream(seed uint64, silent, frames, size int) *madeStream {
+	made := fixedStream(seed, 2, frames, size)
+
+	clear(made.samples[:2*silent*size])
+
+	for number := range silent {
+		made.frames[number] = silence(size).frame(uint64(number))
+	}
+
+	return made
+}
+
+// silence returns stereo audio of zeros.
+//
+// Parameters:
+//   - size: the number of samples in each channel.
+//
+// Returns:
+//   - audio: the audio.
+func silence(size int) audio {
+	return audio{channels: [][]int64{make([]int64, size), make([]int64, size)}, layout: 1, bitDepth: 16}
+}
+
+// TestSilent checks that only a block with one value in every channel is silent.
+func TestSilent(t *testing.T) {
+	t.Parallel()
+
+	still, loud := []int64{7, 7, 7}, []int64{0, 0, 1}
+
+	for name, test := range map[string]struct {
+		channels [][]int64
+		want     bool
+	}{
+		"one value in each channel": {[][]int64{still, {0, 0, 0}}, true},
+		"audio in the first one":    {[][]int64{loud, still}, false},
+		"audio in the second one":   {[][]int64{still, loud}, false},
+	} {
+		assert.Equal(t, test.want, (&block{channels: test.channels}).silent(), name)
+	}
+}
+
 // TestDrop checks that a dropped block has nothing left.
 func TestDrop(t *testing.T) {
 	t.Parallel()

@@ -295,7 +295,7 @@ func TestInspect(t *testing.T) {
 	decoder.position.found, decoder.position.proven = 0, false
 	limit, start := decoder.limit, decoder.audio
 
-	found, err := decoder.inspect(t.Context(), decoder.limit)
+	found, err := decoder.inspect(t.Context())
 	require.NoError(t, err)
 
 	assert.Len(t, found.stretches, 3)
@@ -318,19 +318,19 @@ func TestLenTail(t *testing.T) {
 }
 
 // TestLenFewStreams checks that Open reads only parts of a file in which three streams follow each other, with markers
-// between them and without.
+// between them and without. All of them start with the same silence.
 func TestLenFewStreams(t *testing.T) {
 	t.Parallel()
 
 	const frames, size, readSize = 2000, 80, 1000
 
-	first, others := fixedStream(198, 2, frames, size), make([][]byte, 0, 2)
-	for seed := range uint64(2) {
-		others = append(others, fixedStream(199+seed, 2, frames, size).from(0))
+	made := make([][]byte, 0, 3)
+	for seed := range uint64(3) {
+		made = append(made, quietStream(198+seed, 2, frames, size).from(0))
 	}
 
 	for name, start := range map[string][]byte{"marked": fixedInfo(size, 1), "unmarked": nil} {
-		file := slices.Concat(fixedInfo(size, 0), first.from(0), start, others[0], start, others[1])
+		file := slices.Concat(fixedInfo(size, 0), made[0], start, made[1], start, made[2])
 
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err, name)

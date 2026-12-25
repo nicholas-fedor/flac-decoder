@@ -104,7 +104,7 @@ func (s *survey) assign(at, index int) {
 	}
 }
 
-// cut makes the last stretch go up to the limit, since what comes after it is not told apart.
+// cut makes the last stretch go up to the limit when what comes after it is not told apart.
 //
 // The stream itself goes on after foreign frames, since those say nothing about what comes after them. It also goes on
 // after frames past a limit that the length in STREAMINFO confirms. A stretch that ends at that length keeps its end,
@@ -113,6 +113,10 @@ func (s *survey) assign(at, index int) {
 // Parameters:
 //   - limit: the end of the stream.
 func (s *survey) cut(limit place) {
+	if !s.crowded {
+		return
+	}
+
 	at := len(s.stretches) - 1
 	last := &s.stretches[at]
 
@@ -153,26 +157,6 @@ func (s *survey) end() stretch {
 	}
 
 	return highest
-}
-
-// merge makes one origin of two.
-//
-// Parameters:
-//   - one: the index of an origin, or the number of origins for none.
-//   - other: the index of another one.
-//
-// Returns:
-//   - int: the index of the origin that both now have. It is that of the first one.
-func (s *survey) merge(one, other int) int {
-	into, from := min(one, other), max(one, other)
-
-	for at := range s.traced {
-		if s.stretches[at].origin == from {
-			s.assign(at, into)
-		}
-	}
-
-	return into
 }
 
 // repeatsJump reports whether the numbers jump from the end of a stretch to an origin as they have done before.
@@ -252,61 +236,6 @@ func (s *survey) source(count int, next *stretch) int {
 	return len(s.origins)
 }
 
-// match compares the frames of a stretch with those that earlier ones have with the same numbers. Two origins become
-// one when both have the same frames as the stretch.
-//
-// Beyond the limit on comparisons, it takes the stretch and those after it out of the survey.
-//
-// Parameters:
-//   - ctx: cancels the search for the frames.
-//   - found: the survey.
-//   - at: the index of the stretch.
-//
-// Returns:
-//   - int: the index of the origin that has the same frames, or the number of origins when none has.
-//   - map[int]bool: whether an origin has others in their place.
-//   - error: a read or seek error, or the context's error.
-func (d *Decoder) match(ctx context.Context, found *survey, at int) (int, map[int]bool, error) {
-	next := &found.stretches[at]
-	differs, same := make(map[int]bool), len(found.origins)
-
-	for before := range at {
-		other := &found.stretches[before]
-
-		switch {
-		case differs[other.origin] || other.origin == same:
-			continue
-		case other.step != next.step:
-			// Frames whose numbers count something else differ without a look at them.
-			differs[other.origin] = true
-
-			continue
-		case !next.meets(other):
-			continue
-		case found.compared == maxComparisons:
-			found.stretches, found.crowded = found.stretches[:at], true
-
-			return same, differs, nil
-		default:
-		}
-
-		found.compared++
-
-		shown, err := d.compare(ctx, next, other)
-		if err != nil {
-			return same, nil, err
-		}
-
-		if shown == likenessSame {
-			same = found.merge(same, other.origin)
-		}
-
-		differs[other.origin] = shown == likenessOther
-	}
-
-	return same, differs, nil
-}
-
 // trace finds the origin of a stretch, once it knows those of the stretches before it.
 //
 // The frames decide where another stretch has some with the same numbers. Otherwise the numbers and the bytes decide.
@@ -319,12 +248,17 @@ func (d *Decoder) match(ctx context.Context, found *survey, at int) (int, map[in
 // Returns:
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) trace(ctx context.Context, found *survey, at int) error {
-	same, differs, err := d.match(ctx, found, at)
+	shown, err := d.match(ctx, found, at)
 	if err != nil || at == len(found.stretches) {
 		return err
 	}
 
 	next, before := &found.stretches[at], &found.stretches[at-1]
+
+	same, together := found.unite(shown)
+
+	// After a marker, two streams can also share all the frames that are left of them.
+	next.restarted = next.first.header.Number == 0 && together > likenessSilent && !before.marked
 
 	// The bytes of a stretch count for a new origin until an earlier one shows.
 	next.origin = same
@@ -335,7 +269,7 @@ func (d *Decoder) trace(ctx context.Context, found *survey, at int) error {
 	}
 
 	// No other stream starts inside the pages of an Ogg stream.
-	next.foreign = differs[0] && !d.joined(before.last.offset, next.first.offset)
+	next.foreign = shown[0] == likenessOther && !d.joined(before.last.offset, next.first.offset)
 
 	found.assign(at, same)
 

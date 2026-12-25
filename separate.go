@@ -38,11 +38,31 @@ func (s *survey) claims(index int) bool {
 	return true
 }
 
+// buries reports whether another stream can start inside the pages of the first one in an Ogg file. Damage has then
+// hidden its first page, so its pages look like more of the first stream.
+//
+// Parameters:
+//   - found: the survey.
+//
+// Returns:
+//   - bool: whether a frame there has the number 0 and is not one that the first stream repeats.
+func (d *Decoder) buries(found *survey) bool {
+	for index := 1; index < len(found.stretches); index++ {
+		each, before := &found.stretches[index], &found.stretches[index-1]
+
+		if each.first.header.Number == 0 && each.origin > 0 && d.joined(before.last.offset, each.first.offset) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // continues reports whether the stream itself goes on after a stretch, so that no other one starts there for good.
 //
-// The first of its later stretches that gets past the numbers before that place decides. It has an origin that the
-// stream has had by then. One that starts at number 0 can be another stream, since two streams can start with the same
-// silence.
+// It does when it starts again before any frames that it can only have jumped to. Otherwise the first of its later
+// stretches that gets past the numbers before that place decides. It has an origin that the stream has had by then. One
+// that starts at number 0 can be another stream, since two streams can start with the same silence.
 //
 // Parameters:
 //   - at: the index of the stretch.
@@ -51,21 +71,23 @@ func (s *survey) claims(index int) bool {
 // Returns:
 //   - bool: whether it goes on.
 func (s *survey) continues(at int, owned []bool) bool {
-	last := &s.stretches[0]
+	last, later, jumped := s.reached(at, owned), s.stretches[at+1:], false
 
-	for index := range s.stretches {
-		each := &s.stretches[index]
+	for index := range later {
+		each := &later[index]
 
 		switch {
-		case !owned[each.origin] || s.origins[each.origin].first > at || each.next <= last.next:
-		case index <= at:
-			last = each
-		case each.first.header.Number == 0:
-			return false
-		case each.first.sample <= last.next:
+		case !owned[each.origin]:
+		case s.origins[each.origin].first > at:
+			// Another stream that lacks its first frames looks the same.
+			jumped = true
+		case each.restarted && !jumped:
 			return true
+		case each.next <= last.next:
+		case each.first.sample <= last.next:
+			return each.first.header.Number > 0
 		default:
-			return s.replaced(last, s.stretches[at+1:index], each, owned)
+			return s.replaced(last, later[:index], each, owned)
 		}
 	}
 
@@ -95,6 +117,26 @@ func (s *survey) overtaken(jumped *origin) bool {
 //   - bool: whether neither the frames nor the length in STREAMINFO speak against it.
 func (s *survey) owns(index int) bool {
 	return !s.exceeds(s.origins[index].top) && s.claims(index)
+}
+
+// reached returns the stretch that the stream has got furthest with, up to some place in the file.
+//
+// Parameters:
+//   - at: the index of the last stretch before that place.
+//   - owned: whether each origin can be the stream itself.
+//
+// Returns:
+//   - *stretch: the first one with the highest number.
+func (s *survey) reached(at int, owned []bool) *stretch {
+	last := &s.stretches[0]
+
+	for index := range at + 1 {
+		if each := &s.stretches[index]; owned[each.origin] && each.next > last.next {
+			last = each
+		}
+	}
+
+	return last
 }
 
 // replaced reports whether foreign frames have only taken the place of those that the stream lacks before a stretch.
@@ -139,8 +181,8 @@ func (d *Decoder) disproves(found *survey, index int) bool {
 	return found.exceeds(from.top) && found.claims(index) && d.joined(d.first, found.stretches[from.first].first.offset)
 }
 
-// separate takes other streams out of a survey in which the stream does not end at the length in STREAMINFO. The
-// decoder then stands at the start of the audio.
+// separate moves the limit to the end of the stream when that is not at the length in STREAMINFO. It takes the streams
+// that come after the first one out of the survey. The decoder then stands at the start of the audio.
 //
 // Another stream starts after a marker or with the number 0, unless the first one goes on after that place. Frames past
 // that length are another stream's too, when the first one does not go past it.
@@ -161,8 +203,10 @@ func (d *Decoder) separate(ctx context.Context, found *survey) error {
 		row := &found.stretches[at]
 
 		if (row.marked || d.renews(row.last, found.stretches[at+1].first)) && !found.continues(at, owned) {
-			// Those that are left can have other origins without the ones after them.
-			found.stretches, found.traced = found.stretches[:at+1], 0
+			// Those that are left are all told apart. They can have other origins without the ones after them.
+			found.stretches, found.traced, found.crowded = found.stretches[:at+1], 0, false
+
+			d.source.allow(d.limit.offset - d.first)
 
 			break
 		}
@@ -179,5 +223,9 @@ func (d *Decoder) separate(ctx context.Context, found *survey) error {
 		}
 	}
 
-	return nil
+	found.cut(d.limit)
+
+	d.surveyed = !found.crowded && !d.buries(found)
+
+	return d.close(ctx, found)
 }

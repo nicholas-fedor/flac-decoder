@@ -256,7 +256,7 @@ func TestLenCopy(t *testing.T) {
 			// lengths holds the lengths without a total in STREAMINFO and with one.
 			lengths [2]int64
 		}{
-			"the whole stream":         {part, first.from(0), [2]int64{half, whole}},
+			"the whole stream":         {part, first.from(0), [2]int64{whole, whole}},
 			"the rest":                 {part, first.from(frames / 2), [2]int64{whole, whole}},
 			"the rest after damage":    {cut, first.from(frames / 2), [2]int64{whole, whole}},
 			"the rest after a gap":     {part, first.from(frames/2 + 3), [2]int64{whole, whole}},
@@ -293,8 +293,9 @@ func TestLenDoubtfulMarker(t *testing.T) {
 	damaged[30] ^= 1
 
 	for name, file := range map[string][]byte{
-		"a damaged copy": slices.Concat(info, start, damaged, rest),
-		"joined midway":  slices.Concat(start[len(made.frames[0]):], info, rest),
+		"a damaged copy":            slices.Concat(info, start, damaged, rest),
+		"joined midway":             slices.Concat(start[len(made.frames[0]):], info, rest),
+		"joined midway, and a loss": slices.Concat(start[len(made.frames[0]):], info, made.from(23), slices.Concat(made.frames[100:200]...)),
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err, name)

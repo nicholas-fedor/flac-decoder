@@ -65,8 +65,8 @@ type Decoder struct {
 	waste int64
 	// resynced reports whether bytes that are not a whole frame were passed over to reach the frame decoded last.
 	resynced bool
-	// surveyed reports whether the headers of all frames have shown the end of the stream in place of a wrong length in
-	// STREAMINFO.
+	// surveyed reports whether the headers of all frames have shown the end of the stream, when STREAMINFO has no right
+	// length. No other stream starts before that end then.
 	surveyed bool
 }
 
@@ -189,8 +189,8 @@ func (d *Decoder) Info() Info {
 //
 // It counts each group of channels as one sample. Only [Open] finds it.
 //
-// Read goes on past it when another stream of the same format follows, as where one file follows another. It can also
-// do so when a damaged file ends with frames that the stream repeats.
+// Read gives more samples than that in two cases. Another stream of the same format can follow, as where one file
+// follows another. The stream can also repeat some of its frames, as where a download has started again.
 //
 // Returns:
 //   - int64: the number of samples from the start of the stream to its end.

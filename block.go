@@ -133,6 +133,20 @@ func (b *block) resize(channels, size int) {
 	}
 }
 
+// silent reports whether the frame holds only silence. A constant value in a channel is silence too.
+//
+// Returns:
+//   - bool: whether it does.
+func (b *block) silent() bool {
+	for _, samples := range b.channels {
+		if slices.ContainsFunc(samples, func(sample int64) bool { return sample != samples[0] }) {
+			return false
+		}
+	}
+
+	return true
+}
+
 // skip leaves out the next samples.
 //
 // Parameters:

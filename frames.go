@@ -157,6 +157,9 @@ func (d *Decoder) charge(header frame.Header) {
 //   - error: [io.ErrUnexpectedEOF] when the stream ends inside the frame, an error for damage, or a
 //     read error, after which the frame can be decoded again.
 func (d *Decoder) decodeFrame(header frame.Header) error {
+	// A few bytes can hold many samples.
+	d.source.work += int64(header.BlockSize*header.Channels) / wastePerByte
+
 	err := d.readFrame(header)
 	if err == nil {
 		size := int64(d.reader.Offset())
