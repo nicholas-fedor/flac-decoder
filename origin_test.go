@@ -222,6 +222,75 @@ func TestLenRepeatJump(t *testing.T) {
 	}
 }
 
+// TestSurveyAdd checks which frames join the last stretch of a survey.
+func TestSurveyAdd(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		number int64
+		marked bool
+		traced int
+		want   int
+	}{
+		"the next one":          {number: 50, marked: false, traced: 0, want: 1},
+		"another one":           {number: 40, marked: false, traced: 0, want: 2},
+		"after a marker":        {number: 50, marked: true, traced: 0, want: 2},
+		"after a known stretch": {number: 50, marked: false, traced: 1, want: 2},
+	} {
+		found := surveyOf(nil, [2]int64{0, 50})
+		found.traced, found.stretches[0].marked = test.traced, test.marked
+
+		assert.True(t, found.add(rowOf(found.stretches[0].end.offset, 80, numbered(test.number, 80, false))), name)
+		assert.Len(t, found.stretches, test.want, name)
+	}
+
+	found := &survey{stretches: slices.Repeat([]stretch{rowOf(0, 80, numbered(5, 80, false))}, maxStretches)}
+	assert.False(t, found.add(rowOf(0, 80, numbered(5, 80, false))), "without room")
+	assert.Len(t, found.stretches, maxStretches, "without room")
+}
+
+// TestSurveyAddAfter checks where the next stretch starts when the numbers go on from a block that can be shorter than
+// those before it. Some frames are missing right before that block.
+func TestSurveyAddAfter(t *testing.T) {
+	t.Parallel()
+
+	const size, short = 80, 40
+
+	for name, test := range map[string]struct {
+		// last is the size of the last block of the first stretch, whose number is 55.
+		last   int
+		number int64
+		block  int
+		marked bool
+		// want is the number of the first frame of the next stretch.
+		want int64
+	}{
+		"others of its size":    {last: short, number: 56, block: short, marked: false, want: 55},
+		"others of another one": {last: short, number: 56, block: 30, marked: false, want: 56},
+		"other numbers":         {last: short, number: 60, block: short, marked: false, want: 60},
+		"after a marker":        {last: short, number: 56, block: short, marked: true, want: 56},
+		"after a full block":    {last: size, number: 56, block: size, marked: false, want: 56},
+	} {
+		found := surveyOf([]int{0}, [2]int64{0, 50})
+		whole := found.stretches[0]
+
+		found.stretches[0].add(numbered(55, test.last, false), whole.end.offset)
+		found.stretches[0].marked = test.marked
+
+		require.True(t, found.add(rowOf(whole.end.offset+frameBytes, size, numbered(test.number, test.block, false))), name)
+
+		first, next := &found.stretches[0], &found.stretches[1]
+		assert.Equal(t, test.want, next.first.header.Number, name)
+		assert.Equal(t, test.number, next.last.header.Number, name)
+
+		// Without that block, the first stretch is what it was before.
+		if test.want == 55 {
+			assert.Equal(t, place{offset: first.until, sample: first.next}, first.end, name)
+			assert.Equal(t, []any{whole.last, whole.next, whole.until}, []any{first.last, first.next, next.first.offset}, name)
+		}
+	}
+}
+
 // TestSurveyAssign checks what an origin takes over from a stretch.
 func TestSurveyAssign(t *testing.T) {
 	t.Parallel()
@@ -270,6 +339,17 @@ func TestSurveyCut(t *testing.T) {
 		assert.Equal(t, test.moved, last.end == limit, name)
 		assert.Equal(t, test.moved && (test.foreign || test.total > 0), last.origin == 0, name)
 	}
+
+	// The last block can be shorter than its number counts.
+	found, limit := surveyOf([]int{0}, [2]int64{0, 50}), place{offset: 60 * frameBytes, sample: 50*partBlock - 50}
+	found.stretches[0].end.sample -= 50
+
+	found.cut(limit)
+	assert.Equal(t, limit, found.stretches[0].end, "a short last block")
+
+	limit.sample, found.total = 40*partBlock, 40*partBlock
+	found.cut(limit)
+	assert.Equal(t, limit, found.stretches[0].end, "the first origin goes past the length")
 }
 
 // TestSurveyMerge checks that two origins become one with the highest stretch of both.
@@ -296,50 +376,25 @@ func TestSurveySource(t *testing.T) {
 	for name, test := range map[string]struct {
 		ranges  [][2]int64
 		origins []int
-		want    int
+		// want and marked are the origins without a marker right before the stretch, and with one.
+		want, marked int
 	}{
-		"frames in the place of others":    {[][2]int64{{0, 50}, {90, 100}, {60, 70}}, []int{0, 1}, 0},
-		"more missing than those replaced": {[][2]int64{{0, 50}, {90, 100}, {72, 80}}, []int{0, 1}, 2},
-		"a repeat before the gap":          {[][2]int64{{0, 50}, {10, 20}, {60, 70}}, []int{0, 0}, 1},
-		"right after a repeat":             {[][2]int64{{0, 50}, {10, 20}, {20, 30}}, []int{0, 0}, 1},
-		"the stream after foreign frames":  {[][2]int64{{0, 50}, {60, 70}, {50, 90}, {95, 97}}, []int{0, 1, 0}, 2},
-		"after both, the last one":         {[][2]int64{{0, 50}, {52, 59}, {60, 70}}, []int{0, 1}, 1},
-		"after lower ones":                 {[][2]int64{{100, 150}, {10, 20}, {160, 170}}, []int{0, 1}, 0},
+		"the next frames":                  {[][2]int64{{0, 50}, {50, 60}}, []int{0}, 0, 0},
+		"frames in the place of others":    {[][2]int64{{0, 50}, {90, 100}, {60, 70}}, []int{0, 1}, 0, 2},
+		"more missing than those replaced": {[][2]int64{{0, 50}, {90, 100}, {72, 80}}, []int{0, 1}, 2, 2},
+		"a repeat before the gap":          {[][2]int64{{0, 50}, {10, 20}, {60, 70}}, []int{0, 0}, 1, 1},
+		"right after a repeat":             {[][2]int64{{0, 50}, {10, 20}, {20, 30}}, []int{0, 0}, 1, 1},
+		"the next ones after others":       {[][2]int64{{0, 50}, {90, 100}, {50, 60}}, []int{0, 1}, 0, 0},
+		"the stream after foreign frames":  {[][2]int64{{0, 50}, {60, 70}, {50, 90}, {95, 97}}, []int{0, 1, 0}, 2, 2},
+		"after both, the last one":         {[][2]int64{{0, 50}, {52, 59}, {60, 70}}, []int{0, 1}, 1, 1},
+		"after lower ones":                 {[][2]int64{{100, 150}, {10, 20}, {160, 170}}, []int{0, 1}, 0, 2},
 	} {
 		found := surveyOf(test.origins, test.ranges...)
+		count := len(test.origins)
 
-		assert.Equal(t, test.want, found.source(len(test.origins)), name)
+		assert.Equal(t, test.want, found.source(count, &found.stretches[count]), name)
+
+		found.stretches[count-1].marked = true
+		assert.Equal(t, test.marked, found.source(count, &found.stretches[count]), "%s, after a marker", name)
 	}
-}
-
-// TestSurveyOwns checks what speaks against an origin that the numbers jump to. A repeat that goes over the jump does
-// not.
-func TestSurveyOwns(t *testing.T) {
-	t.Parallel()
-
-	for name, test := range map[string]struct {
-		ranges  [][2]int64
-		origins []int
-		want    bool
-	}{
-		"nothing":                     {[][2]int64{{0, 50}, {90, 100}}, []int{0, 1}, true},
-		"a repeat below the jump":     {[][2]int64{{0, 50}, {90, 100}, {10, 40}}, []int{0, 1, 0}, true},
-		"the stream goes on":          {[][2]int64{{0, 50}, {90, 100}, {40, 60}}, []int{0, 1, 0}, false},
-		"it ends where it jumped":     {[][2]int64{{0, 50}, {90, 100}, {40, 50}}, []int{0, 1, 0}, false},
-		"it jumps again":              {[][2]int64{{0, 50}, {90, 100}, {40, 50}, {90, 120}}, []int{0, 1, 0, 1}, true},
-		"it goes on, then jumps":      {[][2]int64{{0, 50}, {90, 100}, {40, 60}, {90, 120}}, []int{0, 1, 0, 1}, false},
-		"it jumps to other ones":      {[][2]int64{{0, 50}, {90, 100}, {40, 50}, {70, 80}}, []int{0, 1, 0, 2}, false},
-		"it jumps to higher ones":     {[][2]int64{{0, 50}, {90, 100}, {40, 50}, {120, 130}}, []int{0, 1, 0, 2}, false},
-		"it goes on after both jumps": {[][2]int64{{0, 50}, {90, 100}, {40, 50}, {90, 100}, {45, 55}}, []int{0, 1, 0, 1, 0}, false},
-	} {
-		found := surveyOf(test.origins, test.ranges...)
-
-		assert.Equal(t, test.want, found.owns(1), name)
-	}
-
-	// The second of two jumps is in the repeat too.
-	twice := []int{0, 1, 2, 0, 1, 2}
-	found := surveyOf(twice, [2]int64{0, 50}, [2]int64{60, 70}, [2]int64{90, 100}, [2]int64{40, 50}, [2]int64{60, 70}, [2]int64{90, 95})
-
-	assert.True(t, found.owns(2))
 }

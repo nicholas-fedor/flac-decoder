@@ -127,6 +127,14 @@ func TestStretchLeads(t *testing.T) {
 	whole := rowOf(0, 80, frames...)
 	ended := rowOf(0, 80, append(slices.Clone(frames[:9]), numbered(9, 40, false))...)
 
+	// These two frames take up 50 bytes each.
+	small := rowOf(1100, 80, numbered(14, 80, false), numbered(15, 80, false))
+	small.last.offset -= 50
+	small.end.offset -= 100
+
+	single := rowOf(1100, 80, numbered(14, 80, false))
+	single.end.offset -= 50
+
 	for name, test := range map[string]struct {
 		before stretch
 		next   stretch
@@ -142,6 +150,10 @@ func TestStretchLeads(t *testing.T) {
 		"one frame, then half of another": {rowOf(0, 80, frames[0]), rowOf(150, 80, numbered(3, 80, false)), 50, true},
 		"one frame, then less of another": {rowOf(0, 80, frames[0]), rowOf(149, 80, numbered(3, 80, false)), 49, false},
 		"numbers that count samples":      {whole, rowOf(1000, 1, numbered(800, 80, false)), 0, false},
+		"half the bytes of smaller ones":  {whole, small, 75, true},
+		"fewer bytes than those":          {whole, small, 74, false},
+		"half of them after smaller ones": {small, rowOf(1300, 80, numbered(20, 80, false), numbered(21, 80, false)), 75, true},
+		"before a single small one":       {whole, single, 100, false},
 		"marked sample numbers":           {whole, rowOf(1000, 80, numbered(800, 80, true)), 0, false},
 		"marked ones on both sides": {
 			rowOf(0, 80, numbered(0, 200, true)), rowOf(150, 80, numbered(600, 80, true)), 50, true,
@@ -172,6 +184,24 @@ func TestStretchMeets(t *testing.T) {
 	} {
 		assert.Equal(t, test.want, row.meets(&test.other), name)
 		assert.Equal(t, test.want, test.other.meets(&row), name)
+	}
+}
+
+// TestStretchShare checks how many bytes some samples of a stretch take up, whatever the sizes of its blocks.
+func TestStretchShare(t *testing.T) {
+	t.Parallel()
+
+	// The numbers count samples, and each frame has 100 bytes.
+	row := rowOf(0, 1, numbered(1000, 118, true), numbered(1118, 130, true), numbered(1248, 152, true))
+
+	for name, test := range map[string]struct{ from, to, want int64 }{
+		"all of them":      {0, 2000, 300},
+		"the first half":   {1000, 1200, 150},
+		"a quarter inside": {1100, 1200, 75},
+		"none":             {1400, 1500, 0},
+		"none before it":   {0, 1000, 0},
+	} {
+		assert.Equal(t, test.want, row.share(test.from, test.to), name)
 	}
 }
 

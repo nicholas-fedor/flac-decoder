@@ -71,38 +71,50 @@ func (d *Decoder) further(first, last int64) int64 {
 	return max(next, min(d.current+near/stride, last-d.largest))
 }
 
-// close moves the limit to the end of a stretch. The decoder then stands at the start of the audio.
+// close moves the limit to the end of the stream that a survey shows, and keeps the parts of the file up to there. The
+// decoder then stands at the start of the audio.
 //
 // Parameters:
 //   - ctx: cancels the search for the last whole frame.
-//   - row: the stretch.
+//   - found: the survey.
 //
 // Returns:
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) close(ctx context.Context, row *stretch) error {
-	var end place
+func (d *Decoder) close(ctx context.Context, found *survey) error {
+	row := found.end()
 
-	limit, before := d.limit, d.position
+	// A stretch that goes up to the limit can hold frames that are not told apart.
+	if row.end != d.limit {
+		var end place
 
-	err := d.enter(ctx, row, row.last.sample)
+		limit, before := d.limit, d.position
 
-	for err == nil && d.end == nil {
-		end.offset = d.past().offset
+		err := d.enter(ctx, &row, row.last.sample)
 
-		err = d.nextFrame(ctx, row.until)
+		for err == nil && d.end == nil {
+			end.offset = d.past().offset
+
+			err = d.nextFrame(ctx, row.until)
+		}
+
+		// The silence for damaged frames after the last whole one belongs to the stream.
+		end.sample = d.position.next
+
+		d.leave(limit, before)
+
+		if err != nil {
+			return err
+		}
+
+		// The limit also counts the silence for damaged frames that start after it.
+		if end.offset != limit.offset {
+			d.limit = end
+		}
 	}
 
-	// The silence for damaged frames after the last whole one belongs to the stream.
-	end.sample = d.position.next
+	d.parts = found.parts(d.limit, d.position.step)
 
-	d.leave(limit, before)
-
-	// The limit also counts the silence for damaged frames that start after it.
-	if end.offset != limit.offset {
-		d.limit = end
-	}
-
-	return err
+	return nil
 }
 
 // cross moves on to the frame after a place where the numbers go down, and tells whether that frame starts another
@@ -173,11 +185,9 @@ func (d *Decoder) inspect(ctx context.Context, end place) (survey, error) {
 		return found, err
 	}
 
-	for at := 1; at < len(found.stretches); at++ {
-		err = d.trace(ctx, &found, at)
-		if err != nil {
-			return found, err
-		}
+	err = d.traceRest(ctx, &found)
+	if err != nil {
+		return found, err
 	}
 
 	if found.crowded {
@@ -194,6 +204,7 @@ func (d *Decoder) inspect(ctx context.Context, end place) (survey, error) {
 
 // look looks at a few frames for the end of the stream. It moves the limit back to each place where another stream
 // starts for certain.
+// It also drops the length in STREAMINFO when the pages of an Ogg file show that it is too low.
 //
 // Parameters:
 //   - ctx: cancels the search for the frames.
@@ -210,7 +221,13 @@ func (d *Decoder) look(ctx context.Context, first mark, last int64) (place, bool
 	for range maxStarts {
 		low, err := d.climb(ctx, first, last)
 		if err != nil || low.offset == last {
-			return end, err == nil, err
+			// Frames after the length in STREAMINFO are none of the stream's, or that length is wrong. The pages of an
+			// Ogg file show the second.
+			if d.limit.sample > d.total && d.joined(first.offset, last) {
+				d.total = 0
+			}
+
+			return end, d.total == 0 || d.limit.sample <= d.total, err
 		}
 
 		var starts bool
@@ -231,98 +248,12 @@ func (d *Decoder) look(ctx context.Context, first mark, last int64) (place, bool
 	return end, false, nil
 }
 
-// match compares the frames of a stretch with those that earlier ones have with the same numbers. Two origins become
-// one when both have the same frames as the stretch.
-//
-// Beyond the limit on comparisons, it takes the stretch and those after it out of the survey.
-//
-// Parameters:
-//   - ctx: cancels the search for the frames.
-//   - found: the survey.
-//   - at: the index of the stretch.
-//
-// Returns:
-//   - int: the index of the origin that has the same frames, or the number of origins when none has.
-//   - map[int]bool: whether an origin has others in their place.
-//   - error: a read or seek error, or the context's error.
-func (d *Decoder) match(ctx context.Context, found *survey, at int) (int, map[int]bool, error) {
-	next := &found.stretches[at]
-	differs, same := make(map[int]bool), len(found.origins)
-
-	for before := range at {
-		other := &found.stretches[before]
-
-		switch {
-		case differs[other.origin] || other.origin == same:
-			continue
-		case other.step != next.step:
-			// Frames whose numbers count something else differ without a look at them.
-			differs[other.origin] = true
-
-			continue
-		case !next.meets(other):
-			continue
-		case found.compared == maxComparisons:
-			found.stretches, found.crowded = found.stretches[:at], true
-
-			return same, differs, nil
-		default:
-		}
-
-		found.compared++
-
-		shown, err := d.compare(ctx, next, other)
-		if err != nil {
-			return same, nil, err
-		}
-
-		if shown == likenessSame {
-			same = found.merge(same, other.origin)
-		}
-
-		differs[other.origin] = shown == likenessOther
-	}
-
-	return same, differs, nil
-}
-
-// trace finds the origin of a stretch, once it knows those of the stretches before it.
-//
-// The frames decide where another stretch has some with the same numbers. Otherwise the numbers and the bytes decide.
-//
-// Parameters:
-//   - ctx: cancels the search for the frames to compare.
-//   - found: the survey.
-//   - at: the index of the stretch.
-//
-// Returns:
-//   - error: a read or seek error, or the context's error.
-func (d *Decoder) trace(ctx context.Context, found *survey, at int) error {
-	same, differs, err := d.match(ctx, found, at)
-	if err != nil || at == len(found.stretches) {
-		return err
-	}
-
-	if same == len(found.origins) {
-		same = found.source(at)
-	}
-
-	// No other stream starts inside the pages of an Ogg stream.
-	next := &found.stretches[at]
-
-	next.foreign = differs[0] && !d.joined(found.stretches[at-1].last.offset, next.first.offset)
-
-	found.assign(at, same)
-
-	return nil
-}
-
 // trim moves the limit to the end of the stream that the file starts with. Until then it is after the last frame of the
 // file. That frame can belong to another stream, or it can repeat an earlier one.
 //
-// In most files, a few frames show that the numbers go up to the end or that another stream starts. Where the numbers
-// go down for another reason, it takes every header. When the stream then does not end at the length in STREAMINFO,
-// that length is wrong or the stream is cut. The search starts again without it.
+// In most files, a few frames show that the numbers go up to the end or that another stream starts. Where they go down
+// for another reason or past the length in STREAMINFO, it takes every header. When the stream does not end at that
+// length, the length is wrong or the stream is cut.
 //
 // Parameters:
 //   - ctx: cancels the search for the end.
@@ -332,44 +263,40 @@ func (d *Decoder) trace(ctx context.Context, found *survey, at int) error {
 // Returns:
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) trim(ctx context.Context, first mark, last int64) error {
-	limit := d.limit
-
 	end, certain, err := d.look(ctx, first, last)
-	if err != nil || certain {
+	if err != nil || certain || d.limit.offset <= first.offset {
+		// The first frame can go on in a page of another stream, which the search leaves out. No frame is left then.
 		return err
 	}
 
-	// When the last frame of the file ends at the length in STREAMINFO, markers only count where all headers together
-	// show whether one of them starts another stream.
-	confirmed := d.confirmed(limit.sample)
-	if confirmed {
+	// All headers together show whether a marker starts another stream. A few of them do not when the file ends at
+	// the length in STREAMINFO.
+	if d.total > 0 {
 		d.source.markers = d.first
 	}
 
 	found, err := d.inspect(ctx, end)
-
-	if confirmed {
-		d.source.markers = unknown
-	}
-
 	if err != nil {
 		return err
 	}
 
-	if d.total > 0 && found.completed() == nil {
-		d.total, d.limit = 0, limit
+	if d.total == 0 || found.completed() != nil {
+		return d.close(ctx, &found)
+	}
 
+	d.total = 0
+
+	// The search starts again without that length when the headers do not tell all frames apart.
+	if found.crowded {
 		return d.trim(ctx, first, last)
 	}
 
-	row := found.end()
-	if row.end != d.limit {
-		err = d.close(ctx, &row)
+	err = d.separate(ctx, &found)
+	if err != nil {
+		return err
 	}
 
-	if err == nil {
-		d.parts = found.parts(d.limit, d.position.step)
-	}
+	d.surveyed = true
 
-	return err
+	return d.close(ctx, &found)
 }

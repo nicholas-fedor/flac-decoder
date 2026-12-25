@@ -70,7 +70,7 @@ func (r *Reader) Confine(offset int64) {
 
 // Joins reports whether two bytes are in the pages of the same link, as far as the reader has met them.
 //
-// Bytes after the last page can belong to another stream, as where a native file follows an Ogg file.
+// Bytes after the last intact page of a link can belong to another stream, as where a native file follows an Ogg file.
 //
 // Parameters:
 //   - before: the offset in the file of the first one.

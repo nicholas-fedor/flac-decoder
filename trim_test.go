@@ -340,3 +340,58 @@ func TestLenFewStreams(t *testing.T) {
 		assert.Less(t, readsOf(t, file, readSize), len(file)/readSize/4, name)
 	}
 }
+
+// TestLenBrokenPage checks the length of an Ogg file whose first whole frame starts in a damaged page. The frame goes on
+// in a page of another stream, so the search for the length does not find it again.
+func TestLenBrokenPage(t *testing.T) {
+	t.Parallel()
+
+	const size, other, long = 80, 100, 160
+
+	first := flactest.OggStream{Segments: 20, Serial: flacSerial}.Pages(fixedInfo(size, size), noise(200, 2, size, 16).frame(0))
+	second := flactest.OggStream{Segments: 3, Serial: laterSerial}.Pages(fixedInfo(other, 0), fixedStream(201, 2, 30, other).frames...)
+
+	// The first frame is gone, and the start of the second stream with it.
+	left := slices.Concat(second[1:]...)[other:]
+	lost := make([]byte, len(first[1])+len(second[0])+other)
+
+	// Here the length in STREAMINFO ends inside the only whole frame. A damaged one starts in the page where it ends.
+	short, frames := fixedInfo(long, size), [][]byte{noise(202, 2, long, 16).frame(0), damaged(noise(203, 2, long, 16).frame(1))}
+	broken := flactest.OggStream{Segments: 2, Serial: flacSerial}.Pages(short, frames...)[:2]
+	later := flactest.OggStream{Segments: 2, Serial: laterSerial}.Pages(short, frames...)[2:]
+
+	// The CRC of the page does not match.
+	broken[1][22] ^= 1
+
+	for name, file := range map[string][]byte{
+		"a lost start":     slices.Concat(first[0], lost, left),
+		"a length too low": slices.Concat(slices.Concat(broken...), slices.Concat(later...)),
+	} {
+		decoder, err := Open(t.Context(), bytes.NewReader(file))
+		require.NoError(t, err, name)
+		require.LessOrEqual(t, decoder.limit.offset, decoder.first, name)
+
+		length, known := decoder.Len()
+		assert.True(t, known, name)
+
+		for _, sample := range []int64{0, length / 2, length} {
+			require.NoError(t, decoder.Seek(t.Context(), sample), name)
+			assert.Equal(t, sample, decoder.Position(), name)
+		}
+	}
+}
+
+// TestLenCutFormat checks that Open does not read every header when a stream of another format comes after a cut one,
+// with its marker or without.
+func TestLenCutFormat(t *testing.T) {
+	t.Parallel()
+
+	const size, read = 80, 200
+
+	start := append(fixedInfo(size, 600*size), fixedStream(181, 2, 500, size).from(0)...)
+	audio, marker := fixedStream(182, 1, 300, size).from(0), fixedInfo(size, 0)
+
+	// The marker itself takes a read or two more.
+	fewest := readsOf(t, slices.Concat(start, audio), read)
+	assert.Less(t, readsOf(t, slices.Concat(start, marker, audio), read), fewest+20)
+}

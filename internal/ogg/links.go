@@ -214,12 +214,18 @@ func (l *links) place(next page) {
 		return
 	}
 
-	current.end = max(current.end, next.end)
 	current.reach = max(current.reach, next.end)
+
+	// The header of a damaged page can be wrong. Another page then shows whether the link goes on after it.
+	if !next.intact {
+		return
+	}
+
+	current.end = max(current.end, next.end)
 
 	// A stream whose first page is damaged shows later. When the start of the link is missing, the streams that the
 	// reader has met are not all of them, so it notes none.
-	if next.intact && (next.flags&flagFirst != 0 || len(current.streams) > 0) {
+	if next.flags&flagFirst != 0 || len(current.streams) > 0 {
 		l.remember(next)
 	}
 }

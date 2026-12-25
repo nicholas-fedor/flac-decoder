@@ -18,6 +18,8 @@ type stretch struct {
 	first mark
 	// last is the last one. Only its header is known to be whole.
 	last mark
+	// before is where the frame before the last one starts, once the stretch has two.
+	before place
 	// end is about where the last frame ends, and the index of the first sample after it.
 	end place
 	// next is the index that the number after the last one stands for.
@@ -54,6 +56,7 @@ const (
 //   - header: the frame's header.
 //   - offset: where it starts.
 func (s *stretch) add(header frame.Header, offset int64) {
+	s.before = s.last.place
 	s.last = mark{offset: offset, sample: header.FirstSample(s.step), header: header}
 	s.next = s.last.sample + unit(header, s.step)
 	s.end = place{offset: offset, sample: s.last.sample + int64(header.BlockSize)}
@@ -141,7 +144,14 @@ func (s *stretch) leads(next *stretch, lost int64) bool {
 		return false
 	}
 
-	return accounts(lost, missing/unit(s.last.header, s.step), s.size())
+	size := s.size()
+
+	// The missing frames can be as small as those of either stretch. A single frame does not show that size.
+	if next.last != next.first {
+		size = min(size, next.size())
+	}
+
+	return accounts(lost, missing/unit(s.last.header, s.step), size)
 }
 
 // meets reports whether another stretch can have frames with the same numbers.
@@ -155,6 +165,20 @@ func (s *stretch) meets(other *stretch) bool {
 	return s.first.sample < other.next && other.first.sample < s.next
 }
 
+// share returns how many bytes the samples between two indexes take up.
+//
+// Parameters:
+//   - from: the index of the first one.
+//   - to: the index after the last one.
+//
+// Returns:
+//   - int64: about that number. It is 0 when the stretch has none of them.
+func (s *stretch) share(from, to int64) int64 {
+	common := max(min(s.next, to)-max(s.first.sample, from), 0)
+
+	return int64(float64(s.bytes()) * float64(common) / float64(s.next-s.first.sample))
+}
+
 // size returns how many bytes a frame takes up.
 //
 // Returns:
@@ -166,6 +190,31 @@ func (s *stretch) size() int64 {
 	}
 
 	return (s.last.offset - s.first.offset) / frames
+}
+
+// yield moves the last frame to the start of the next stretch when it belongs there.
+//
+// Only the last block of a stream is shorter than the others. When the numbers go on right after such a block with
+// others of its size, it is the first one of foreign frames.
+//
+// Parameters:
+//   - next: the next stretch. Its numbers count the same.
+func (s *stretch) yield(next *stretch) {
+	size, first := s.last.header.BlockSize, next.first
+	if s.marked || s.fits(first.header) || size != first.header.BlockSize || first.sample != s.next {
+		return
+	}
+
+	next.first = s.last
+
+	// As far as a stretch counts it, the frame before that one differs from the first one only in its number.
+	header := s.first.header
+
+	header.Number = s.before.sample / int64(s.step)
+
+	s.add(header, s.before.offset)
+
+	s.end.offset, s.until = next.first.offset, next.first.offset
 }
 
 // accounts reports whether some bytes can have held the frames that are missing. One more frame can be gone without a
@@ -223,35 +272,6 @@ func (d *Decoder) bound(row, next *stretch) {
 		row.end = d.limit
 	default:
 	}
-}
-
-// ends reports whether the stream ends before a stretch.
-//
-// Parameters:
-//   - found: the stretches before it.
-//   - next: the stretch, which only starts at the limit when the frames have run out.
-//
-// Returns:
-//   - bool: whether it does for certain.
-func (d *Decoder) ends(found *survey, next *stretch) bool {
-	if d.end != nil {
-		return true
-	}
-
-	count := len(found.stretches)
-	last := &found.stretches[count-1]
-
-	if !found.completes(last, next) {
-		return found.total == 0 && d.renews(last.last, next.first)
-	}
-
-	// The frames of a stretch that can be foreign do not show what the stream has had.
-	if found.strays() {
-		count--
-	}
-
-	// Frames that end at the length in STREAMINFO are foreign when the stream goes on with one that it still lacks.
-	return !found.lacks(count, next.first.sample) && d.divides(last.last, next.first)
 }
 
 // extend adds the frames to a stretch whose headers go on from it.
@@ -321,7 +341,7 @@ func (d *Decoder) proceed(ctx context.Context, row *stretch) error {
 //   - ctx: cancels the search for the headers.
 //
 // Returns:
-//   - survey: the stretches, at least one, before their origins are known.
+//   - survey: the stretches, at least one. The origins of the last ones are not known yet.
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) stretches(ctx context.Context) (survey, error) {
 	d.moveTo(place{offset: d.first, sample: unknown})
@@ -332,8 +352,8 @@ func (d *Decoder) stretches(ctx context.Context) (survey, error) {
 	step := d.position.step
 	row := d.begin(step)
 	found := survey{
-		stretches: []stretch{row}, origins: []origin{{since: 0, first: 0, top: 0, foreign: false}},
-		total: d.total, start: d.audio.sample, compared: 0, crowded: false,
+		stretches: []stretch{row}, origins: nil,
+		total: d.total, traced: 0, start: d.audio.sample, compared: 0, crowded: false,
 	}
 
 	if err != nil {
@@ -357,21 +377,14 @@ func (d *Decoder) stretches(ctx context.Context) (survey, error) {
 
 		d.bound(last, &row)
 
-		if d.ends(&found, &row) {
-			return found, nil
+		over, err := d.ends(ctx, &found, &row)
+		if err != nil || over {
+			return found, err
 		}
 
-		if !last.marked && last.leads(&row, row.first.offset-last.end.offset) {
-			last.add(row.last.header, row.last.offset)
-
-			continue
-		}
-
-		if len(found.stretches) == maxStretches {
+		if !found.add(row) {
 			break
 		}
-
-		found.stretches = append(found.stretches, row)
 	}
 
 	found.crowded = true

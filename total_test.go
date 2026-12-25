@@ -94,9 +94,15 @@ func TestLenTotal(t *testing.T) {
 		"a repeat before both":      {[][]byte{part(0, 100), part(50, 100), marker, other(0, 600)}, 100, 600},
 		"foreign frames in front":   {[][]byte{other(0, 20), part(0, 600)}, frames, 0},
 		"foreign frames, a marker":  {[][]byte{other(0, 10), part(5, 300), marker, other(0, 9), part(309, 600)}, frames, 0},
+		"few go on from the stream": {[][]byte{part(0, 400), other(400, 403), part(400, 600)}, frames, 0},
+		"others end there in part":  {[][]byte{part(0, 200), marker, part(200, 590), other(580, 600), part(590, 600), part(3, 4)}, frames, 1},
 		"foreign end with the last": {[][]byte{part(0, 20), part(10, 599), other(597, 600), part(599, 600)}, frames, 0},
 		"both, then a repeat":       {[][]byte{part(0, 150), other(0, 10), part(160, 595), other(590, 600), part(595, 600), part(500, 520)}, frames, 20},
 		"another format inside":     {[][]byte{part(0, 20), part(10, 300), noise(175, 2, size, 8).frame(300), part(300, 600)}, 300, 0},
+		"others with a repeat":      {[][]byte{part(0, 300), other(0, 400), other(350, 600)}, 300, 650},
+		"those after a marker":      {[][]byte{part(0, 500), marker, other(1, 550), other(540, 600)}, 500, 609},
+		"foreign end before one":    {[][]byte{part(0, 20), other(5, 8), part(20, 595), other(590, 600), part(500, 600)}, frames, 0},
+		"compared after a gap":      {[][]byte{part(0, 300), part(400, 500), marker, other(5, 8), part(503, 598), other(280, 600), part(598, 599), damaged(made.frames[599])}, frames, 0},
 		"too many comparisons":      {[][]byte{part(0, 5), part(6, 330), slices.Concat(alike...), part(330, 600), other(5, 400)}, frames, 395},
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, frames*size), slices.Concat(test.audio...)...)))
@@ -111,7 +117,7 @@ func TestLenTotal(t *testing.T) {
 }
 
 // TestLenCrowdedTotal checks that the length in STREAMINFO still shows the end of a stream when no stretch that is told
-// apart ends there, or when others come after it. Seeks then find the frames before that end.
+// apart ends there, or when others come after it. Seeks then find the frames that every one of the files holds.
 func TestLenCrowdedTotal(t *testing.T) {
 	t.Parallel()
 
@@ -132,6 +138,7 @@ func TestLenCrowdedTotal(t *testing.T) {
 		"an early foreign start":        slices.Concat(strayed(50), made.frames[850:]),
 		"an early foreign end":          slices.Concat(slices.Insert(thin(made.frames, 280), 50, foreign[897:900]...), made.frames[850:]),
 		"a late one before a repeat":    slices.Concat(strayed(185), made.frames[850:], repeat),
+		"too many comparisons":          slices.Concat(made.frames[:60], repeat, made.frames[60:200], foreign[890:900], made.frames[100:]),
 		"foreign frames before the end": slices.Concat(thin(made.frames, 200), made.frames[600:650], foreign[1060:1070], made.frames[650:], other),
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, frames*size), slices.Concat(audio...)...)))
@@ -143,7 +150,7 @@ func TestLenCrowdedTotal(t *testing.T) {
 		reaches := func(each part) bool { return each.high == decoder.limit }
 		assert.True(t, slices.ContainsFunc(decoder.parts, reaches), "%s, a part up to the end", name)
 
-		for at := 851; at < frames; at += 9 {
+		for _, at := range []int{3, 63, 99, 597, 851, 860, 869, 878, 887, 896} {
 			requireAt(t, decoder, made, int64(at*size+3), name)
 		}
 	}
@@ -200,6 +207,7 @@ func TestLenMarkers(t *testing.T) {
 			"others far from it":          {part(0, 95), marker, part(95, 235), other(236, 248), part(235, 300)},
 			"only others before it":       {other(0, 20), marker, part(5, 300)},
 			"one other before it":         {other(20, 21), marker, part(1, 300)},
+			"others where no look goes":   {part(0, 20), marker, part(20, 290), other(290, 296), part(290, 300)},
 			"others near the end":         {part(0, 146), marker, lost, part(148, 290), marker, other(288, 300), other(86, 97), part(290, 300)},
 		} {
 			decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, frames*size), slices.Concat(audio...)...)))
@@ -236,56 +244,22 @@ func TestLenConfirmed(t *testing.T) {
 	assert.Less(t, reads(frames*size, higher), fewest, "the stream needs no frame after that length")
 }
 
-// TestLenCutOnce checks that Open reads every header only once when a marker shows the end of a cut stream.
-func TestLenCutOnce(t *testing.T) {
+// TestLenOthersAtEnd checks that foreign frames can end at the length in STREAMINFO many times, although the stream is
+// cut before it. Open compares each pair of stretches only once. The foreign frames near the start make it read every
+// header.
+func TestLenOthersAtEnd(t *testing.T) {
 	t.Parallel()
 
-	const size, read = 80, 200
+	const size = 80
 
-	made, other := fixedStream(179, 2, 500, size), fixedStream(180, 2, 50, size)
-	file := slices.Concat(fixedInfo(size, 600*size), made.from(0), fixedInfo(size, 0), other.from(0))
+	made, foreign := fixedStream(186, 2, 598, size).frames, fixedStream(187, 2, 600, size).frames
+	audio := slices.Concat(made[:20], foreign[5:8], made[20:], slices.Repeat(foreign[590:], 30))
 
-	// The looks at a few frames before and after that one need no more than twice as many reads.
-	assert.Less(t, readsOf(t, file, read), 3*len(file)/read)
-}
+	decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, 600*size), slices.Concat(audio...)...)))
+	require.NoError(t, err)
 
-// TestLenCutFormat checks that Open does not read every header when a stream of another format comes after a cut one,
-// with its marker or without.
-func TestLenCutFormat(t *testing.T) {
-	t.Parallel()
-
-	const size, read = 80, 200
-
-	start := append(fixedInfo(size, 600*size), fixedStream(181, 2, 500, size).from(0)...)
-	audio, marker := fixedStream(182, 1, 300, size).from(0), fixedInfo(size, 0)
-
-	// The marker itself takes a read or two more.
-	fewest := readsOf(t, slices.Concat(start, audio), read)
-	assert.Less(t, readsOf(t, slices.Concat(start, marker, audio), read), fewest+20)
-}
-
-// TestLenLateMarker checks that a marker so close to the end of the file that no STREAMINFO fits after it does not hide
-// the last frame. The foreign frames make Open read every header.
-func TestLenLateMarker(t *testing.T) {
-	t.Parallel()
-
-	const frames, size = 600, 4
-
-	made, foreign := fixedStream(183, 2, frames, size), fixedStream(185, 2, frames, size)
-	marker := fixedInfo(size, 0)[:8]
-
-	require.Less(t, len(marker)+len(made.frames[frames-1]), startSize)
-
-	for name, whole := range map[string]int{"between two frames": frames - 1, "in place of a frame": frames - 2} {
-		audio := slices.Concat(made.frames[:300], foreign.frames[300:303], made.frames[302:whole], [][]byte{marker, made.frames[frames-1]})
-		file := append(fixedInfo(size, frames*size), slices.Concat(audio...)...)
-
-		decoder, err := Open(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err, name)
-
-		length, _ := decoder.Len()
-		assert.Equal(t, int64(frames*size), length, name)
-	}
+	length, _ := decoder.Len()
+	assert.Equal(t, int64(598*size), length)
 }
 
 // TestSurveyCompleted checks which stretch the length in STREAMINFO confirms.
@@ -319,12 +293,20 @@ func TestSurveyCompleted(t *testing.T) {
 		want   int
 	}{
 		"frames that the stream lacks": {[][2]int64{{0, 50}, {10, 20}, {50, 60}, {70, 100}}, 3},
-		"frames that it has had":       {[][2]int64{{0, 50}, {10, 20}, {50, 60}, {55, 100}}, -1},
+		"frames that it has had":       {[][2]int64{{0, 50}, {10, 20}, {50, 80}, {55, 100}}, -1},
 		"frames below the first ones":  {[][2]int64{{30, 60}, {0, 100}}, 1},
 		"few frames before them":       {[][2]int64{{0, 15}, {10, 100}}, 1},
-		"too many before them":         {[][2]int64{{0, 25}, {10, 100}}, -1},
+		"too many in their place":      {[][2]int64{{0, 35}, {10, 100}}, -1},
+		"few in their place":           {[][2]int64{{0, 80}, {75, 100}}, 1},
 		"the last of two":              {[][2]int64{{0, 10}, {5, 100}, {40, 50}, {20, 100}}, 3},
-		"too many before one repeated": {[][2]int64{{0, 25}, {10, 100}, {40, 45}, {10, 100}}, -1},
+		"too many before one repeated": {[][2]int64{{0, 35}, {10, 100}, {40, 45}, {10, 100}}, -1},
+		"that, repeated in part":       {[][2]int64{{0, 40}, {10, 60}, {40, 41}, {20, 100}}, -1},
+		"it goes on past the length":   {[][2]int64{{0, 10}, {5, 100}, {10, 12}, {90, 120}}, 1},
+		"the stream goes past it":      {[][2]int64{{0, 104}, {50, 100}}, 1},
+		"it does, and they start low":  {[][2]int64{{0, 104}, {49, 100}}, -1},
+		"it does, the first ones do":   {[][2]int64{{0, 104}, {10, 20}, {20, 22}, {60, 100}}, -1},
+		"too many, then more of its":   {[][2]int64{{0, 35}, {10, 100}, {40, 41}, {100, 300}}, -1},
+		"few, then many in its place":  {[][2]int64{{0, 15}, {10, 100}, {20, 80}}, 1},
 	} {
 		found = surveyOf([]int{0, 1, 0, 1}[:len(test.ranges)], test.ranges...)
 		found.total, found.origins[1].foreign = 100*partBlock, true
@@ -335,6 +317,18 @@ func TestSurveyCompleted(t *testing.T) {
 			assert.Same(t, &found.stretches[test.want], found.completed(), name)
 		}
 	}
+
+	found = surveyOf([]int{0, 1, 2, 1}, [2]int64{0, 10}, [2]int64{5, 20}, [2]int64{15, 90}, [2]int64{15, 100})
+	found.total, found.origins[1].foreign = 100*partBlock, true
+	assert.Same(t, &found.stretches[3], found.completed(), "many from an origin that came later")
+
+	found = surveyOf([]int{0, 1, 2}, [2]int64{0, 100}, [2]int64{100, 120}, [2]int64{95, 100})
+	found.total, found.origins[2].foreign = 100*partBlock, true
+	assert.Nil(t, found.completed(), "the numbers go on, and foreign frames end there")
+
+	found = surveyOf([]int{0, 1, 1}, [2]int64{0, 24}, [2]int64{0, 12}, [2]int64{0, 100})
+	found.total, found.origins[1].foreign = 100*partBlock, true
+	assert.Same(t, &found.stretches[2], found.completed(), "the frames of a repeat count once")
 
 	found = surveyOf([]int{0, 1}, [2]int64{0, 15}, [2]int64{0, 100})
 	found.total, found.origins[1].foreign, found.stretches[0].marked = 100*partBlock, true, true
@@ -354,4 +348,52 @@ func TestSurveyCompleted(t *testing.T) {
 
 	found.stretches[2].marked = true
 	assert.Same(t, &found.stretches[3], found.completed(), "a marker after the first frames of that origin")
+}
+
+// TestSurveyStops checks whether the stream ends with foreign frames when another stretch comes after them.
+func TestSurveyStops(t *testing.T) {
+	t.Parallel()
+
+	found := surveyOf([]int{0, 1}, [2]int64{0, 11}, [2]int64{90, 100})
+	found.total, found.origins[1].foreign, found.stretches[1].foreign = 100*partBlock, true, true
+
+	stops := func(number int64) bool {
+		next := rowOf(found.stretches[1].end.offset, 80, numbered(number, 80, false))
+
+		return found.stops(&next)
+	}
+
+	for _, found.stretches[1].marked = range []bool{false, true} {
+		assert.True(t, stops(5), "a frame that the stream has had")
+		assert.False(t, stops(11), "the next one")
+		assert.Equal(t, found.stretches[1].marked, stops(20), "one after a gap, which can start another stream after a marker")
+		assert.Equal(t, found.stretches[1].marked, stops(80), "one after a gap with too few bytes")
+	}
+
+	found.total = 90 * partBlock
+	assert.False(t, stops(5), "no frame ends there")
+}
+
+// TestSurveyExceeds checks whether the last stretch goes past the length in STREAMINFO, which is that of 90 frames,
+// although the stream does not reach it.
+func TestSurveyExceeds(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		ranges [][2]int64
+		want   bool
+	}{
+		"past the length":           {[][2]int64{{0, 50}, {60, 91}}, true},
+		"up to the length":          {[][2]int64{{0, 50}, {60, 90}}, false},
+		"the stream goes past it":   {[][2]int64{{0, 90}, {60, 200}}, false},
+		"after a few foreign ones":  {[][2]int64{{5, 10}, {80, 100}}, false},
+		"after too many":            {[][2]int64{{5, 10}, {81, 100}}, true},
+		"after few, then too many":  {[][2]int64{{5, 10}, {10, 60}, {60, 200}}, true},
+		"many frames from number 0": {[][2]int64{{0, 5}, {80, 100}}, true},
+	} {
+		found := surveyOf([]int{0, 1, 2}[:len(test.ranges)], test.ranges...)
+		found.total = 90 * partBlock
+
+		assert.Equal(t, test.want, found.exceeds(len(test.ranges)-1), name)
+	}
 }

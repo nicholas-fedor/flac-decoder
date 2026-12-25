@@ -12,7 +12,8 @@ type link struct {
 	start int64
 	// body is the offset after the first pages of all streams.
 	body int64
-	// end is the offset after the last page that is known to be in the link.
+	// end is the offset after the last intact page. The header of a damaged page after it can be wrong, so it can hold
+	// bytes of another stream.
 	end int64
 	// reach is the offset up to which the file is known to hold no other link. Bytes outside the pages can come last.
 	reach int64

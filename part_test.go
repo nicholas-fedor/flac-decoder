@@ -25,7 +25,7 @@ import (
 // Returns:
 //   - *survey: the survey.
 func surveyOf(origins []int, ranges ...[2]int64) *survey {
-	found := &survey{total: 0, start: ranges[0][0] * partBlock, stretches: nil, origins: []origin{{}}}
+	found := &survey{total: 0, traced: len(origins), start: ranges[0][0] * partBlock, stretches: nil, origins: []origin{{}}}
 
 	var offset int64
 

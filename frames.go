@@ -49,12 +49,8 @@ func (d *Decoder) accept(header frame.Header) {
 	if info == d.info && d.position.restarts(header) {
 		d.silenceRest()
 
-		// Open can miss another stream that starts before the limit. The number 0 still shows it, but proves nothing
-		// while Open looks for the limit.
-		missed := header.Number == 0 && d.position.found > 0 && !d.confirmed(d.limit.sample)
-
 		// The index of the frame does not show that it comes after the limit, since it starts again in another stream.
-		if missed || d.past().offset >= d.limit.offset {
+		if d.misses(header) || d.past().offset >= d.limit.offset {
 			d.position.restart(header)
 		} else {
 			d.position.goBack()
@@ -275,8 +271,8 @@ func (d *Decoder) nextFrame(ctx context.Context, until int64) error {
 	return nil
 }
 
-// nextHeader moves to the next frame header. It passes over a marker with the STREAMINFO of the stream itself, and over
-// every other one from there to the next whole frame.
+// nextHeader moves to the next frame header. It passes over a marker that starts no other stream, and over every other
+// one from there to the next whole frame.
 //
 // Parameters:
 //   - ctx: cancels the search.
@@ -290,12 +286,12 @@ func (d *Decoder) nextHeader(ctx context.Context, until int64) (frame.Header, er
 	header, err := d.source.findHeader(ctx, until)
 
 	if errors.Is(err, errMarker) {
-		copied, failure := d.copied()
+		harmless, failure := d.harmless()
 		if failure != nil {
 			return header, failure
 		}
 
-		if !copied {
+		if !harmless {
 			return header, err
 		}
 

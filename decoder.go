@@ -46,8 +46,8 @@ type Decoder struct {
 	// limit is the end of the stream that the file starts with, or the zero place for a stream that cannot
 	// seek.
 	limit place
-	// total is the length in STREAMINFO. It is 0 when that is unknown, or when the headers of all frames have shown
-	// that the stream does not end there.
+	// total is the length in STREAMINFO. It is 0 when that is unknown, or when the frames have shown that the stream
+	// does not end there.
 	total int64
 	// first is the offset of the first whole frame, from which seek points count.
 	first int64
@@ -65,6 +65,9 @@ type Decoder struct {
 	waste int64
 	// resynced reports whether bytes that are not a whole frame were passed over to reach the frame decoded last.
 	resynced bool
+	// surveyed reports whether the headers of all frames have shown the end of the stream in place of a wrong length in
+	// STREAMINFO.
+	surveyed bool
 }
 
 // Info describes the audio of a stream.

@@ -98,6 +98,54 @@ func longFile() ([]byte, []byte) {
 	return audio, points
 }
 
+// craftedFile builds a file of a few frames of a stream and many foreign ones. Each of these ends at the length in
+// STREAMINFO, so it can be the end of the stream. There are nearly as many as Open tells apart.
+func craftedFile() []byte {
+	const (
+		size   = 16
+		total  = 9000
+		large  = 4200
+		start  = 5
+		others = 252
+	)
+
+	// frame builds a frame in which every sample has the same value.
+	frame := func(number uint64, blockSize, kind int, value int64) []byte {
+		header := flactest.Header{
+			Stored: []byte{byte((blockSize - 1) >> 8), byte(blockSize - 1)}, Number: number,
+			BlockSize: flactest.BlockSize16, SampleRate: flactest.SampleRate44100, Channels: 0,
+			BitDepth: flactest.BitDepth16, Variable: false,
+		}
+
+		return header.Frame(flactest.Audio(flactest.Subframe{
+			Samples: slices.Repeat([]int64{value}, blockSize), Coefficients: nil, Partitions: nil, Type: kind,
+			BitDepth: 16, Wasted: 0, Precision: 0, Shift: 0,
+		}))
+	}
+
+	file := flactest.Stream(flactest.Block{Type: flactest.TypeStreamInfo, Last: true, Body: flactest.StreamInfo{
+		Samples: total, MinFrameSize: 0, MaxFrameSize: 0, SampleRate: 44100, MinBlockSize: size, MaxBlockSize: size,
+		Channels: 0, BitDepth: 15, MD5: [16]byte{},
+	}.Bytes()})
+
+	for number := range uint64(start) {
+		file = append(file, frame(number, size, flactest.Constant, 1)...)
+	}
+
+	// These take so many bytes that no foreign stretch outweighs the frames before it.
+	for number := range uint64(2) {
+		file = append(file, frame(number*large, large, flactest.Verbatim, 2)...)
+	}
+
+	// The first of these has the number of the last frame of the stream, so Open has to compare the two.
+	for index := range others {
+		number := start - 1 + 2*index
+		file = append(file, frame(uint64(number), total-size*number, flactest.Constant, int64(index))...)
+	}
+
+	return file
+}
+
 // BenchmarkRead measures decoding whole files, and how many times faster than real time that is.
 func BenchmarkRead(b *testing.B) {
 	runFixtures(b, func(b *testing.B, data []byte) {
@@ -142,6 +190,18 @@ func BenchmarkOpen(b *testing.B) {
 			}
 		}
 	})
+}
+
+// BenchmarkOpenCrafted measures opening a file that is made to take long.
+func BenchmarkOpenCrafted(b *testing.B) {
+	data := craftedFile()
+
+	for b.Loop() {
+		_, err := flac.Open(b.Context(), bytes.NewReader(data))
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 // BenchmarkSeek measures seeks in a long file, each with the decoding of one sample, and how much of the

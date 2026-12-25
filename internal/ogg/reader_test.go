@@ -135,7 +135,7 @@ func TestReaderConfineNothing(t *testing.T) {
 	}
 }
 
-// TestReaderJoins checks which bytes are in the pages of the same link, in a file with other bytes around two links.
+// TestReaderJoins checks which bytes are in the pages of the same link. A damaged page lies between the two links.
 func TestReaderJoins(t *testing.T) {
 	t.Parallel()
 
@@ -147,6 +147,9 @@ func TestReaderJoins(t *testing.T) {
 
 	end := int64(len(made.data))
 
+	// The CRC of the next page is wrong, and the page has the number of neither link.
+	made.add(otherSerial, 0, "damaged", 0)
+	made.data[end+checksumAt] ^= 1
 	made.add(secondSerial, flagFirst, first, mappingSize)
 	made.add(secondSerial, 0, "\xff\xf8two", 0)
 
@@ -164,7 +167,7 @@ func TestReaderJoins(t *testing.T) {
 		before int64
 		after  int64
 		want   bool
-	}{{4, end - 1, true}, {end, last - 1, true}, {3, 4, false}, {end - 1, end, false}, {last - 1, last, false}} {
+	}{{4, end - 1, true}, {made.starts[3], last - 1, true}, {3, 4, false}, {end - 1, end, false}, {last - 1, last, false}} {
 		assert.Equal(t, tt.want, reader.Joins(tt.before, tt.after), "%d and %d", tt.before, tt.after)
 	}
 

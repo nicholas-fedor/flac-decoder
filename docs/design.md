@@ -275,7 +275,7 @@ A coded number counts either samples or frames. A header that marks a variable b
 
 STREAMINFO alone cannot settle it, since its block sizes can be wrong. It only serves until frames do. A minimum block size below the maximum then means that the numbers count samples, as it does in libFLAC. `Open` decodes up to two more frames for this before it searches the file. When the first of several Ogg streams ends before that, its numbers count what STREAMINFO says. The frames of the next one do not change it. In a native file they can settle it, as they do while it plays. A seek goes back to what the numbers counted when the file was opened, so the audio plays the same again. A stream that cannot seek settles it while it plays, so `Position` can jump once near the start when frames are missing there.
 
-The numbers can start again, as they do where one file follows another. The second file can have another block size, so the decoder settles again what its numbers count. A decoder from `Open` does so only after the end of the first stream, since the numbers can also go back at a [repeat or at foreign frames](#repeats-and-foreign-frames). `Open` can miss that end. The number 0 therefore counts as a start anywhere in the file, unless the length in STREAMINFO confirms the end that `Open` has found. `Read` plays on into the second one when its format is the same, and `Position` starts again there. It ends where the [format](#format) changes.
+The numbers can start again, as they do where one file follows another. The second file can have another block size, so the decoder settles again what its numbers count. A decoder from `Open` does so only after the end of the first stream, since the numbers can also go back at a [repeat or at foreign frames](#repeats-and-foreign-frames). `Open` can miss that end. The number 0 therefore counts as a start anywhere in the file, unless `Open` is sure of the end that it has found. That is so when the length in STREAMINFO confirms the end. It is also so when that length is wrong and the headers of all frames have shown the end instead. `Read` plays on into the second one when its format is the same, and `Position` starts again there. It ends where the [format](#format) changes.
 
 A frame whose number is one above that of the frame before it lacks nothing before it, even when the block sizes suggest a gap.
 
@@ -308,6 +308,7 @@ The numbers of the frames decide where a marker proves nothing:
 - It comes after a copy, or after another marker that proves nothing, and before the next whole frame. The metadata there can hold the marker of other data, such as a stream in an application block.
 - The length in STREAMINFO ends at the last frame of the file. The file then mostly holds one stream, and libFLAC takes that length without looking for another. Only the look at every header, as described below, still counts a marker there.
 - The stream goes on after it and ends at the length in STREAMINFO. The marker then belongs to foreign frames. libFLAC looks for no marker among the frames.
+- It lies inside the pages of one Ogg stream. No other stream starts there. The pages reach up to the last intact one, since a damaged page can claim bytes that are not its own.
 - The stream has no STREAMINFO of its own, since it was joined midway.
 
 The numbers in one stream only go up. `Open` therefore looks for a frame with a lower number than one before it:
@@ -324,13 +325,15 @@ Another stream starts at that place for certain in these cases:
 - STREAMINFO has no length, and the number is 0 after one above 0.
 - The frame before ends at the length in STREAMINFO, and the stream has already had the frame that comes next. It needs no frame where silence stands for its first ones, nor one at or after that length. When the stream still lacks that frame, the one before it is a foreign one that ends there by chance.
 
-`Open` then checks the part before that place in the same way, since the stream can end with a repeat. Such a repeat goes back over more frames than come after it, so the shorter steps near the end do not pass over it. The part needs no second check when the length in STREAMINFO ends there. After four such places, `Open` reads every header instead, as described below. No other stream starts inside the pages of one Ogg stream.
+When the numbers go up to the last frame of the file but past the length in STREAMINFO, that length is wrong or the last frames belong to another stream. In an Ogg file, the pages can show that those frames belong to the same stream, so the length is wrong. `Open` otherwise reads every header too, as described below.
+
+`Open` checks the part before a place where another stream starts in the same way, since the stream can end with a repeat. Such a repeat goes back over more frames than come after it, so the shorter steps near the end do not pass over it. The part needs no second check when the length in STREAMINFO ends there. After four such places, `Open` reads every header instead, as described below. No other stream starts inside the pages of one Ogg stream.
 
 #### Repeats and Foreign Frames
 
 The numbers can also go down inside a damaged stream. It can repeat some of its own frames, or hold foreign ones, as where a disk has written part of another file into it. Another stream can also lack its first frames. A few frames do not tell these cases apart.
 
-`Open` then reads every header once, up to where another stream starts for certain. When STREAMINFO has a length but the stream does not end there, that length is wrong or the stream is cut. `Open` then starts the search again, as if STREAMINFO had none, so a marker or the number 0 can end the stream. That can need a second look at every header. Such a look takes as long as reading the file, but only a damaged file needs it. It decodes only the frames whose number does not go on from the one before. The headers give stretches of frames in which the numbers go on. A marker also ends a stretch. Each stretch is compared with those before it:
+`Open` then reads every header once, up to where another stream starts for certain. That takes as long as reading the file, but only a damaged file or one with a wrong length needs it. It decodes only the frames whose number does not go on from the one before. The headers give stretches of frames in which the numbers go on. A marker also ends a stretch. Each stretch is compared with those before it:
 
 | Case | Meaning |
 | --- | --- |
@@ -339,11 +342,11 @@ The numbers can also go down inside a damaged stream. It can repeat some of its 
 | It shares no numbers with any, it goes on from an earlier stretch, and enough bytes lie between the two | Both have the same origin |
 | None of these | The numbers have jumped, and the stretch has an origin of its own |
 
-A repeated frame has the same header and the same CRC-16 again, so a frame that differs comes from elsewhere. `Open` compares eight frames, since two streams can both start with silence.
+A repeated frame has the same header and the same CRC-16 again, so a frame that differs comes from elsewhere. `Open` compares eight frames, since two streams can both start with silence. Damage can have left none of the eight in one of the two stretches. `Open` then compares the next eight whole frames of that one. They only count when they are the same. Foreign frames can have followed the damage, so a difference proves nothing there.
 
-Damaged frames leave their bytes in the file, and foreign ones can take their place. Numbers that jump to those of another file have few bytes between them. The bytes between two stretches are therefore enough when they hold at least half of the missing frames, each as large as the mean. Bytes with frames that the origin has already do not count. Nor do those in which the stream goes on after foreign frames. One frame can be gone without a trace. When the numbers go on from stretches of different origins, the last of those stretches counts.
+Damaged frames leave their bytes in the file, and foreign ones can take their place. Numbers that jump to those of another file have few bytes between them. The bytes between two stretches are therefore enough when they hold at least half of the missing frames. Each counts as large as the mean frame of the stretch that has the smaller ones. A stretch of a single frame after the gap does not show that size. Bytes with frames that the origin has already do not count. Nor do those in which the stream goes on after foreign frames. Before a marker, bytes with any other frames do not count either. One frame can be gone without a trace. When the numbers go on from stretches of different origins, the last of those stretches counts. Right after a marker, a stretch can go past the length in STREAMINFO as in the last case below. It then has an origin of its own, although its numbers can go on from an earlier one. Another stream that lacks its first frames starts there.
 
-Foreign frames can have another block size. Numbers that count frames are therefore taken in the blocks of the first stream. Numbers that count samples never go on from those that count frames.
+Foreign frames can have another block size. Numbers that count frames are therefore taken in the blocks of the first stream. Numbers that count samples never go on from those that count frames. Where the numbers count frames, only the last block of a stream is shorter than the others. When they go on right after a shorter block with others of its size, that block starts the next stretch. It stays when it ends at the length in STREAMINFO, since it can then be the last one of the stream.
 
 A stretch after a jump can be the stream itself, which lacks a part there. It is none of the stream's in these cases:
 
@@ -351,6 +354,9 @@ A stretch after a jump can be the stream itself, which lacks a part there. It is
 - Another stream has gone past the end of the first one before it.
 - The stream later comes back from below the jump, and gets at least as far as it was before the jump.
 - An earlier origin other than the stream goes on after it.
+- It goes past the length in STREAMINFO, and the first stream ends before that length.
+
+The last case does not count when the file starts with another number than 0 and the origin of the stretch takes at least four times as many bytes as all that comes before it. The file then seems to start with foreign frames.
 
 A repeat can also go over a jump. The numbers then jump to the same frames again, which shows nothing new.
 
@@ -359,42 +365,82 @@ The length is the highest end that the stream has, unless a stretch ends at the 
 Foreign frames and other streams can end at that length too. The last stretch there that is not known to be foreign therefore counts. When there is none, a foreign one counts in these cases:
 
 - The stretches before it lack its first frame. Another stream mostly starts with numbers that the first one has had. Frames at the start of the audio are not lacking when `Read` gives silence for them.
-- It takes at least four times as many bytes as all frames from the origins before its own. The file then starts with foreign frames, and those of the stream itself look foreign.
+- Its origin takes at least four times as many bytes as the frames with the same numbers from the origins before it. A frame that repeats counts once. Those frames are then the foreign ones, and the stream itself only looks foreign.
+- The numbers of the first stream go past the length, and the origin starts in the second half of the stream. Foreign frames with the next numbers have then come right after those of the stream, and look like a part of it.
 
 The numbers of another stream can go on right after that end. A marker between the two then shows that the stream ends there. No foreign stretch counts when its origin starts after a marker with the number 0, since it is then one of another stream. The marker proves nothing when the stream itself goes on between it and that stretch. It then belongs to foreign frames.
 
-A stretch that ends at that length can be the only one that has had the frame that comes next. That shows no other stream when the stretch itself goes back and takes at most a quarter of the bytes before it, since it can then be a foreign one. `Open` then goes on.
+`Open` stops at a stretch that ends at that length when the frame after it starts another stream. It first compares the stretch with those before it. It goes on when the stretch is foreign and one of these holds:
+
+- The stretch does not count by the rules above.
+- The stretches before it lack the next frame too. After a marker, that frame must also go on from an earlier stretch, since another stream can start there without its first frames.
+
+When no stretch of the stream ends at the length in STREAMINFO, that length is wrong or the stream is cut. A marker or the number 0 can then end the stream too. These rules find the end:
+
+- Another stream starts after a marker or with the number 0, unless the first one goes on after that place. The table below shows when it does.
+- When the first stream ends before that length, frames that go past it belong to another one, as described above for a jump. The length is wrong instead when their origin starts in the pages of the same Ogg stream and none of the other cases above speaks against it.
+- The length is also wrong when the numbers of the first stream itself go past it.
+
+The first stream has come to some number at that place. It can have jumped there over a part that the file lacks. The first of its later stretches that gets past this number decides, and only the origins that the stream has had by then count:
+
+| Start of the stretch | Meaning |
+| --- | --- |
+| It has the number 0 | The stream does not go on. Two streams can start with the same silence, so the same first frames prove nothing |
+| It has the next number, or one that the stream has had | The stream goes on |
+| It comes after a gap | The stream goes on when foreign frames have only taken the place of the missing ones |
+
+Foreign frames have not only taken that place in these cases:
+
+- They take more than twice as many bytes as the missing frames would.
+- Another marker comes right before the stretch.
+
+This needs no second look at every header. Only when the headers do not tell all stretches apart does `Open` start the search again, as if STREAMINFO had no length. That can need a second look at every header.
 
 libFLAC takes a length that STREAMINFO lacks from the last frame of the file, which comes too early when the file ends with a repeat.
 
-`Open` tells 256 stretches apart. To find them, it passes at most 4096 places where the numbers do not go on, and decodes one or two frames at each. It compares the frames of at most 120 pairs. Most stretches in a damaged file share no numbers, so they need no comparison. Beyond these limits, the numbers are no guide. The last stretch then goes up to the end of the file, even when its own frames are foreign. It goes up to the length in STREAMINFO instead when the first look has found a frame that ends there. Without the limits, a crafted file could cost many decodes for every frame.
+`Open` tells 256 stretches apart. To find them, it passes at most 4096 places where the numbers do not go on, and decodes one or two frames at each. It compares the frames of at most 120 pairs, and of as many again once it has taken another stream out. Most stretches in a damaged file share no numbers, so they need no comparison. Beyond these limits, the numbers are no guide. The last stretch then goes up to the end of the file, even when its own frames are foreign. It goes up to the length in STREAMINFO instead when the first look has found a frame that ends there. Without the limits, a crafted file could cost many decodes for every frame.
 
 #### Limits of the Length
 
 The few frames that `Open` checks first can miss another stream that takes less than a quarter of the bytes for a sample, such as silence after music. They can also miss a short part in another format when the first format comes back after it. The length then comes from the last frame of the file. So it does when the other stream lacks its marker and its first frames, and its numbers go on above those of the first one. The two then look like one stream with a gap.
 
-The length ends too early in these cases when STREAMINFO has no right length. They look the same as the start of another stream:
+The length ends too early in these cases when STREAMINFO has none. They look the same as the start of another stream:
 
 - The stream repeats its first frame.
 - Damage has changed the STREAMINFO in a copy of the start.
 - Foreign frames start at 0 or follow a marker.
-- The stream goes back right after foreign frames, and its number there is the next one after theirs.
+
+It can also end too early in these cases when STREAMINFO has no right length:
+
+- The stream starts again with its first frame, and it then goes past the place that it had come to.
+- The file starts with foreign frames, and the whole stream follows them.
+- Foreign frames start at 0 or follow a marker, and the stream lacks some frames after them. The foreign ones take more than twice the bytes of the missing ones, or another marker comes right after them.
+- Foreign frames go on from the numbers of the stream, or the numbers of the stream go on from theirs. The frames that come later then look foreign.
 - The stream lacks some frames with nothing left of their bytes, and the file ends with frames that have numbers in that gap. They can be foreign or a repeat that stops there.
+- The length in STREAMINFO is too low, and the stream lacks some frames before it with nothing left of their bytes. The frames after them look like those of another stream, so the length ends at the gap. A foreign marker before that length does the same.
+- The length in STREAMINFO is too low, and frames are missing right after it. Nothing then shows that the length is wrong, since the stream ends exactly there. libFLAC takes that length too.
+- The length in STREAMINFO is too low, and a repeat or foreign frames end there by chance.
 
 The length is too long in these cases:
 
-- The file ends with foreign frames that have higher numbers, or the stream goes back after them and does not get as far as before. It looks the same as a stream that lacks a part.
-- Neither the marker of the other stream nor its first eight frames prove anything. They can be the same silence in both streams. The first stream can also lack the frames in their place. The length is then that of the longer stream.
+- The file ends with foreign frames that have higher numbers, or the stream goes back after them and does not get as far as before. It looks the same as a stream that lacks a part. The length is right when STREAMINFO has the right one and those frames go past it.
+- Neither the marker of the other stream nor its first eight frames prove anything. They can be the same silence in both streams. The two can also have no whole frame with the same number there. The length is then that of the longer stream.
 - The other stream lacks a part with nothing left of its bytes. Its frames before that part then look like foreign ones that took the place of frames of the first stream.
+- The stream is cut, and a few frames of a third one lie inside the stream that follows. Their numbers go on from those of the first one, so they look like its next frames.
 
 A right length in STREAMINFO does not help in these cases:
 
-- The stream is cut to a quarter or less, and another one that has exactly that length follows without a marker or without its first frame. The length is then that of the other stream.
-- The stream is cut, and the frames of another one go on from its last number up to exactly that length. The two then look like one stream, also with a marker between them.
+- The stream is cut, and another one that has exactly that length follows without a marker or without its first frame. The length is then that of the other stream when that one takes at least four times as many bytes as the frames of the first one with the same numbers.
+- The stream is cut, and the frames of another one have higher numbers that do not go past that length. The two then look like one stream. A marker between them helps only when those numbers leave a gap and end before that length. `Open` can also miss it.
+- The stream lacks some frames with nothing left of their bytes and is cut, and frames of another one go past that length without a marker. Everything after the gap then looks like foreign frames in the place of the missing ones.
+- The stream lacks its first frame and is cut, and frames of another one go past that length. They take at least four times as many bytes, so they look like the stream after some foreign frames.
+- The stream is cut, and foreign frames lie between its end and another stream whose numbers go on a little above that end. The foreign frames then seem to have taken the place of missing ones.
+- Foreign frames have numbers that the stream has had, and the stream goes on right from theirs. Its frames then look like more of the foreign ones, unless both together take at least four times as many bytes as the ones that the stream has had. The length ends before them, unless `Open` misses the foreign ones.
+- Foreign frames go on from exactly that length without a marker. The length in STREAMINFO then looks wrong, and theirs counts.
 - The stream lacks some frames with nothing left of their bytes, and another one that has exactly that length follows without a marker. The first frame of the other one is in that gap. The length is right, but the stream seems to end after the other one. A seek can then lead into the other one.
 - The file starts with foreign frames, and a marker and the whole stream follow them. That looks the same as a cut stream before another one that has exactly that length. The length then ends at the marker.
 - Foreign frames after a marker start at 0, and the numbers of the stream go on from theirs. Both then look like another stream, and the length ends at the marker.
-- Foreign frames after a marker go on from the numbers of the stream, and the stream then goes back to numbers that they have had. Its frames look foreign when they take less than four times as many bytes as those before them. The length then ends at the marker, unless `Open` misses that marker.
+- Foreign frames after a marker go on from the numbers of the stream, and the stream then goes back to numbers that they have had. Its frames look foreign when they take less than four times as many bytes as the foreign ones with the same numbers. The length then ends after the foreign frames, unless `Open` misses them.
 - Foreign frames end at that length by chance, and the stream goes back after them to frames that it has had. The length is right, but the stream seems to end after the foreign frames. A seek to a frame that comes later then gives silence.
 - The stream is cut, and foreign frames inside it end at that length by chance. The length can then be too long.
 

@@ -1,0 +1,183 @@
+// Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
+// SPDX-License-Identifier: Apache-2.0
+
+package flac
+
+import (
+	"context"
+	"slices"
+)
+
+// claims reports whether the frames show nothing that speaks against an origin as the stream itself, which jumps to it
+// over a part that the file lacks.
+//
+// Parameters:
+//   - index: the index of the origin.
+//
+// Returns:
+//   - bool: whether they show nothing. The length in STREAMINFO does not count.
+func (s *survey) claims(index int) bool {
+	jumped := &s.origins[index]
+
+	// The stretches of an origin that has become one with another belong to that one.
+	merged := s.stretches[jumped.first].origin != index
+	if merged || jumped.foreign || s.overtaken(jumped) {
+		return false
+	}
+
+	for at := jumped.first + 1; at < len(s.stretches); at++ {
+		each := &s.stretches[at]
+
+		// The stream goes on without the frames, or they lie inside another origin.
+		inside := s.resumes(each, index) || each.origin > 0 && each.origin < index
+		if inside && !s.repeatsJump(at) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// continues reports whether the stream itself goes on after a stretch, so that no other one starts there for good.
+//
+// The first of its later stretches that gets past the numbers before that place decides. It has an origin that the
+// stream has had by then. One that starts at number 0 can be another stream, since two streams can start with the same
+// silence.
+//
+// Parameters:
+//   - at: the index of the stretch.
+//   - owned: whether each origin can be the stream itself.
+//
+// Returns:
+//   - bool: whether it goes on.
+func (s *survey) continues(at int, owned []bool) bool {
+	last := &s.stretches[0]
+
+	for index := range s.stretches {
+		each := &s.stretches[index]
+
+		switch {
+		case !owned[each.origin] || s.origins[each.origin].first > at || each.next <= last.next:
+		case index <= at:
+			last = each
+		case each.first.header.Number == 0:
+			return false
+		case each.first.sample <= last.next:
+			return true
+		default:
+			return s.replaced(last, s.stretches[at+1:index], each, owned)
+		}
+	}
+
+	return false
+}
+
+// overtaken reports whether foreign frames before an origin have gone past the place that the stream had come to. They
+// are then those of another stream, which has started there.
+//
+// Parameters:
+//   - jumped: the origin.
+//
+// Returns:
+//   - bool: whether some have.
+func (s *survey) overtaken(jumped *origin) bool {
+	return slices.ContainsFunc(s.stretches[:jumped.first], func(each stretch) bool {
+		return s.origins[each.origin].foreign && each.next > jumped.since
+	})
+}
+
+// owns reports whether an origin can be the stream itself.
+//
+// Parameters:
+//   - index: the index of the origin.
+//
+// Returns:
+//   - bool: whether neither the frames nor the length in STREAMINFO speak against it.
+func (s *survey) owns(index int) bool {
+	return !s.exceeds(s.origins[index].top) && s.claims(index)
+}
+
+// replaced reports whether foreign frames have only taken the place of those that the stream lacks before a stretch.
+//
+// They have not in these cases:
+//   - They take more than twice the bytes of the missing ones.
+//   - A marker comes right after them.
+//
+// Parameters:
+//   - last: the stretch that the stream had come to.
+//   - others: the ones between the two.
+//   - next: the stretch.
+//   - owned: whether each origin can be the stream itself.
+//
+// Returns:
+//   - bool: whether they have. Another stream has started there otherwise.
+func (s *survey) replaced(last *stretch, others []stretch, next *stretch, owned []bool) bool {
+	var taken int64
+
+	for _, each := range others {
+		if !owned[each.origin] {
+			taken += each.bytes()
+		}
+	}
+
+	missing := (next.first.sample - last.next) / unit(last.last.header, last.step)
+
+	return taken <= half*missing*last.size() && (len(others) == 0 || !others[len(others)-1].marked)
+}
+
+// disproves reports whether the pages of an Ogg file show with an origin that the length in STREAMINFO is wrong.
+//
+// Parameters:
+//   - found: the survey.
+//   - index: the index of the origin.
+//
+// Returns:
+//   - bool: whether they do. The origin then goes past that length and is the stream itself.
+func (d *Decoder) disproves(found *survey, index int) bool {
+	from := &found.origins[index]
+
+	return found.exceeds(from.top) && found.claims(index) && d.joined(d.first, found.stretches[from.first].first.offset)
+}
+
+// separate takes other streams out of a survey in which the stream does not end at the length in STREAMINFO. The
+// decoder then stands at the start of the audio.
+//
+// Another stream starts after a marker or with the number 0, unless the first one goes on after that place. Frames past
+// that length are another stream's too, when the first one does not go past it.
+//
+// Parameters:
+//   - ctx: cancels the search for the frames to compare.
+//   - found: the survey.
+//
+// Returns:
+//   - error: a read or seek error, or the context's error.
+func (d *Decoder) separate(ctx context.Context, found *survey) error {
+	owned := make([]bool, 0, len(found.origins))
+	for index := range found.origins {
+		owned = append(owned, found.owns(index))
+	}
+
+	for at := range len(found.stretches) - 1 {
+		row := &found.stretches[at]
+
+		if (row.marked || d.renews(row.last, found.stretches[at+1].first)) && !found.continues(at, owned) {
+			// Those that are left can have other origins without the ones after them.
+			found.stretches, found.traced = found.stretches[:at+1], 0
+
+			break
+		}
+	}
+
+	err := d.traceRest(ctx, found)
+	if err != nil {
+		return err
+	}
+
+	for index := range found.origins {
+		if d.disproves(found, index) {
+			found.total = 0
+		}
+	}
+
+	return nil
+}

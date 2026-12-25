@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
@@ -199,12 +200,48 @@ func TestCompare(t *testing.T) {
 		found, err := decoder.stretches(t.Context())
 		require.NoError(t, err)
 
-		rows := found.stretches
-		require.GreaterOrEqual(t, len(rows), 4, name)
+		require.GreaterOrEqual(t, len(found.stretches), 4, name)
 
-		shown, err := decoder.compare(t.Context(), &rows[len(rows)-1], &rows[1])
+		shown, err := decoder.compare(t.Context(), &found.stretches[len(found.stretches)-1], &found.stretches[1])
 		require.NoError(t, err)
 		assert.Equal(t, test.want, shown, name)
+	}
+}
+
+// TestLenDamagedRepeat checks the length when the numbers go back to frames that are all damaged where they came first.
+// The whole frames after those can still show a repeat. They do not show another stream, since they can be foreign.
+func TestLenDamagedRepeat(t *testing.T) {
+	t.Parallel()
+
+	const size = 80
+
+	made, other := fixedStream(192, 2, 600, size), fixedStream(193, 2, 600, size)
+
+	start := slices.Clone(made.frames[:200])
+	for at := range maxCompared + 2 {
+		start[100+at] = damaged(start[100+at])
+	}
+
+	foreign := slices.Clone(other.frames[:260])
+	for at := range maxCompared {
+		foreign[160+at] = damaged(foreign[160+at])
+	}
+
+	for name, test := range map[string]struct {
+		audio [][]byte
+		// total is the number of frames by the length in STREAMINFO.
+		total uint64
+		want  int64
+	}{
+		"a repeat":       {slices.Concat(start, made.frames[100:]), 300, 600},
+		"another stream": {slices.Concat(start, other.frames[100:]), 300, 200},
+		"foreign frames": {slices.Concat(made.frames[:160], foreign[160:], made.frames[160:500]), 500, 500},
+	} {
+		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, test.total*size), slices.Concat(test.audio...)...)))
+		require.NoError(t, err, name)
+
+		length, _ := decoder.Len()
+		assert.Equal(t, test.want*size, length, name)
 	}
 }
 
@@ -311,12 +348,53 @@ func TestCopied(t *testing.T) {
 	decoder.source.afterMarker = true
 	decoder.moveTo(decoder.audio)
 	assert.False(t, decoder.source.afterMarker, "after a move")
+}
 
-	file = slices.Concat(info, slices.Concat(made.frames[:10]...), info, made.from(10))
+// TestLenNativeThenOgg checks that an Ogg file right after a native stream starts another stream. The first whole frame
+// has a higher number than those of the native one, so only the marker in the first page shows that.
+func TestLenNativeThenOgg(t *testing.T) {
+	t.Parallel()
 
-	decoder, err = Open(t.Context(), bytes.NewReader(file))
+	native := fixedStream(194, 2, 3, 100)
+	pages := flactest.OggStream{Segments: 32, Serial: flacSerial}.Pages(fixedInfo(80, 0), fixedStream(195, 2, 60, 80).frames...)
+	clear(pages[1][184:2041])
+
+	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(fixedInfo(100, 0), native.from(0), slices.Concat(pages...))))
 	require.NoError(t, err)
 
 	length, _ := decoder.Len()
-	assert.Equal(t, int64(25*80), length)
+	assert.Equal(t, int64(3*100), length)
+}
+
+// TestLenLateMarker checks that a marker so close to the end of the file that no STREAMINFO fits after it does not hide
+// the last frame. The foreign frames make Open read every header.
+func TestLenLateMarker(t *testing.T) {
+	t.Parallel()
+
+	const frames, size = 600, 4
+
+	made, foreign := fixedStream(183, 2, frames, size), fixedStream(185, 2, frames, size)
+	marker := fixedInfo(size, 0)[:8]
+
+	require.Less(t, len(marker)+len(made.frames[frames-1]), startSize)
+
+	for name, test := range map[string]struct {
+		// total is the number of frames by the length in STREAMINFO.
+		total uint64
+		whole int
+		from  int
+	}{
+		"between two frames":  {total: frames, whole: frames - 1, from: 302},
+		"in place of a frame": {total: frames, whole: frames - 2, from: 302},
+		"in a cut stream":     {total: frames + 100, whole: frames - 1, from: 303},
+	} {
+		audio := slices.Concat(made.frames[:300], foreign.frames[300:303], made.frames[test.from:test.whole], [][]byte{marker, made.frames[frames-1]})
+		file := append(fixedInfo(size, test.total*size), slices.Concat(audio...)...)
+
+		decoder, err := Open(t.Context(), bytes.NewReader(file))
+		require.NoError(t, err, name)
+
+		length, _ := decoder.Len()
+		assert.Equal(t, int64(frames*size), length, name)
+	}
 }
