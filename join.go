@@ -86,7 +86,7 @@ func (d *Decoder) joined(before, next int64) bool {
 // Returns:
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) enter(ctx context.Context, row *stretch, sample int64) error {
-	d.limit = place{offset: row.last.offset + 1, sample: row.next}
+	d.limit = place{offset: row.last.offset + 1, sample: row.next, stream: 0}
 
 	// Every move goes back to what the numbers of the stretch count.
 	d.position.found, d.position.proven = row.step, true
@@ -200,7 +200,7 @@ func (d *Decoder) starts(ctx context.Context, first, low mark, end int64) (bool,
 	var stream stretch
 
 	stream.first, stream.step = first, d.position.step
-	stream.add(low.header, low.offset)
+	stream.add(low)
 
 	switch {
 	case d.confirmed(end) && d.divides(low, next):

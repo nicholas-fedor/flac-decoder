@@ -49,12 +49,12 @@ type survey struct {
 //
 // Returns:
 //   - bool: whether the survey had room for it.
-func (s *survey) add(next stretch) bool {
+func (s *survey) add(next *stretch) bool {
 	count := len(s.stretches)
 	last := &s.stretches[count-1]
 
-	if !last.marked && s.traced < count && last.leads(&next, next.first.offset-last.end.offset) {
-		last.add(next.last.header, next.last.offset)
+	if !last.marked && s.traced < count && last.leads(next, next.first.since(last.end)) {
+		last.add(next.last)
 
 		return true
 	}
@@ -65,10 +65,10 @@ func (s *survey) add(next stretch) bool {
 
 	// A block that ends at the length in STREAMINFO can be the last one of the stream.
 	if last.end.sample != s.total {
-		last.yield(&next)
+		last.yield(next)
 	}
 
-	s.stretches = append(s.stretches, next)
+	s.stretches = append(s.stretches, *next)
 
 	return true
 }
@@ -131,6 +131,11 @@ func (s *survey) cut(limit place) {
 	}
 
 	if moves {
+		// The bytes up to the limit are taken to hold as much of the FLAC stream as all those before them.
+		start := s.stretches[0].first.place
+		share := float64(last.end.since(start)) / float64(max(last.end.offset-start.offset, 1))
+
+		limit.stream = last.end.stream + int64(share*float64(limit.offset-last.end.offset))
 		last.end, last.next = limit, limit.sample
 	}
 
@@ -208,13 +213,14 @@ func (s *survey) resumes(each *stretch, index int) bool {
 // Returns:
 //   - int: the index of the last origin that it can go on from, or the number of origins when there is none.
 func (s *survey) source(count int, next *stretch) int {
-	for index, before := range slices.Backward(s.stretches[:count]) {
+	for index := range slices.Backward(s.stretches[:count]) {
+		before := &s.stretches[index]
 		if s.origins[before.origin].top != index {
 			continue
 		}
 
 		// The bytes that count only get fewer below.
-		lost := next.first.offset - before.end.offset
+		lost := next.first.since(before.end)
 		if !before.leads(next, lost) {
 			continue
 		}
@@ -222,8 +228,9 @@ func (s *survey) source(count int, next *stretch) int {
 		// Bytes with frames that the origin has already hold none of the missing ones. Nor do those in which the
 		// stream goes on after foreign frames. Before a marker, no frame has taken the place of a missing one, since
 		// the marker can start another stream.
-		for _, each := range s.stretches[index+1 : count] {
-			if s.stretches[count-1].marked || each.origin == before.origin || s.resumes(&each, before.origin) {
+		for later := index + 1; later < count; later++ {
+			each := &s.stretches[later]
+			if s.stretches[count-1].marked || each.origin == before.origin || s.resumes(each, before.origin) {
 				lost -= each.bytes()
 			}
 		}

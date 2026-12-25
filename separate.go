@@ -156,8 +156,8 @@ func (s *survey) reached(at int, owned []bool) *stretch {
 func (s *survey) replaced(last *stretch, others []stretch, next *stretch, owned []bool) bool {
 	var taken int64
 
-	for _, each := range others {
-		if !owned[each.origin] {
+	for index := range others {
+		if each := &others[index]; !owned[each.origin] {
 			taken += each.bytes()
 		}
 	}

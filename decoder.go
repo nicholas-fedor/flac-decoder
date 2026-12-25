@@ -56,6 +56,10 @@ type Decoder struct {
 	// size is the number of bytes that the frame at current takes up in the file, or 0 when the decoder has not
 	// decoded it.
 	size int64
+	// stream is the same offset as current in the FLAC stream itself, which leaves out the other bytes of an Ogg file.
+	stream int64
+	// coded is the number of bytes of that frame in the FLAC stream itself. It is 0 when size is 0.
+	coded int64
 	// crc is the CRC-16 of the frame decoded last.
 	crc int
 	// largest is the size in bytes of the largest frame decoded.
@@ -297,7 +301,7 @@ func (d *Decoder) Seek(ctx context.Context, sample int64) error {
 
 	err := d.find(ctx, sample)
 	if err != nil {
-		end := before.source.end
+		end := place{offset: before.source.end, sample: unknown, stream: before.source.stream}
 
 		// Only the bytes at hand, the spare block and what is known of the file differ from before.
 		before.source, before.spare, before.parts = d.source, d.block, d.parts

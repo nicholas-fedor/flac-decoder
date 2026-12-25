@@ -329,7 +329,7 @@ func TestHere(t *testing.T) {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err)
 		require.NoError(t, decoder.Seek(t.Context(), 7*seekBlock+1))
-		assert.Equal(t, place{offset: decoder.current, sample: 7 * seekBlock}, decoder.here())
+		assert.Equal(t, place{offset: decoder.current, sample: 7 * seekBlock, stream: decoder.stream}, decoder.here())
 
 		_, _, err = decodeGroups(decoder, math.MaxInt)
 		require.Equal(t, io.EOF, err)

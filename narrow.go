@@ -73,7 +73,7 @@ func (s *search) narrow(sample, at int64, found place) {
 	}
 
 	if found.offset == unknown || found.sample > sample {
-		s.high = place{offset: at, sample: min(found.sample, s.high.sample)}
+		s.high = place{offset: at, sample: min(found.sample, s.high.sample), stream: 0}
 	} else {
 		s.low = found
 	}

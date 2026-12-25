@@ -62,7 +62,7 @@ func (s *source) Seek(offset int64, whence int) (int64, error) {
 		return 0, errors.ErrUnsupported
 	}
 
-	s.moveTo(s.offset + int64(s.ahead) + offset)
+	s.moveTo(place{offset: s.offset + int64(s.ahead) + offset, sample: unknown, stream: 0})
 
 	return s.offset, nil
 }

@@ -50,6 +50,20 @@ const (
 // stream has it.
 const unknown = math.MaxInt64
 
+// accounts reports whether some bytes can have held the frames that are missing. One more frame can be gone without a
+// trace.
+//
+// Parameters:
+//   - lost: the number of bytes.
+//   - missing: the number of frames.
+//   - size: the mean size of a frame in bytes.
+//
+// Returns:
+//   - bool: whether they can. Frames differ in size, so half the bytes are enough.
+func accounts(lost, missing, size int64) bool {
+	return (missing-1)*size <= half*lost
+}
+
 // countsFrames reports whether a coded number counts frames. Otherwise it counts samples.
 //
 // Parameters:

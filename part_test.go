@@ -131,8 +131,8 @@ func TestPartOf(t *testing.T) {
 	decoder.parts = found.parts(decoder.limit, partBlock)
 
 	first := part{low: decoder.audio, high: place{offset: 5000, sample: 50 * partBlock}, before: decoder.audio}
-	foreign := part{low: place{offset: 5000, sample: 90 * partBlock}, high: place{offset: 8000, sample: 120 * partBlock}, before: place{offset: 4900, sample: 49 * partBlock}}
-	last := part{low: place{offset: 8000, sample: 55 * partBlock}, high: decoder.limit, before: place{offset: 7900, sample: 119 * partBlock}}
+	foreign := part{low: place{offset: 5000, sample: 90 * partBlock, stream: 5000}, high: place{offset: 8000, sample: 120 * partBlock}, before: place{offset: 4900, sample: 49 * partBlock, stream: 4900}}
+	last := part{low: place{offset: 8000, sample: 55 * partBlock, stream: 8000}, high: decoder.limit, before: place{offset: 7900, sample: 119 * partBlock, stream: 7900}}
 
 	for name, test := range map[string]struct {
 		number int64

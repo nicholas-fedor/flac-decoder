@@ -240,12 +240,12 @@ func TestSurveyAdd(t *testing.T) {
 		found := surveyOf(nil, [2]int64{0, 50})
 		found.traced, found.stretches[0].marked = test.traced, test.marked
 
-		assert.True(t, found.add(rowOf(found.stretches[0].end.offset, 80, numbered(test.number, 80, false))), name)
+		assert.True(t, found.add(new(rowOf(found.stretches[0].end.offset, 80, numbered(test.number, 80, false)))), name)
 		assert.Len(t, found.stretches, test.want, name)
 	}
 
 	found := &survey{stretches: slices.Repeat([]stretch{rowOf(0, 80, numbered(5, 80, false))}, maxStretches)}
-	assert.False(t, found.add(rowOf(0, 80, numbered(5, 80, false))), "without room")
+	assert.False(t, found.add(new(rowOf(0, 80, numbered(5, 80, false)))), "without room")
 	assert.Len(t, found.stretches, maxStretches, "without room")
 }
 
@@ -274,10 +274,10 @@ func TestSurveyAddAfter(t *testing.T) {
 		found := surveyOf([]int{0}, [2]int64{0, 50})
 		whole := found.stretches[0]
 
-		found.stretches[0].add(numbered(55, test.last, false), whole.end.offset)
+		found.stretches[0].add(mark{offset: whole.end.offset, stream: whole.end.stream, header: numbered(55, test.last, false)})
 		found.stretches[0].marked = test.marked
 
-		require.True(t, found.add(rowOf(whole.end.offset+frameBytes, size, numbered(test.number, test.block, false))), name)
+		require.True(t, found.add(new(rowOf(whole.end.offset+frameBytes, size, numbered(test.number, test.block, false)))), name)
 
 		first, next := &found.stretches[0], &found.stretches[1]
 		assert.Equal(t, test.want, next.first.header.Number, name)
@@ -285,7 +285,7 @@ func TestSurveyAddAfter(t *testing.T) {
 
 		// Without that block, the first stretch is what it was before.
 		if test.want == 55 {
-			assert.Equal(t, place{offset: first.until, sample: first.next}, first.end, name)
+			assert.Equal(t, place{offset: first.until, sample: first.next, stream: first.until}, first.end, name)
 			assert.Equal(t, []any{whole.last, whole.next, whole.until}, []any{first.last, first.next, next.first.offset}, name)
 		}
 	}
@@ -331,7 +331,7 @@ func TestSurveyCut(t *testing.T) {
 		found := surveyOf([]int{0, 1}, [2]int64{0, 50}, [2]int64{40, 100})
 		found.total, found.origins[1].foreign = test.total*partBlock, test.foreign
 
-		limit, last := place{offset: 900 * frameBytes, sample: test.limit * partBlock}, &found.stretches[1]
+		limit, last := place{offset: 900 * frameBytes, sample: test.limit * partBlock, stream: 900 * frameBytes}, &found.stretches[1]
 
 		found.crowded = true
 		found.cut(limit)
@@ -342,7 +342,7 @@ func TestSurveyCut(t *testing.T) {
 	}
 
 	// The last block can be shorter than its number counts.
-	found, limit := surveyOf([]int{0}, [2]int64{0, 50}), place{offset: 60 * frameBytes, sample: 50*partBlock - 50}
+	found, limit := surveyOf([]int{0}, [2]int64{0, 50}), place{offset: 60 * frameBytes, sample: 50*partBlock - 50, stream: 60 * frameBytes}
 	found.stretches[0].end.sample -= 50
 	found.crowded = true
 

@@ -75,7 +75,9 @@ func (s *survey) exceeds(at int) bool {
 
 	var own, before int64
 
-	for _, each := range s.stretches[:max(s.traced, at+1)] {
+	for index := range s.stretches[:max(s.traced, at+1)] {
+		each := &s.stretches[index]
+
 		switch {
 		case each.origin == s.stretches[at].origin:
 			own += each.bytes()

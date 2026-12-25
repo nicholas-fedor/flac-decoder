@@ -60,14 +60,14 @@ func (d *Decoder) accept(header frame.Header) {
 	}
 
 	// Bytes used since the frame before this one, or since a move, were not a whole frame.
-	lost, size := d.source.end-d.past().offset, d.size
+	lost, coded := d.source.stream-d.past().stream, d.coded
 
 	d.resynced = lost > 0
-	d.current = d.source.offset
+	d.current, d.stream = d.source.offset, d.source.stream
 
 	d.source.pass(d.reader.Offset())
 
-	d.size = d.source.end - d.current
+	d.size, d.coded = d.source.end-d.current, int64(d.reader.Offset())
 
 	if info != d.info {
 		d.end = io.EOF
@@ -81,7 +81,7 @@ func (d *Decoder) accept(header frame.Header) {
 	}
 
 	// The missing frames can be as small as either of the two around them.
-	d.block.silence = d.position.pass(header, lost, min(size, d.size))
+	d.block.silence = d.position.pass(header, lost, min(coded, d.coded))
 }
 
 // advance moves to the next samples that Read gives and leaves out those before an index. No samples are

@@ -28,13 +28,16 @@ const frameBytes = 100
 //   - stretch: the stretch.
 func rowOf(offset int64, step int, headers ...frame.Header) stretch {
 	row := stretch{step: step}
-	row.first = mark{offset: offset, sample: headers[0].FirstSample(step), header: headers[0]}
+	row.first = mark{offset: offset, sample: headers[0].FirstSample(step), stream: offset, header: headers[0]}
 
 	for at, header := range headers {
-		row.add(header, offset+int64(at)*frameBytes)
+		from := offset + int64(at)*frameBytes
+
+		row.add(mark{offset: from, stream: from, header: header})
 	}
 
 	row.end.offset += frameBytes
+	row.end.stream = row.end.offset
 	row.until = row.end.offset
 
 	return row
@@ -129,11 +132,11 @@ func TestStretchLeads(t *testing.T) {
 
 	// These two frames take up 50 bytes each.
 	small := rowOf(1100, 80, numbered(14, 80, false), numbered(15, 80, false))
-	small.last.offset -= 50
-	small.end.offset -= 100
+	small.last.stream -= 50
+	small.end.stream -= 100
 
 	single := rowOf(1100, 80, numbered(14, 80, false))
-	single.end.offset -= 50
+	single.end.stream -= 50
 
 	for name, test := range map[string]struct {
 		before stretch

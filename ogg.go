@@ -34,6 +34,44 @@ func (s *source) Unwrap(head []byte) {
 	s.err = nil
 }
 
+// streamAt returns the offset in the FLAC stream itself of an offset in the file. In an Ogg file, it goes there.
+//
+// Parameters:
+//   - offset: the offset in the file.
+//   - before: a place before it.
+//
+// Returns:
+//   - int64: the offset in the FLAC stream. It is that of the end when the stream ends before.
+//   - error: a read or seek error.
+func (s *source) streamAt(offset int64, before place) (int64, error) {
+	if s.pages == nil {
+		return before.stream + offset - before.offset, nil
+	}
+
+	s.moveTo(before)
+
+	var err error
+
+	for err == nil && s.offset < offset {
+		ahead, reached := s.places.before(offset)
+		if reached {
+			s.pass(int(ahead))
+
+			continue
+		}
+
+		s.pass(s.buffer.Len())
+
+		err = s.fill(offset)
+	}
+
+	if errors.Is(err, io.EOF) {
+		return s.stream, nil
+	}
+
+	return s.stream, err
+}
+
 // add puts the next part of the FLAC stream inside an Ogg stream into the buffer.
 //
 // Parameters:

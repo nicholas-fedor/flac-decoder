@@ -83,8 +83,9 @@ func (d *Decoder) further(first, last int64) int64 {
 func (d *Decoder) close(ctx context.Context, found *survey) error {
 	row := found.end()
 
-	// A stretch that goes up to the limit can hold frames that are not told apart.
-	if row.end != d.limit {
+	// A stretch that goes up to the limit can hold frames that are not told apart. Only the stretch knows its offset in
+	// the FLAC stream.
+	if row.end.offset != d.limit.offset || row.end.sample != d.limit.sample {
 		var end place
 
 		limit, before := d.limit, d.position

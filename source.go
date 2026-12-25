@@ -34,6 +34,9 @@ type source struct {
 	// end is the offset in the file after the last used byte, or where the source has moved since. In an Ogg
 	// stream, the first unused byte can be in a later page.
 	end int64
+	// stream is the same offset in the FLAC stream itself, which leaves out the other bytes of an Ogg file. It counts
+	// on from that of the place where the source has last moved to.
+	stream int64
 	// ahead is the number of unused bytes that the metadata has read. They stay unused until a frame after them shows
 	// that no size in the metadata was wrong.
 	ahead int
@@ -206,31 +209,32 @@ func (s *source) full() bool {
 	return s.buffer.Len() >= maxFrameSize || s.places.full()
 }
 
-// moveTo moves to an offset in the file. The next read finds out whether the file can. A stream that cannot seek moves
+// moveTo moves to a place in the file. The next read finds out whether the file can. A stream that cannot seek moves
 // back only over unused bytes.
 //
 // Parameters:
-//   - offset: the offset. The first unused byte is the first one of the stream that is not before it.
-func (s *source) moveTo(offset int64) {
-	if s.file == nil {
-		offset = max(offset, s.end)
+//   - to: the place. The first unused byte is the first one of the stream that is not before it.
+func (s *source) moveTo(to place) {
+	if s.file == nil && to.offset < s.end {
+		to.offset, to.stream = s.end, to.stream+s.end-to.offset
 	}
 
-	ahead, reached := s.places.before(offset)
+	ahead, reached := s.places.before(to.offset)
 
 	switch {
 	case reached:
 		s.pass(int(ahead))
-	case offset < s.end || offset > s.offset:
+	case to.offset < s.end || to.offset > s.offset:
 		s.buffer.Reset()
 		s.places.clear()
 
-		s.err, s.offset, s.moved = nil, offset, true
+		s.err, s.offset, s.moved = nil, to.offset, true
 	default:
 		// No byte of the stream lies between the last used one and the first unused one.
 	}
 
-	s.end, s.ahead, s.held, s.afterMarker = offset, 0, landmarkNone, false
+	s.end, s.stream = to.offset, to.stream
+	s.ahead, s.held, s.afterMarker = 0, landmarkNone, false
 }
 
 // pass uses the next bytes in the buffer.
@@ -247,7 +251,7 @@ func (s *source) pass(count int) []byte {
 
 		s.work += end - s.end
 
-		s.end, s.offset = end, offset
+		s.end, s.offset, s.stream = end, offset, s.stream+int64(len(used))
 		s.ahead, s.held = max(s.ahead-len(used), 0), landmarkNone
 	}
 

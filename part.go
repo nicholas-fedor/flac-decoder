@@ -69,7 +69,7 @@ func (s *survey) parts(limit place, step int) []part {
 		if each.until < limit.offset {
 			end := each.last.counted(step).sample + int64(each.last.header.BlockSize)
 
-			high = place{offset: each.until, sample: end}
+			high = place{offset: each.until, sample: end, stream: 0}
 		}
 
 		parts = append(parts, part{low: each.first.counted(step), high: high, before: before})
@@ -103,13 +103,15 @@ func (s *survey) rank(limit int64, step int) []int {
 
 	// The number of bytes that each origin takes.
 	sizes := make(map[int]int64, len(s.origins))
-	for _, each := range told {
-		sizes[each.origin] += each.bytes()
+	for at := range told {
+		sizes[told[at].origin] += told[at].bytes()
 	}
 
 	order := make([]int, 0, len(told))
 
-	for at, each := range told {
+	for at := range told {
+		each := &told[at]
+
 		// Either the frames with lower indexes than the first one are foreign, or the first ones are. Foreign frames
 		// take fewer bytes than the stream.
 		if each.first.counted(step).sample >= told[0].first.counted(step).sample || sizes[each.origin] >= sizes[0] {

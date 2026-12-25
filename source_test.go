@@ -290,18 +290,18 @@ func TestSourceFile(t *testing.T) {
 	}
 
 	input.held = landmarkHeader
-	input.moveTo(5)
+	input.moveTo(place{offset: 5})
 	assert.Equal(t, landmarkNone, input.held)
 	expect(5, 10)
 	expect(15, 50)
 
-	input.moveTo(int64(len(data)) + 7)
+	input.moveTo(place{offset: int64(len(data)) + 7})
 
 	_, err := input.Read(make([]byte, 1))
 	require.Equal(t, io.EOF, err)
 
 	// The end of the file is not the end of the source.
-	input.moveTo(int64(len(data)) - 1)
+	input.moveTo(place{offset: int64(len(data)) - 1})
 	expect(len(data)-1, 1)
 
 	_, err = input.Seek(0, io.SeekStart)

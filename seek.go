@@ -8,14 +8,6 @@ import (
 	"sort"
 )
 
-// place is a point in a file where a frame can start.
-type place struct {
-	// offset is the offset in the file.
-	offset int64
-	// sample is the index of the first sample there, or unknown.
-	sample int64
-}
-
 // approach moves to a whole frame, or to the start of a part of the file, a little before a sample. The decoder can
 // already have decoded the frame.
 //
@@ -75,10 +67,10 @@ func (d *Decoder) approach(ctx context.Context, sample int64, within part) (bool
 //     move, or when the stream has ended.
 func (d *Decoder) here() place {
 	if d.position.last.BlockSize == 0 {
-		return place{offset: unknown, sample: unknown}
+		return place{offset: unknown, sample: unknown, stream: 0}
 	}
 
-	return place{offset: d.current, sample: d.position.last.FirstSample(d.position.step)}
+	return place{offset: d.current, sample: d.position.last.FirstSample(d.position.step), stream: d.stream}
 }
 
 // moveTo moves to a place in the file and forgets what was decoded.
@@ -86,11 +78,12 @@ func (d *Decoder) here() place {
 // Parameters:
 //   - to: the place.
 func (d *Decoder) moveTo(to place) {
-	d.source.moveTo(to.offset)
+	d.source.moveTo(to)
 	d.position.moveTo(to.sample)
 	d.block.drop()
 
 	d.current, d.size, d.resynced = to.offset, 0, false
+	d.stream, d.coded = to.stream, 0
 	d.end = nil
 
 	// Work done elsewhere in the file must not cost a frame here.
@@ -103,7 +96,7 @@ func (d *Decoder) moveTo(to place) {
 //   - place: where the frame ends, and the index of the first sample after it. The index also counts the silence for
 //     damaged frames after that one when the stream has ended.
 func (d *Decoder) past() place {
-	return place{offset: d.current + d.size, sample: d.position.next}
+	return place{offset: d.current + d.size, sample: d.position.next, stream: d.stream + d.coded}
 }
 
 // probe decodes the first whole frame that starts between two offsets.
@@ -117,7 +110,7 @@ func (d *Decoder) past() place {
 //   - place: where the frame starts, or a place after every other one when there is none.
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) probe(ctx context.Context, from, until int64) (place, error) {
-	d.moveTo(place{offset: from, sample: unknown})
+	d.moveTo(place{offset: from, sample: unknown, stream: 0})
 
 	err := d.nextFrame(ctx, until)
 
@@ -143,33 +136,11 @@ func (d *Decoder) seekPoint(sample, lead int64) int64 {
 	}
 
 	point := d.seekTable[after-1]
-	low, high := place{offset: d.first + point.Offset, sample: point.Sample}, d.limit
+	low, high := place{offset: d.first + point.Offset, sample: point.Sample, stream: 0}, d.limit
 
 	if after < len(d.seekTable) {
-		high = place{offset: d.first + d.seekTable[after].Offset, sample: d.seekTable[after].Sample}
+		high = place{offset: d.first + d.seekTable[after].Offset, sample: d.seekTable[after].Sample, stream: 0}
 	}
 
 	return max(low.offset, low.estimate(high, sample)-lead)
-}
-
-// estimate returns where a sample is when every sample up to another place takes as many bytes.
-//
-// Parameters:
-//   - high: the other place.
-//   - sample: the index of the sample.
-//
-// Returns:
-//   - int64: the offset in the file, which lies between the two places.
-func (p place) estimate(high place, sample int64) int64 {
-	switch {
-	case sample <= p.sample:
-		return p.offset
-	case sample >= high.sample:
-		return high.offset
-	default:
-	}
-
-	share := float64(sample-p.sample) / float64(high.sample-p.sample)
-
-	return p.offset + int64(share*float64(high.offset-p.offset))
 }

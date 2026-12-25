@@ -39,7 +39,7 @@ const (
 // Returns:
 //   - place: where the frame starts, and the index of its first sample.
 func (m mark) counted(step int) place {
-	return place{offset: m.offset, sample: m.header.FirstSample(step)}
+	return place{offset: m.offset, sample: m.header.FirstSample(step), stream: m.stream}
 }
 
 // follow finds the first whole frame between two offsets, unless its index or its number is not above that
@@ -70,7 +70,7 @@ func (d *Decoder) follow(ctx context.Context, low mark, from, until int64) (mark
 	before.last = low.header
 
 	if found.sample <= low.sample || before.restarts(found.header) {
-		found.place = place{offset: unknown, sample: unknown}
+		found.place = place{offset: unknown, sample: unknown, stream: 0}
 	}
 
 	return found, err
@@ -85,7 +85,7 @@ func (d *Decoder) follow(ctx context.Context, low mark, from, until int64) (mark
 // Returns:
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) measure(ctx context.Context, size int64) error {
-	d.limit = place{offset: size, sample: unknown}
+	d.limit = place{offset: size, sample: unknown, stream: 0}
 
 	if d.source.pages != nil {
 		d.source.pages.Confine(d.first)
@@ -121,7 +121,7 @@ func (d *Decoder) measure(ctx context.Context, size int64) error {
 	}
 
 	// The first frame alone did not show what its number counts, but the ones since then can have.
-	first := mark{offset: d.first, sample: header.FirstSample(d.position.step), header: header}
+	first := mark{offset: d.first, sample: header.FirstSample(d.position.step), stream: 0, header: header}
 
 	return d.trim(ctx, first, d.current)
 }
