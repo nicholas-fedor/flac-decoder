@@ -225,7 +225,8 @@ func (m *madeStream) from(index int) []byte {
 
 // fixedStream returns a stream of 16-bit noise in frames of the same size.
 func fixedStream(seed uint64, channels, frames, size int) *madeStream {
-	made := &madeStream{frames: nil, samples: nil}
+	// Without spare capacity, a slice past the last frame panics in place of giving empty ones.
+	made := &madeStream{frames: make([][]byte, 0, frames), samples: nil}
 
 	for number := range uint64(frames) {
 		part := noise(seed<<32+number, channels, size, 16)

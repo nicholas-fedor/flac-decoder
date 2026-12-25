@@ -40,9 +40,9 @@ type source struct {
 	// held is what the unused bytes start with, as far as reading the metadata has shown that a search for the first
 	// frame stops there.
 	held landmark
-	// afterCopy reports whether a copy of the start of the stream has come since the last whole frame or move. Its
-	// metadata can hold the marker of other data, so no marker stops a search then.
-	afterCopy bool
+	// afterMarker reports whether a search has gone past a marker since the last whole frame or move. The metadata
+	// after it can hold the marker of other data, so no marker stops a search then.
+	afterMarker bool
 	// moved reports whether file has to move to the end of the unused bytes before the next read.
 	moved bool
 	// markers is the offset from which on a search for a frame header also stops at a marker that starts a stream, or
@@ -213,7 +213,7 @@ func (s *source) moveTo(offset int64) {
 		// No byte of the stream lies between the last used one and the first unused one.
 	}
 
-	s.end, s.ahead, s.held, s.afterCopy = offset, 0, landmarkNone, false
+	s.end, s.ahead, s.held, s.afterMarker = offset, 0, landmarkNone, false
 }
 
 // pass uses the next bytes in the buffer.

@@ -31,6 +31,8 @@ type stretch struct {
 	origin int
 	// foreign reports whether one of the frames differs from the one that the stream has in its place.
 	foreign bool
+	// marked reports whether a marker comes right after the last frame, or after the damaged ones that follow it.
+	marked bool
 }
 
 // Limits of the stretches in a file.
@@ -269,8 +271,8 @@ func (d *Decoder) extend(ctx context.Context, row *stretch) error {
 	for err == nil && row.goesOn(header) && infoOf(header) == d.info {
 		row.add(header, d.source.offset)
 
-		// The metadata of a copy has ended before a frame of the stream, so the next marker counts again.
-		d.source.afterCopy = false
+		// The metadata after a marker has ended before a frame, so the next marker counts again.
+		d.source.afterMarker = false
 
 		d.source.pass(1)
 
@@ -304,7 +306,9 @@ func (d *Decoder) proceed(ctx context.Context, row *stretch) error {
 
 	row.end.sample = d.position.next
 
-	// The decoder has stayed before a frame whose number goes down.
+	row.marked = d.source.afterMarker
+
+	// The decoder has stayed before a marker or a frame whose number goes down.
 	return d.nextFrame(ctx, d.limit.offset)
 }
 
@@ -357,7 +361,7 @@ func (d *Decoder) stretches(ctx context.Context) (survey, error) {
 			return found, nil
 		}
 
-		if last.leads(&row, row.first.offset-last.end.offset) {
+		if !last.marked && last.leads(&row, row.first.offset-last.end.offset) {
 			last.add(row.last.header, row.last.offset)
 
 			continue

@@ -164,7 +164,7 @@ func (s *source) look(from int) (int, frame.Header, landmark) {
 func (s *source) lookForStart(window []byte) (int, landmark) {
 	at, next := len(window), landmarkNone
 
-	if s.offset >= s.markers && !s.afterCopy {
+	if s.offset >= s.markers && !s.afterMarker {
 		marker, found := metadata.FindMarker(window)
 		if found {
 			next = landmarkMarker

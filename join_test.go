@@ -308,9 +308,9 @@ func TestCopied(t *testing.T) {
 	require.NoError(t, decoder.nextFrame(t.Context(), unknown))
 	require.ErrorIs(t, decoder.end, errMarker, "a marker after a whole frame counts again")
 
-	decoder.source.afterCopy = true
+	decoder.source.afterMarker = true
 	decoder.moveTo(decoder.audio)
-	assert.False(t, decoder.source.afterCopy, "after a move")
+	assert.False(t, decoder.source.afterMarker, "after a move")
 
 	file = slices.Concat(info, slices.Concat(made.frames[:10]...), info, made.from(10))
 

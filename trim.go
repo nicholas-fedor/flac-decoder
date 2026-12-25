@@ -339,7 +339,19 @@ func (d *Decoder) trim(ctx context.Context, first mark, last int64) error {
 		return err
 	}
 
+	// When the last frame of the file ends at the length in STREAMINFO, markers only count where all headers together
+	// show whether one of them starts another stream.
+	confirmed := d.confirmed(limit.sample)
+	if confirmed {
+		d.source.markers = d.first
+	}
+
 	found, err := d.inspect(ctx, end)
+
+	if confirmed {
+		d.source.markers = unknown
+	}
+
 	if err != nil {
 		return err
 	}

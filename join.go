@@ -147,9 +147,14 @@ func (d *Decoder) enter(ctx context.Context, row *stretch, sample int64) error {
 //   - next: the frame after it.
 //
 // Returns:
-//   - bool: whether a whole frame before that place has the same index.
+//   - bool: whether a whole frame before that place has the same index. It is also true when the stream needs none
+//     there to reach the length in STREAMINFO.
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) holds(ctx context.Context, first, low, next mark) (bool, error) {
+	if !needs(d.total, d.audio.sample, first.sample, next.sample) {
+		return true, nil
+	}
+
 	defer d.leave(d.limit, d.position)
 
 	var row stretch
@@ -259,8 +264,8 @@ func (d *Decoder) renews(low, next mark) bool {
 // Such a copy starts no other stream. It can follow a part of the stream, as where a download has started again.
 //
 // Returns:
-//   - bool: whether it has.
-//   - error: a read error, or [io.EOF] when the file ends inside the block.
+//   - bool: whether it has. It is false when the stream ends inside the block.
+//   - error: a read error.
 func (d *Decoder) copied() (bool, error) {
 	// While the search looks for the start of the stream, it has none to copy.
 	if d.streamInfo.Channels == 0 {
@@ -269,8 +274,13 @@ func (d *Decoder) copied() (bool, error) {
 
 	for d.source.buffer.Len() < startSize {
 		_, err := d.source.More()
-		if err != nil {
+		if errors.Is(err, errRead) {
 			return false, err
+		}
+
+		// Frames can still come in the few bytes that are left.
+		if err != nil {
+			return false, nil //nolint:nilerr // The end of the stream shows that no copy comes there.
 		}
 	}
 

@@ -40,7 +40,7 @@ var errDamaged = errors.New("damaged frame")
 func (d *Decoder) accept(header frame.Header) {
 	info := infoOf(header)
 
-	d.source.afterCopy = false
+	d.source.afterMarker = false
 
 	if d.info.Channels == 0 {
 		d.info = info
@@ -194,13 +194,22 @@ func (d *Decoder) decodeFrame(header frame.Header) error {
 	return errDamaged
 }
 
-// finish ends the stream, after silence for the damaged frames that no whole frame follows.
+// finish ends the stream, after silence for the damaged frames that no whole frame follows. At a marker, it gives only
+// that silence when STREAMINFO has a length.
 //
 // Parameters:
 //   - end: [io.EOF], [io.ErrUnexpectedEOF] when the stream ends inside a frame, or an error for the marker of another
 //     stream.
 func (d *Decoder) finish(end error) {
 	d.silenceRest()
+
+	// Foreign frames can bring a marker. It shows the end of the stream only when that is not at the length in
+	// STREAMINFO.
+	if errors.Is(end, errMarker) && d.total > 0 {
+		d.source.afterMarker = true
+
+		return
+	}
 
 	// Only the length in STREAMINFO shows that a stream was cut between two frames. It says nothing of
 	// a stream whose numbers start again.
@@ -215,7 +224,8 @@ func (d *Decoder) finish(end error) {
 // lacks before it.
 //
 // Bytes that are not a whole frame are passed over. When no whole frame is left, the stream ends and
-// the block holds only the silence for damaged frames. It also ends at a marker where a search stops at one.
+// the block holds only the silence for damaged frames. It also ends at a marker where a search stops at one, unless
+// STREAMINFO has a length. The block then holds only that silence too, and the next call goes on after the marker.
 //
 // Parameters:
 //   - ctx: cancels the search for the frame.
@@ -289,7 +299,7 @@ func (d *Decoder) nextHeader(ctx context.Context, until int64) (frame.Header, er
 			return header, err
 		}
 
-		d.source.afterCopy = true
+		d.source.afterMarker = true
 
 		d.source.pass(1)
 

@@ -21,11 +21,14 @@ func TestLenTotal(t *testing.T) {
 
 	const frames, size = 600, 80
 
-	made, foreign := fixedStream(167, 2, frames, size), fixedStream(168, 2, 700, size)
+	made, foreign := fixedStream(167, 2, frames, size), fixedStream(168, 2, 910, size)
 
 	part := func(from, to int) []byte { return slices.Concat(made.frames[from:to]...) }
 
 	other := func(from, to int) []byte { return slices.Concat(foreign.frames[from:to]...) }
+
+	// marker is the start of another stream.
+	marker := fixedInfo(size, 0)
 
 	// counted is another stream of the same length, whose numbers count samples.
 	counted := make([][]byte, 0, frames)
@@ -74,7 +77,23 @@ func TestLenTotal(t *testing.T) {
 		"a repeat of a long repeat": {[][]byte{part(0, 300), part(200, 600), part(400, 600)}, frames, 200},
 		"one of that size, again":   {[][]byte{part(0, 240), other(0, 650), other(0, 600)}, 240, 1250},
 		"foreign start and a cut":   {[][]byte{part(0, 300), other(0, 4), part(304, 590), other(0, 500)}, 590, 500},
-		"a marker after both":       {[][]byte{part(0, 200), other(0, 600), fixedInfo(size, 0), other(0, 650)}, 200, 1250},
+		"a marker after both":       {[][]byte{part(0, 200), other(0, 600), marker, other(0, 650)}, 200, 1250},
+		"a foreign marker":          {[][]byte{part(0, 150), marker, other(0, 10), part(160, 600), part(500, 520)}, frames, 20},
+		"two foreign markers":       {[][]byte{part(0, 150), marker, other(0, 10), part(160, 300), marker, other(900, 910), part(310, 600), part(9, 10)}, frames, 1},
+		"a marker and a later gap":  {[][]byte{part(0, 60), marker, other(0, 9), part(69, 160), part(170, 600)}, frames, 0},
+		"others go on after one":    {[][]byte{part(0, 79), marker, other(79, 88), part(85, 600), part(500, 520)}, frames, 20},
+		"a marker after an end":     {[][]byte{part(0, 150), other(590, 600), marker, part(160, 600), part(500, 520)}, frames, 20},
+		"a marker, then a stream":   {[][]byte{part(0, 150), marker, other(0, 10), part(160, 600), marker, other(620, 650)}, frames, 50},
+		"others go on after it":     {[][]byte{part(0, 150), other(0, 10), part(160, 600), marker, other(600, 650)}, frames, 50},
+		"after a damaged end too":   {[][]byte{part(0, 150), other(0, 10), part(160, 598), lost, marker, other(600, 650)}, frames, 50},
+		"a marker and that size":    {[][]byte{part(0, 100), marker, other(0, 600)}, 100, 600},
+		"a marker before a gap":     {[][]byte{part(0, 100), part(50, 100), marker, other(200, 650)}, 100, 500},
+		"two markers after a cut":   {[][]byte{part(0, 100), marker, other(0, 600), marker, other(0, 50)}, 100, 650},
+		"an early marker and a gap": {[][]byte{part(0, 50), marker, other(100, 650)}, 50, 600},
+		"that, up to the length":    {[][]byte{part(0, 50), marker, part(60, 600)}, frames, 0},
+		"a repeat before both":      {[][]byte{part(0, 100), part(50, 100), marker, other(0, 600)}, 100, 600},
+		"foreign frames in front":   {[][]byte{other(0, 20), part(0, 600)}, frames, 0},
+		"foreign frames, a marker":  {[][]byte{other(0, 10), part(5, 300), marker, other(0, 9), part(309, 600)}, frames, 0},
 		"foreign end with the last": {[][]byte{part(0, 20), part(10, 599), other(597, 600), part(599, 600)}, frames, 0},
 		"both, then a repeat":       {[][]byte{part(0, 150), other(0, 10), part(160, 595), other(590, 600), part(595, 600), part(500, 520)}, frames, 20},
 		"another format inside":     {[][]byte{part(0, 20), part(10, 300), noise(175, 2, size, 8).frame(300), part(300, 600)}, 300, 0},
@@ -155,6 +174,43 @@ func TestLenConfirmedEnd(t *testing.T) {
 	}
 }
 
+// TestLenMarkers checks that foreign markers do not hide the length in STREAMINFO when the file ends at that length.
+func TestLenMarkers(t *testing.T) {
+	t.Parallel()
+
+	const frames, size = 300, 80
+
+	made, foreign := fixedStream(167, 2, frames, size), fixedStream(168, 2, frames, size)
+
+	part := func(from, to int) []byte { return slices.Concat(made.frames[from:to]...) }
+
+	other := func(from, to int) []byte { return slices.Concat(foreign.frames[from:to]...) }
+
+	// lost are damaged frames, which leave their bytes in the file.
+	lost := slices.Concat(damaged(made.frames[146]), damaged(made.frames[147]))
+
+	// The metadata of the foreign stream can be large.
+	padding := flactest.Block{Type: flactest.TypePadding, Last: true, Body: make([]byte, 100_000)}
+
+	for _, marker := range [][]byte{fixedInfo(size, 0), fixedInfo(size, 0, padding)} {
+		for name, audio := range map[string][][]byte{
+			"it goes back, then a marker": {part(0, 82), other(82, 91), marker, part(82, 217), marker, part(217, 300)},
+			"others before a marker":      {part(0, 98), marker, other(97, 98), part(98, 190), marker, part(190, 300)},
+			"others after it":             {part(0, 58), marker, other(55, 57), part(58, 177), part(180, 300)},
+			"others far from it":          {part(0, 95), marker, part(95, 235), other(236, 248), part(235, 300)},
+			"only others before it":       {other(0, 20), marker, part(5, 300)},
+			"one other before it":         {other(20, 21), marker, part(1, 300)},
+			"others near the end":         {part(0, 146), marker, lost, part(148, 290), marker, other(288, 300), other(86, 97), part(290, 300)},
+		} {
+			decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, frames*size), slices.Concat(audio...)...)))
+			require.NoError(t, err, name)
+
+			length, _ := decoder.Len()
+			assert.Equal(t, int64(frames*size), length, "%s, %d bytes of metadata", name, len(marker))
+		}
+	}
+}
+
 // TestLenConfirmed checks that no read looks for a repeat where the length in STREAMINFO ends. That is at the last
 // frame or where another stream starts.
 func TestLenConfirmed(t *testing.T) {
@@ -174,6 +230,62 @@ func TestLenConfirmed(t *testing.T) {
 
 	assert.Less(t, fewest, reads(0, alone)-100)
 	assert.Less(t, reads(frames*size, append(made.from(0), other.from(0)...)), fewest)
+	assert.Less(t, reads(frames*size, append(made.from(5), other.from(0)...)), fewest, "silence stands for the first frames")
+
+	higher := slices.Concat(made.from(0), fixedInfo(size, 0), fixedStream(184, 2, 700, size).from(650))
+	assert.Less(t, reads(frames*size, higher), fewest, "the stream needs no frame after that length")
+}
+
+// TestLenCutOnce checks that Open reads every header only once when a marker shows the end of a cut stream.
+func TestLenCutOnce(t *testing.T) {
+	t.Parallel()
+
+	const size, read = 80, 200
+
+	made, other := fixedStream(179, 2, 500, size), fixedStream(180, 2, 50, size)
+	file := slices.Concat(fixedInfo(size, 600*size), made.from(0), fixedInfo(size, 0), other.from(0))
+
+	// The looks at a few frames before and after that one need no more than twice as many reads.
+	assert.Less(t, readsOf(t, file, read), 3*len(file)/read)
+}
+
+// TestLenCutFormat checks that Open does not read every header when a stream of another format comes after a cut one,
+// with its marker or without.
+func TestLenCutFormat(t *testing.T) {
+	t.Parallel()
+
+	const size, read = 80, 200
+
+	start := append(fixedInfo(size, 600*size), fixedStream(181, 2, 500, size).from(0)...)
+	audio, marker := fixedStream(182, 1, 300, size).from(0), fixedInfo(size, 0)
+
+	// The marker itself takes a read or two more.
+	fewest := readsOf(t, slices.Concat(start, audio), read)
+	assert.Less(t, readsOf(t, slices.Concat(start, marker, audio), read), fewest+20)
+}
+
+// TestLenLateMarker checks that a marker so close to the end of the file that no STREAMINFO fits after it does not hide
+// the last frame. The foreign frames make Open read every header.
+func TestLenLateMarker(t *testing.T) {
+	t.Parallel()
+
+	const frames, size = 600, 4
+
+	made, foreign := fixedStream(183, 2, frames, size), fixedStream(185, 2, frames, size)
+	marker := fixedInfo(size, 0)[:8]
+
+	require.Less(t, len(marker)+len(made.frames[frames-1]), startSize)
+
+	for name, whole := range map[string]int{"between two frames": frames - 1, "in place of a frame": frames - 2} {
+		audio := slices.Concat(made.frames[:300], foreign.frames[300:303], made.frames[302:whole], [][]byte{marker, made.frames[frames-1]})
+		file := append(fixedInfo(size, frames*size), slices.Concat(audio...)...)
+
+		decoder, err := Open(t.Context(), bytes.NewReader(file))
+		require.NoError(t, err, name)
+
+		length, _ := decoder.Len()
+		assert.Equal(t, int64(frames*size), length, name)
+	}
 }
 
 // TestSurveyCompleted checks which stretch the length in STREAMINFO confirms.
@@ -223,4 +335,23 @@ func TestSurveyCompleted(t *testing.T) {
 			assert.Same(t, &found.stretches[test.want], found.completed(), name)
 		}
 	}
+
+	found = surveyOf([]int{0, 1}, [2]int64{0, 15}, [2]int64{0, 100})
+	found.total, found.origins[1].foreign, found.stretches[0].marked = 100*partBlock, true, true
+	assert.Nil(t, found.completed(), "another stream after a marker")
+
+	found = surveyOf([]int{0, 1}, [2]int64{0, 15}, [2]int64{10, 100})
+	found.total, found.origins[1].foreign, found.stretches[0].marked = 100*partBlock, true, true
+	assert.Same(t, &found.stretches[1], found.completed(), "no other stream starts with that number")
+
+	found = surveyOf([]int{0, 1, 2}, [2]int64{0, 15}, [2]int64{0, 10}, [2]int64{0, 100})
+	found.total, found.origins[2].foreign, found.stretches[0].marked = 100*partBlock, true, true
+	assert.Nil(t, found.completed(), "foreign frames come between the two")
+
+	found = surveyOf([]int{0, 1, 0, 1}, [2]int64{0, 50}, [2]int64{0, 20}, [2]int64{50, 60}, [2]int64{70, 100})
+	found.total, found.origins[1].foreign, found.stretches[0].marked = 100*partBlock, true, true
+	assert.Same(t, &found.stretches[3], found.completed(), "the stream goes on after the marker")
+
+	found.stretches[2].marked = true
+	assert.Same(t, &found.stretches[3], found.completed(), "a marker after the first frames of that origin")
 }
