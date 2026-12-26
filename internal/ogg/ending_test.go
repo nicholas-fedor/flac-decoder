@@ -6,10 +6,11 @@ package ogg
 import (
 	"bytes"
 	"io"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // TestEnding checks which later link ends a FLAC stream with the number 1. The first link also holds a video with
@@ -277,123 +278,85 @@ func TestEndingInside(t *testing.T) {
 	}
 }
 
-// TestEndingClosed checks that a later link with the same number does not count after the last page of the FLAC stream.
-// The reader has been in that link before, and has met the last page before or after it is confined.
-func TestEndingClosed(t *testing.T) {
+// TestEndingRemember checks when a search shows that nothing more of the FLAC stream comes. The stream ends at 500.
+func TestEndingRemember(t *testing.T) {
 	t.Parallel()
 
-	song, end := at(0, 1, flagFirst, first), at(100, 1, flagLast, audio)
-	again, more := at(200, 1, flagFirst, first), at(300, 1, 0, audio)
+	settled, open := &link{proven: true}, new(link)
 
-	met := new(links)
-	assert.True(t, takes(t, met, song))
-	confine(met, 0)
-	met.move(200)
-	assert.True(t, takes(t, met, again))
-	met.move(0)
-	assert.True(t, takes(t, met, song))
-	assert.True(t, takes(t, met, end))
-
-	for _, next := range []page{more, junk(300, 400)} {
-		met.move(300)
-
-		_, err := met.meet(next)
-		assert.Equal(t, io.EOF, err)
-	}
-
-	made := new(madeFile)
-
-	for range 2 {
-		made.add(flacSerial, flagFirst, first, mappingSize)
-		made.add(flacSerial, flagLast, audio, 0)
-	}
-
-	file := bytes.NewReader(made.data)
-	reader := startReader(file)
-
-	assert.Equal(t, made.given, collect(t, made.data, reader.all))
-	reader.Confine(made.given[0])
-	move(t, reader, file, made.starts[3])
-	assert.Empty(t, collect(t, made.data, reader.all))
-}
-
-// TestEndingJoins checks that bytes are not in the pages of the same link when the first page has come again between
-// them. A reader that has been in the later ones first finds that too.
-func TestEndingJoins(t *testing.T) {
-	t.Parallel()
-
-	made := new(madeFile)
-
-	for range 2 {
-		made.add(flacSerial, flagFirst, first, mappingSize)
-		made.add(flacSerial, 0, "\xff\xf8one", 0)
-	}
-
-	file := bytes.NewReader(made.data)
-	reader := startReader(file)
-
-	collect(t, made.data, reader.Metadata)
-
-	for _, offset := range []int64{made.starts[3], 0} {
-		move(t, reader, file, offset)
-
-		_, err := reader.all()
-		require.NoError(t, err)
-	}
-
-	collect(t, made.data, reader.all)
-	assert.True(t, reader.Joins(made.starts[0], made.starts[1]))
-	assert.False(t, reader.Joins(made.starts[1], made.starts[3]))
-	assert.True(t, reader.Joins(made.starts[2], made.starts[3]))
-}
-
-// TestEndingNumbers checks files that follow each other and number their streams in the same way, although the numbers
-// stand for other streams. The FLAC stream of each one plays, and the first one ends before the second one.
-func TestEndingNumbers(t *testing.T) {
-	t.Parallel()
-
-	type stream struct {
-		serial uint32
-		body   string
-	}
-
-	video, song := stream{1, "other"}, stream{2, first}
-
-	for name, next := range map[string][]stream{
-		"FLAC stream first":               {{1, first}},
-		"FLAC stream first, then a video": {{1, first}, {2, "other"}},
-		"another FLAC stream":             {{1, "other"}, {3, first}},
-		"two videos":                      {{1, "other"}, {2, "other"}, {3, first}},
+	for name, tt := range map[string]struct {
+		last   *link
+		within *link
+		start  int64
+		next   page
+		want   bool
+	}{
+		"end of the file":            {settled, settled, 300, page{}, true},
+		"page after the end":         {settled, settled, 300, at(500, 2, 0, "other"), true},
+		"page that only seems to be": {settled, settled, 300, at(400, 2, 0, "other"), false},
+		"search after the end":       {settled, settled, 500, at(600, 2, 0, "other"), false},
+		"no last link":               {nil, settled, 300, page{}, false},
+		"no link":                    {settled, nil, 300, page{}, false},
+		"unknown FLAC stream":        {settled, open, 300, page{}, false},
 	} {
-		made, own := new(madeFile), 0
+		met := ending{last: tt.last, bound: 500}
 
-		for index, group := range [][]stream{{video, song}, next, {video, song}} {
-			for _, flags := range []byte{flagFirst, 0} {
-				for _, each := range group {
-					switch {
-					case each.body != first:
-						made.other(each.serial, flags, "other")
-					case flags == flagFirst:
-						made.add(each.serial, flags, first, mappingSize)
-					default:
-						made.add(each.serial, flags, audio, 0)
-					}
-				}
-			}
+		met.remember(tt.start, tt.within, tt.next)
+		assert.Equal(t, tt.want, met.empty(tt.start, tt.within), name)
+		assert.False(t, met.empty(tt.start-1, tt.within), name)
+		assert.False(t, met.empty(tt.start, open), name)
+	}
+}
 
-			if index == 0 {
-				own = len(made.given)
-			}
+// TestEndingBarren checks that a reader goes over a long video after the audio only once, wherever it moves to later.
+// The file ends after the video, or another FLAC stream follows. That one plays once the reader is confined to it, or
+// to no link.
+func TestEndingBarren(t *testing.T) {
+	t.Parallel()
+
+	for _, next := range []string{"", audio} {
+		made := new(madeFile)
+
+		made.other(otherSerial, flagFirst, "other")
+		made.add(flacSerial, flagFirst, first, mappingSize)
+		made.add(flacSerial, 0, audio, 0)
+
+		end := int64(len(made.data))
+
+		for range 10 {
+			made.other(otherSerial, 0, strings.Repeat("o", maxSegments*maxSegments))
 		}
 
-		made.check(t)
+		if next != "" {
+			made.add(secondSerial, flagFirst, first, mappingSize)
+			made.add(secondSerial, 0, next, 0)
+		}
 
 		file := bytes.NewReader(made.data)
 		reader := startReader(file)
 
 		collect(t, made.data, reader.Metadata)
 		reader.Confine(made.given[0])
-		move(t, reader, file, 0)
-		assert.Equal(t, made.given[:own], collect(t, made.data, reader.all), name)
+
+		// The first search starts in the video. The second one shows that nothing comes before that either.
+		known := int64(len(made.data))
+
+		for _, offset := range []int64{made.starts[7], end, 0, made.starts[2], made.starts[5], made.starts[12]} {
+			move(t, reader, file, offset)
+
+			want := made.from(offset)
+			want = want[:len(want)-len(made.from(end))]
+
+			assert.True(t, slices.Equal(want, collect(t, made.data, reader.all)), "offset %d", offset)
+			assert.Less(t, file.Size()-int64(file.Len()), max(offset, known)+2*bufferSize, "offset %d", offset)
+
+			known = max(min(known, offset), end)
+		}
+
+		for _, change := range []func(){func() { reader.Confine(int64(len(made.data)) - 1) }, reader.Release} {
+			change()
+			move(t, reader, file, end)
+			assert.True(t, slices.Equal(made.from(end), collect(t, made.data, reader.all)))
+		}
 	}
 }

@@ -64,7 +64,7 @@ func (d *Decoder) close(ctx context.Context, found *survey) error {
 func (d *Decoder) inspect(ctx context.Context) (survey, error) {
 	defer d.leave(d.limit, d.position)
 
-	d.source.allow(d.limit.offset - d.first)
+	d.source.work.allow()
 
 	found, err := d.stretches(ctx)
 	if err == nil {

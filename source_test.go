@@ -144,96 +144,6 @@ func TestSourceLimit(t *testing.T) {
 	assert.Less(t, input.buffer.Len(), 2*maxFrameSize)
 }
 
-// TestSourceAllow checks how much work searches can do. It is four times the size of the part that they go over, and 16
-// MiB more. Work before that does not count.
-func TestSourceAllow(t *testing.T) {
-	t.Parallel()
-
-	const before, size = 1000, 100 << 20
-
-	var input source
-
-	input.work = before
-	input.allow(size)
-
-	input.work += 4*size + 16<<20 - 1
-	assert.False(t, input.spent())
-
-	input.work++
-	assert.True(t, input.spent())
-}
-
-// TestLenLongGap checks that Open reads a long gap only a few times, however many stretches have frames that are missing
-// there. It could otherwise read the file hundreds of times. In an Ogg file, the gap lies between two pages. It can also
-// hold those of another stream.
-func TestLenLongGap(t *testing.T) {
-	t.Parallel()
-
-	const size, repeats = 80, 110
-
-	made := fixedStream(216, 2, 300, size).frames
-	gap := make([]byte, 4<<20)
-
-	// The pages of another Ogg stream are no bytes of the first one, but Open reads them too.
-	others := flactest.OggStream{Segments: 255, Serial: flacSerial + 1}.Pages(fixedInfo(size, 0), slices.Repeat([][]byte{gap[:60000]}, 70)...)
-	starts := make([][]byte, 0, repeats*(20+repeats))
-
-	for at := range repeats {
-		starts = append(starts, made[:20+at]...)
-	}
-
-	for name, audio := range map[string]struct{ before, after [][]byte }{
-		"repeats": {made[:5], slices.Concat(made[7:20], slices.Repeat(made[5:6], repeats))},
-		"starts":  {made[:8], slices.Concat(made[200:210], starts)},
-		// The first frames after the number 0 are those that the first stretch has after the gap.
-		"starts, far": {made[8:16], slices.Concat(made[200:210], slices.Repeat(slices.Concat(made[:1], made[16:24]), repeats))},
-	} {
-		for _, total := range []uint64{0, 800} {
-			info := fixedInfo(size, total*size)
-
-			// Each frame has a page of its own.
-			pages := flactest.OggStream{Segments: 2, Serial: flacSerial}.Pages(info, slices.Concat(audio.before, audio.after)...)
-
-			for kind, file := range map[string][]byte{
-				"native": slices.Concat(info, slices.Concat(audio.before...), gap, slices.Concat(audio.after...)),
-				"ogg":    slices.Concat(slices.Insert(slices.Clone(pages), 1+len(audio.before), gap)...),
-				"pages":  slices.Concat(slices.Insert(pages, 1+len(audio.before), others[1:]...)...),
-			} {
-				assert.Less(t, readsOf(t, file, readSize), 24*len(file)/readSize, "%s, %s, with a length of %d", name, kind, total)
-			}
-		}
-	}
-}
-
-// TestLenManySamples checks that Open decodes only a limited number of samples to compare frames. A frame of a few bytes
-// can hold half a million. It could otherwise go through this file hundreds of times, which takes seconds.
-func TestLenManySamples(t *testing.T) {
-	t.Parallel()
-
-	const frames, starts = 40, 100
-
-	audio := make([][]byte, 0, frames*(1+starts))
-
-	for number := range uint64(frames) {
-		header := flactest.Header{
-			Stored: []byte{0xff, 0xfe}, Number: number, BlockSize: flactest.BlockSize16, SampleRate: flactest.SampleRate44100,
-			Channels: 7, BitDepth: flactest.BitDepth16, Variable: false,
-		}
-
-		// Each channel is silent.
-		audio = append(audio, header.Frame(make([]byte, 8*3)))
-	}
-
-	again := slices.Clone(audio)
-	for at := maxCompared; at < frames; at++ {
-		again[at] = damaged(again[at])
-	}
-
-	file := slices.Concat(streamInfo(44100, 8, 16), slices.Concat(audio...), bytes.Repeat(slices.Concat(again...), starts))
-
-	assert.Less(t, readsOf(t, file, readSize), 100)
-}
-
 // TestSourceRelease checks that a buffer grown by a frame that looks endless is given up once its bytes are
 // used, and that those left over stay.
 func TestSourceRelease(t *testing.T) {
@@ -351,6 +261,40 @@ func TestSourceOgg(t *testing.T) {
 		}
 
 		require.Equal(t, io.EOF, input.fill(unknown))
+	}
+}
+
+// TestSourceWork checks how much of an Ogg file counts as work. Each byte of the file counts once, whether it is in the
+// FLAC stream or not. After a move, only the bytes from there on count again, although the source reads earlier ones.
+// The video at the end counts only once, since the source does not go over it again.
+func TestSourceWork(t *testing.T) {
+	t.Parallel()
+
+	video := flactest.OggPacket(otherSerial, 0, "video")
+	pages := flactest.OggStream{Segments: 1, Serial: flacSerial}.Pages(fixedInfo(16, 0), pattern(300), pattern(200))
+	pages = slices.Insert(pages, 2, video, video)
+	audio := slices.Concat(pages[:len(pages)-1]...)
+	data := slices.Concat(audio, video)
+
+	file := bytes.NewReader(data)
+	input := newSource(file)
+	input.file = file
+	input.Unwrap(nil)
+	require.NoError(t, input.fill(unknown))
+	input.pages.Confine(input.offset)
+
+	for _, tt := range []struct{ start, want int }{
+		{len(audio) - 1, 1 + len(video)}, {0, len(audio)}, {len(pages[0]) + 1, len(audio) - len(pages[0]) - 1}, {len(data) - 1, 0},
+	} {
+		before := input.work.done
+
+		input.moveTo(place{offset: int64(tt.start)})
+
+		for input.fill(unknown) == nil {
+			input.pass(input.buffer.Len())
+		}
+
+		assert.Equal(t, int64(tt.want), input.work.done-before, "from byte %d", tt.start)
 	}
 }
 

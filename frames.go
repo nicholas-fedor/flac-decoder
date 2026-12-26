@@ -132,13 +132,19 @@ func (d *Decoder) atLimit() bool {
 	return d.position.next >= d.limit.sample && d.current+d.size >= d.limit.offset
 }
 
-// charge counts the work on a frame that failed. Once it is over its limit, the search for the next
-// frame leaves out the bytes that make up for it.
+// charge counts the work on a frame that failed. When such frames have cost more than whole ones make up for, the
+// search for the next frame leaves out some bytes in return.
 //
 // Parameters:
 //   - header: the frame's header.
 func (d *Decoder) charge(header frame.Header) {
-	d.waste += int64(header.BlockSize*header.Channels + d.reader.Offset())
+	// The reader goes on past the last byte when the stream ends inside the frame.
+	read := min(d.reader.Offset(), d.source.buffer.Len())
+
+	// The search goes on one byte later, so it reads these bytes again.
+	d.source.work.done += int64(read)
+
+	d.waste += int64(header.BlockSize*header.Channels + read)
 
 	skipped := min((d.waste-maxWaste)/wastePerByte, int64(d.source.buffer.Len()-1))
 	if skipped > 0 {
@@ -158,7 +164,7 @@ func (d *Decoder) charge(header frame.Header) {
 //     read error, after which the frame can be decoded again.
 func (d *Decoder) decodeFrame(header frame.Header) error {
 	// A few bytes can hold many samples.
-	d.source.work += int64(header.BlockSize*header.Channels) / wastePerByte
+	d.source.work.done += int64(header.BlockSize*header.Channels) / wastePerByte
 
 	err := d.readFrame(header)
 	if err == nil {
@@ -337,12 +343,13 @@ func (d *Decoder) passed(sample int64) bool {
 //   - error: why the bytes are not a whole frame, [io.EOF] when the stream ends inside it, or a read
 //     error.
 func (d *Decoder) readFrame(header frame.Header) error {
+	// This comes first, since the work on a frame that fails is counted up to where the reader stands.
+	d.reader.Reset(d.source.buffer.Bytes(), header.Size, &d.source)
+
 	// Neither the header nor STREAMINFO gives the bit depth.
 	if header.BitDepth == 0 {
 		return errDamaged
 	}
-
-	d.reader.Reset(d.source.buffer.Bytes(), header.Size, &d.source)
 
 	err := d.block.decode(&d.reader, header)
 	if err != nil {

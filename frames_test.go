@@ -355,12 +355,8 @@ func TestRestart(t *testing.T) {
 func TestWaste(t *testing.T) {
 	t.Parallel()
 
-	header := flactest.Header{
-		Stored: []byte{0xff, 0xfe}, Number: 0, BlockSize: flactest.BlockSize16, SampleRate: flactest.SampleRate44100,
-		Channels: 7, BitDepth: flactest.BitDepth16, Variable: false,
-	}
 	made := fixedStream(34, 2, 100, 80)
-	crafted := damaged(header.Frame(make([]byte, 8*3)))
+	crafted := damaged(longHeader(0).Frame(make([]byte, 8*3)))
 
 	for count, kept := range map[int]int{20: 100, 20000: 50} {
 		for _, decoder := range openBoth(t, slices.Concat(made.frames[0], bytes.Repeat(crafted, count), made.from(1))) {

@@ -105,7 +105,7 @@ func (d *Decoder) compareFirst(ctx context.Context, one, other *stretch) (likene
 func (d *Decoder) compareLast(ctx context.Context, one, other *stretch) (likeness, error) {
 	first, until := max(one.first.sample, other.first.sample), min(one.next, other.next)
 
-	for back := maxCompared * unit(other.last.header, other.step); !d.source.spent(); back *= half {
+	for back := maxCompared * unit(other.last.header, other.step); !d.source.work.spent(); back *= half {
 		sample := max(until-back, first)
 
 		imprints, err := d.record(ctx, other, sample)
@@ -160,7 +160,7 @@ func (d *Decoder) match(ctx context.Context, found *survey, at int) ([]likeness,
 			continue
 		case !next.meets(other):
 			continue
-		case found.compared == maxComparisons, d.source.spent():
+		case found.compared == maxComparisons, d.source.work.spent():
 			found.stretches, found.crowded = found.stretches[:at], true
 
 			return shown, nil

@@ -206,7 +206,7 @@ func (d *Decoder) separate(ctx context.Context, found *survey) error {
 			// Those that are left are all told apart. They can have other origins without the ones after them.
 			found.stretches, found.traced, found.crowded = found.stretches[:at+1], 0, false
 
-			d.source.allow(d.limit.offset - d.first)
+			d.source.work.allow()
 
 			break
 		}

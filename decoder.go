@@ -129,7 +129,7 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 	decoder := new(Decoder)
 
 	decoder.source.input = input{reader: src, ctx: ctx}
-	decoder.source.file, decoder.source.moved = src, true
+	decoder.source.file, decoder.source.moved, decoder.source.work.size = src, true, size
 
 	err = decoder.start(ctx)
 	if err != nil {

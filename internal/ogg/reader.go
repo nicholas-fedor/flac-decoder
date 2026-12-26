@@ -6,6 +6,7 @@ package ogg
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 )
 
@@ -46,7 +47,8 @@ func NewReader(source io.Reader, head []byte, offset int64, holds func(data []by
 	return &Reader{
 		rest: nil,
 		links: links{
-			current: nil, ending: ending{last: nil, bound: 0}, met: nil, from: offset, count: 0, opening: false,
+			current: nil, ending: ending{last: nil, within: nil, barren: 0, bound: 0}, met: nil, from: offset, count: 0,
+			opening: false,
 		},
 		pages: pages{
 			source: source, buffer: bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), source), bufferSize),
@@ -63,7 +65,7 @@ func NewReader(source io.Reader, head []byte, offset int64, holds func(data []by
 //   - offset: the offset in the file of a byte that the reader has given.
 func (r *Reader) Confine(offset int64) {
 	if around := r.links.at(offset); around != nil && around.found {
-		r.links.ending = ending{last: around, bound: 0}
+		r.links.ending = ending{last: around, within: nil, barren: 0, bound: 0}
 		r.links.ending.limit(around)
 	}
 }
@@ -150,8 +152,15 @@ func (r *Reader) MoveTo(offset int64) int64 {
 //   - error: [io.EOF] when the stream has ended or has no such page, or an error from the source, after which the
 //     next call reads the same part again.
 func (r *Reader) Next(until int64) (Part, error) {
+	start, within := r.Offset(), r.links.current
+
+	// What counts is where the next page starts. After a move, that can be before the target, unlike the offset above.
 	for r.pages.offset+int64(r.pages.used) < until {
 		next, part, err := r.look()
+		if errors.Is(err, io.EOF) {
+			r.links.ending.remember(start, within, next)
+		}
+
 		if err != nil {
 			return part, err
 		}
@@ -166,6 +175,15 @@ func (r *Reader) Next(until int64) (Part, error) {
 	}
 
 	return Part{Data: nil, Offset: 0}, io.EOF
+}
+
+// Offset returns how far the reader has come in the file.
+//
+// Returns:
+//   - int64: the offset after the last byte that it has gone over. After a move, it is at least the target, although
+//     the source starts before that.
+func (r *Reader) Offset() int64 {
+	return max(r.pages.offset+int64(r.pages.used), r.links.from)
 }
 
 // Read reads bytes of the metadata, as Metadata does.
@@ -195,7 +213,7 @@ func (r *Reader) Read(dst []byte) (int, error) {
 
 // Release undoes Confine, so that the reader goes on into the next FLAC stream.
 func (r *Reader) Release() {
-	r.links.ending = ending{last: nil, bound: 0}
+	r.links.ending = ending{last: nil, within: nil, barren: 0, bound: 0}
 }
 
 // look returns the next page and the part of the FLAC stream in it. The page stays the next one until its bytes are
@@ -207,6 +225,12 @@ func (r *Reader) Release() {
 //   - error: [io.EOF] when neither this page nor a later one belongs to the stream, or an error from the source.
 func (r *Reader) look() (page, Part, error) {
 	var none Part
+
+	if r.links.ending.empty(r.Offset(), r.links.current) {
+		var end page
+
+		return end, none, io.EOF
+	}
 
 	next, err := r.pages.next()
 

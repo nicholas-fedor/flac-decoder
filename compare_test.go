@@ -130,7 +130,7 @@ func TestCompare(t *testing.T) {
 
 		require.GreaterOrEqual(t, len(found.stretches), 4, name)
 
-		decoder.source.allowed = unknown
+		decoder.source.work.allowed = unknown
 
 		shown, err := decoder.compare(t.Context(), &found, &found.stretches[len(found.stretches)-1], &found.stretches[1])
 		require.NoError(t, err)

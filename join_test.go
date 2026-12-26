@@ -295,12 +295,12 @@ func TestBeginsGap(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, found.stretches, 2)
 
-	before := decoder.source.work
+	before := decoder.source.work.done
 
 	begins, err := decoder.begins(t.Context(), &found.stretches[0], found.stretches[1].first)
 	require.NoError(t, err)
 	assert.False(t, begins)
-	assert.Less(t, decoder.source.work-before, int64(walkSize))
+	assert.Less(t, decoder.source.work.done-before, int64(walkSize))
 }
 
 // TestReadIntoCrowded checks that the samples of the next stream count from 0 when the first one repeats a frame too often

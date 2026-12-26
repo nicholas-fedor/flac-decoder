@@ -217,28 +217,20 @@ func TestReaderUntil(t *testing.T) {
 	}
 }
 
-// TestReaderChainDamage checks that a move to a damaged page at the end of a link goes on into the next one.
-func TestReaderChainDamage(t *testing.T) {
+// TestReaderUntilMoved checks that the rest of a page comes after a move into it, although the reader is to stop before
+// the target of the move. The page starts before that.
+func TestReaderUntilMoved(t *testing.T) {
 	t.Parallel()
 
-	made := new(madeFile)
-
-	made.add(flacSerial, flagFirst, first, mappingSize)
-	made.add(flacSerial, 0, "\xff\xf8one", 0)
-	made.add(flacSerial, 0, "\xff\xf8two", 0)
-
-	last := made.starts[2]
-	made.data[last+checksumAt] ^= 1
-
-	made.add(secondSerial, flagFirst, first, mappingSize)
-	made.add(secondSerial, 0, "\xff\xf8three", 0)
-
+	made := chainFile()
 	file := bytes.NewReader(made.data)
 	reader := startReader(file)
 
 	collect(t, made.data, reader.Metadata)
-	move(t, reader, file, last+1)
-	assert.Equal(t, made.from(last), collect(t, made.data, reader.all))
+
+	last := made.starts[3] - 1
+	move(t, reader, file, last)
+	assert.Equal(t, []int64{last}, collect(t, made.data, func() (Part, error) { return reader.Next(made.starts[2] + 1) }))
 }
 
 // TestReaderAgain checks that a file gives the same parts after a move to its start, although a checksum has failed

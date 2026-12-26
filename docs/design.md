@@ -192,6 +192,8 @@ Only the header of a page tells which stream its bytes belong to, and it can lie
 
 One stream can end long before another, such as the audio of a film before its video. A search for a frame stops before a page that starts after the bytes that it covers. Without that, each probe of `Open` would read the rest of the video.
 
+Damage can still make `Open` look for a frame past the end of the audio, once for each repeat of a frame that is lost. The first such search reads the rest of the video, up to the end of the file or to where the next stream starts. The reader then remembers where the video starts, and no later search in the same group goes past that. In another group, the pages with the same numbers can belong to other streams. The reader only remembers this while `Open` looks for the length. `Read` and `Seek` can still learn where a group starts, and what they skip counts as [work](#length).
+
 ## Frame Decoding
 
 A frame holds one subframe for each channel. `internal/bits` reads its bits, `internal/subframe` turns them into the samples of a channel, and the root package puts the channels together.
@@ -422,7 +424,14 @@ This needs no second look at every header. Only when the headers do not tell all
 
 libFLAC takes a length that STREAMINFO lacks from the last frame of the file, which comes too early when the file ends with a repeat.
 
-`Open` tells 256 stretches apart. To find them, it passes at most 4096 places where the numbers do not go on, and decodes one or two frames at each. To find their origins, it compares the frames of at most 120 pairs. Most stretches in a damaged file share no numbers, so they need no comparison. When STREAMINFO has no length, each stretch that starts with the number 0 takes one more comparison with the first stream. It goes no further than 32 KiB in the file past the start of that stretch, so fewer frames count when a video lies beside them. A search for a frame can go over a long gap each time. The comparisons therefore stop once `Open` has gone over four times as many bytes as the stream has, and 16 MiB more. The decoding of eight samples counts as one byte, since a frame of a few bytes can hold half a million of them. Both limits start again once `Open` has taken another stream out. Beyond these limits, the numbers are no guide. When STREAMINFO has no length, another stream can still start among the stretches that are told apart, and the first one ends there. Otherwise the last stretch goes up to the end of the file, even when its own frames are foreign. It goes up to the length in STREAMINFO instead when the first look has found a frame that ends there. Without the limits, a crafted file could cost many decodes for every frame.
+`Open` tells 256 stretches apart. To find them, it passes at most 4096 places where the numbers do not go on, and decodes one or two frames at each. To find their origins, it compares the frames of at most 120 pairs. Most stretches in a damaged file share no numbers, so they need no comparison. When STREAMINFO has no length, each stretch that starts with the number 0 takes one more comparison with the first stream. It goes no further than 32 KiB in the file past the start of that stretch, so fewer frames count when a video lies beside them. A search for a frame can go over a long gap each time. The comparisons therefore stop once `Open` has done too much work. The limit is four units for each byte in the file, and about 16 million more. It covers the whole file, since one search can go over a video that is far longer than the audio. A source can give a size that is far too large, such as an `io.SectionReader` over a file of unknown size. The work then never comes to its limit, and only the other limits hold. Each of these is one unit:
+
+- A byte that the decoder has used.
+- Any other byte of an Ogg file that the reader has gone over, such as the pages of a video.
+- A byte of a frame that has failed. The search goes on one byte later, so the same bytes come again.
+- Eight samples to decode. A frame of a few bytes can hold half a million of them.
+
+The limit of 120 pairs and the limit of the work start again once `Open` has taken another stream out. Beyond these limits, the numbers are no guide. When STREAMINFO has no length, another stream can still start among the stretches that are told apart, and the first one ends there. Otherwise the last stretch goes up to the end of the file, even when its own frames are foreign. It goes up to the length in STREAMINFO instead when the first look has found a frame that ends there. Without the limits, a crafted file could cost many decodes for every frame.
 
 #### Limits of the Length
 
