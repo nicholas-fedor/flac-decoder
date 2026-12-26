@@ -49,7 +49,7 @@ var errMarker = errors.New("stream marker")
 func (s *source) findHeader(ctx context.Context, until int64) (frame.Header, error) {
 	var none frame.Header
 
-	s.input = input{reader: s.input.reader, ctx: ctx}
+	s.input.ctx = ctx //nolint:fatcontext // It takes the place of the one from the search before.
 
 	for ctx.Err() == nil {
 		skipped, header, next := s.look(0)
@@ -68,7 +68,7 @@ func (s *source) findHeader(ctx context.Context, until int64) (frame.Header, err
 		default:
 		}
 
-		err := s.fill(until)
+		err := s.fill(s.reach(0, until))
 		if next == landmarkCut && errors.Is(err, io.EOF) {
 			return none, io.ErrUnexpectedEOF
 		}
@@ -81,27 +81,32 @@ func (s *source) findHeader(ctx context.Context, until int64) (frame.Header, err
 	return none, fmt.Errorf("find frame: %w", ctx.Err())
 }
 
-// headerAfter finds the next frame header after the start of one in the unused bytes. It uses none of them.
+// headerAfter finds the next frame header after some of the unused bytes. It uses none of them.
 //
 // Parameters:
-//   - at: the number of unused bytes before that one.
-//   - until: the offset in the stream before which the next one has to start.
+//   - at: the number of unused bytes to leave out.
+//   - until: the offset in the file before which the header has to start.
 //
 // Returns:
-//   - frame.Header: the next header.
+//   - frame.Header: the header.
 //   - int: the number of unused bytes before it.
 //   - error: [io.EOF] when there is none, an error when it would take too many bytes, or a read error. An error for
 //     the marker or the page of a stream that comes first.
 func (s *source) headerAfter(at int, until int64) (frame.Header, int, error) {
 	var none frame.Header
 
-	for at++; ; {
+	for {
 		skipped, header, next := s.look(at)
 
 		at += skipped
 
+		offset := s.offset
+		if at > 0 {
+			offset = s.places.at(s.buffer.Len() - at)
+		}
+
 		switch {
-		case s.offset+int64(at) >= until:
+		case offset >= until:
 			return none, at, io.EOF
 		case next == landmarkHeader:
 			return header, at, nil
@@ -110,7 +115,11 @@ func (s *source) headerAfter(at int, until int64) (frame.Header, int, error) {
 		default:
 		}
 
-		_, err := s.More()
+		if s.full() {
+			return none, at, errTooLarge
+		}
+
+		err := s.fill(s.reach(at, until))
 		if err != nil {
 			return none, at, err
 		}

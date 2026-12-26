@@ -17,8 +17,6 @@ import (
 type source struct {
 	// input is the stream.
 	input input
-	// file moves the stream, or is nil for a stream that cannot seek.
-	file io.Seeker
 	// err is an error of the stream that no caller has seen yet, [io.EOF] once the stream has ended,
 	// or nil.
 	err error
@@ -46,7 +44,7 @@ type source struct {
 	// afterMarker reports whether a search has gone past a marker since the last whole frame or move. The metadata
 	// after it can hold the marker of other data, so no marker stops a search then.
 	afterMarker bool
-	// moved reports whether file has to move to the end of the unused bytes before the next read.
+	// moved reports whether the file has to move to the end of the unused bytes before the next read.
 	moved bool
 	// work counts what the searches have done, and limits what they can do.
 	work work
@@ -102,8 +100,7 @@ func (s *source) More() ([]byte, error) {
 // after it reads again.
 //
 // Parameters:
-//   - until: the offset in the file before which the next page of an Ogg stream has to start, when no unused bytes
-//     are left. What they start can go on in any page.
+//   - until: the offset in the file before which the next page of an Ogg stream has to start.
 //
 // Returns:
 //   - error: nil when the read gave bytes, [io.EOF] when the stream has ended or has no such page, or a read error.
@@ -118,10 +115,6 @@ func (s *source) fill(until int64) error {
 	}
 
 	if s.pages != nil {
-		if s.buffer.Len() > 0 {
-			until = unknown
-		}
-
 		start := s.pages.Offset()
 
 		part, failure := s.pages.Next(until)
@@ -183,7 +176,7 @@ func (s *source) follow() error {
 		start = s.pages.MoveTo(start)
 	}
 
-	_, err := s.file.Seek(start, io.SeekStart)
+	err := s.input.moveTo(start)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errRead, err)
 	}
@@ -207,7 +200,7 @@ func (s *source) full() bool {
 // Parameters:
 //   - to: the place. The first unused byte is the first one of the stream that is not before it.
 func (s *source) moveTo(to place) {
-	if s.file == nil && to.offset < s.end {
+	if s.input.file == nil && to.offset < s.end {
 		to.offset, to.stream = s.end, to.stream+s.end-to.offset
 	}
 
@@ -248,6 +241,24 @@ func (s *source) pass(count int) []byte {
 	}
 
 	return used
+}
+
+// reach returns the offset before which the next page of an Ogg stream has to start, for a search with a limit.
+//
+// There is no such offset when the unused bytes have begun a header, since that goes on in the next page.
+//
+// Parameters:
+//   - skipped: the number of unused bytes that have begun nothing.
+//   - until: the offset in the file where the search stops.
+//
+// Returns:
+//   - int64: the offset in the file, or the highest number there is when any page will do.
+func (s *source) reach(skipped int, until int64) int64 {
+	if s.buffer.Len() > skipped {
+		return unknown
+	}
+
+	return until
 }
 
 // release makes searches go on past the stream that the file starts with. Neither a marker nor the pages of an Ogg file

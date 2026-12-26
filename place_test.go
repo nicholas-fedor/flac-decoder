@@ -288,7 +288,7 @@ func TestSourceStreamAt(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	decoder.source.input = input{reader: bytes.NewReader(file), ctx: ctx}
+	decoder.source.input.ctx = ctx //nolint:fatcontext // It takes the place of the one from Open.
 
 	_, err = decoder.source.streamAt(int64(len(file)), first)
 	require.ErrorIs(t, err, errRead)

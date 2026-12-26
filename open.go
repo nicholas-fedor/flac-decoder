@@ -24,7 +24,7 @@ func (d *Decoder) readMetadata() error {
 	start := d.source.offset
 	types := []metadata.Type{metadata.TypeStreamInfo}
 
-	if d.source.file != nil {
+	if d.source.input.file != nil {
 		types = append(types, metadata.TypeSeekTable)
 	}
 
@@ -55,7 +55,7 @@ func (d *Decoder) readMetadata() error {
 
 	// Only a stream keeps the bytes for the search. A file reads them again, since the metadata can have left out
 	// damaged pages between them.
-	if follows || d.source.file != nil {
+	if follows || d.source.input.file != nil {
 		d.source.pass(d.source.ahead)
 	}
 

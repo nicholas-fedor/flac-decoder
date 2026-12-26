@@ -424,7 +424,7 @@ This needs no second look at every header. Only when the headers do not tell all
 
 libFLAC takes a length that STREAMINFO lacks from the last frame of the file, which comes too early when the file ends with a repeat.
 
-`Open` tells 256 stretches apart. To find them, it passes at most 4096 places where the numbers do not go on, and decodes one or two frames at each. To find their origins, it compares the frames of at most 120 pairs. Most stretches in a damaged file share no numbers, so they need no comparison. When STREAMINFO has no length, each stretch that starts with the number 0 takes one more comparison with the first stream. It goes no further than 32 KiB in the file past the start of that stretch, so fewer frames count when a video lies beside them. A search for a frame can go over a long gap each time. The comparisons therefore stop once `Open` has done too much work. The limit is four units for each byte in the file, and about 16 million more. It covers the whole file, since one search can go over a video that is far longer than the audio. A source can give a size that is far too large, such as an `io.SectionReader` over a file of unknown size. The work then never comes to its limit, and only the other limits hold. Each of these is one unit:
+`Open` tells 256 stretches apart. To find them, it passes at most 4096 places where the numbers do not go on, and decodes one or two frames at each. To find their origins, it compares the frames of at most 120 pairs. Most stretches in a damaged file share no numbers, so they need no comparison. When STREAMINFO has no length, each stretch that starts with the number 0 takes one more comparison with the first stream. It goes no further than 32 KiB in the file past the start of that stretch, so fewer frames count when a video lies beside them. A search for a frame can go over a long gap each time. The comparisons therefore stop once `Open` has done too much work. The limit is four units for each byte in the file, and about 16 million more. It covers the whole file, since one search can go over a video that is far longer than the audio. A source can give a size that is far too large, such as an `io.SectionReader` over a file of unknown size. The search for the last frame mostly meets the end of the file. The limit then goes by the real size. Each of these is one unit:
 
 - A byte that the decoder has used.
 - Any other byte of an Ogg file that the reader has gone over, such as the pages of a video.
@@ -432,6 +432,8 @@ libFLAC takes a length that STREAMINFO lacks from the last frame of the file, wh
 - Eight samples to decode. A frame of a few bytes can hold half a million of them.
 
 The limit of 120 pairs and the limit of the work start again once `Open` has taken another stream out. Beyond these limits, the numbers are no guide. When STREAMINFO has no length, another stream can still start among the stretches that are told apart, and the first one ends there. Otherwise the last stretch goes up to the end of the file, even when its own frames are foreign. It goes up to the length in STREAMINFO instead when the first look has found a frame that ends there. Without the limits, a crafted file could cost many decodes for every frame.
+
+The first look at a few frames has the same limit for itself. It checks every frame near both ends of the file and near a place where the numbers go down. A false header before each of them can cost the decode of a long frame. When the look comes to the limit, `Open` reads every header instead.
 
 #### Limits of the Length
 

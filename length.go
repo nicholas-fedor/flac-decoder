@@ -56,8 +56,12 @@ func (m mark) counted(step int) place {
 //
 // Returns:
 //   - mark: the frame, or one after every other place when there is none.
-//   - error: a read or seek error, or the context's error.
+//   - error: an error when the work has come to its limit, a read or seek error, or the context's error.
 func (d *Decoder) follow(ctx context.Context, low mark, from, until int64) (mark, error) {
+	if d.source.work.spent() {
+		return low, errSpent
+	}
+
 	at, err := d.probe(ctx, from, until)
 	if err != nil || at.offset == unknown {
 		return mark{place: at, header: low.header}, err
@@ -80,12 +84,11 @@ func (d *Decoder) follow(ctx context.Context, low mark, from, until int64) (mark
 //
 // Parameters:
 //   - ctx: cancels the search for the last frame.
-//   - size: the size of the file in bytes.
 //
 // Returns:
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) measure(ctx context.Context, size int64) error {
-	d.limit = place{offset: size, sample: unknown, stream: 0}
+func (d *Decoder) measure(ctx context.Context) error {
+	d.limit = place{offset: d.source.input.size, sample: unknown, stream: 0}
 
 	if d.source.pages != nil {
 		d.source.pages.Confine(d.first)
@@ -128,6 +131,9 @@ func (d *Decoder) measure(ctx context.Context, size int64) error {
 
 // recount returns the frame decoded last, with the index of its first sample.
 //
+// The bytes after the frame mostly stay unused, so the next search needs no move in the file. Only a marker or a page
+// before the next header makes this use them.
+//
 // The frame can be one of another stream, whose numbers count something else. Two headers in a row show what
 // they count. The first one is the frame's own, unless the header after it is damaged.
 //
@@ -142,9 +148,15 @@ func (d *Decoder) recount(ctx context.Context) (mark, error) {
 	found := mark{place: d.here(), header: own.last}
 	until := d.source.offset + max(minLead, leadFrames*d.size)
 
-	next, err := d.nextHeader(ctx, until)
+	next, at, err := d.source.headerAfter(0, until)
+	if errors.Is(err, errMarker) {
+		// The search goes on after a marker that starts no other stream.
+		at = 0
 
-	for at, met := 0, 1; err == nil; met++ {
+		next, err = d.nextHeader(ctx, until)
+	}
+
+	for met := 1; err == nil; met++ {
 		own.settle(next)
 
 		found.sample = found.header.FirstSample(own.step)
@@ -156,8 +168,7 @@ func (d *Decoder) recount(ctx context.Context) (mark, error) {
 
 		own.last = next
 
-		// The search goes on with the next frame, so its bytes have to stay unused.
-		next, at, err = d.source.headerAfter(at, until)
+		next, at, err = d.source.headerAfter(at+1, until)
 	}
 
 	if errors.Is(err, errRead) || errors.Is(err, ctx.Err()) {
@@ -177,7 +188,7 @@ func (d *Decoder) recount(ctx context.Context) (mark, error) {
 //
 // Returns:
 //   - mark: the last frame.
-//   - error: a read or seek error, or the context's error.
+//   - error: an error when the work has come to its limit, a read or seek error, or the context's error.
 func (d *Decoder) split(ctx context.Context, low mark, high int64) (mark, error) {
 	for next := low.offset + 1; next < high; {
 		at := next + (high-next)/half

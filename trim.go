@@ -64,7 +64,7 @@ func (d *Decoder) close(ctx context.Context, found *survey) error {
 func (d *Decoder) inspect(ctx context.Context) (survey, error) {
 	defer d.leave(d.limit, d.position)
 
-	d.source.work.allow()
+	d.source.work.allow(d.source.input.size)
 
 	found, err := d.stretches(ctx)
 	if err == nil {
@@ -79,7 +79,8 @@ func (d *Decoder) inspect(ctx context.Context) (survey, error) {
 //
 // In most files, a few frames show that the numbers go up to the end or that another stream starts. Where they go down
 // for another reason or past the length in STREAMINFO, it takes every header. When the stream does not end at that
-// length, the length is wrong or unknown, or the stream is cut.
+// length, the length is wrong or unknown, or the stream is cut. It also takes every header when the few frames cost too
+// much work.
 //
 // Parameters:
 //   - ctx: cancels the search for the end.

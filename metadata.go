@@ -58,7 +58,7 @@ func (s *source) Read(dst []byte) (int, error) {
 //   - error: [errors.ErrUnsupported] for any other whence, for a stream that cannot seek and for an Ogg stream,
 //     whose pages do not show how far to move.
 func (s *source) Seek(offset int64, whence int) (int64, error) {
-	if s.file == nil || s.pages != nil || whence != io.SeekCurrent {
+	if s.input.file == nil || s.pages != nil || whence != io.SeekCurrent {
 		return 0, errors.ErrUnsupported
 	}
 
@@ -75,7 +75,7 @@ func (s *source) Seek(offset int64, whence int) (int64, error) {
 //     into it.
 func (s *source) fillMetadata() error {
 	// A file reads the pages again, so none of their bytes have to stay. Its metadata then never ends too early.
-	if s.pages != nil && s.file != nil {
+	if s.pages != nil && s.input.file != nil {
 		s.pass(s.ahead)
 	}
 

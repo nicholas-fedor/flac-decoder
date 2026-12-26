@@ -155,6 +155,20 @@ func TestOpenLongMetadata(t *testing.T) {
 	}
 }
 
+// TestOpenLongMetadataPieces checks a stream whose metadata of 20 MiB ends where a read does. That read holds no audio
+// yet. The metadata holds a whole frame, which must not play.
+func TestOpenLongMetadataPieces(t *testing.T) {
+	t.Parallel()
+
+	made := fixedStream(34, 2, 20, 64)
+	head := embedded(slices.Concat(made.frames[0], make([]byte, 12<<20)), make([]byte, 8<<20))
+
+	decoder, err := OpenStream(t.Context(), io.MultiReader(bytes.NewReader(head), bytes.NewReader(made.from(0))))
+	require.NoError(t, err)
+	assert.Equal(t, made.samples, play(t, decoder).samples)
+	assert.Zero(t, decoder.Stats().Resyncs)
+}
+
 // TestOpenEmbedded checks a valid stream with a whole other stream inside its metadata, which goes on for more than 16
 // MiB after that. Only the audio after the metadata plays.
 func TestOpenEmbedded(t *testing.T) {

@@ -109,17 +109,17 @@ func TestHeaderAfter(t *testing.T) {
 	require.NoError(t, err)
 
 	for number := 1; number < 3; number++ {
-		header, at, failure := input.headerAfter((number-1)*size, unknown)
+		header, at, failure := input.headerAfter((number-1)*size+1, unknown)
 		require.NoError(t, failure)
 		assert.Equal(t, int64(number), header.Number)
 		assert.Equal(t, number*size, at)
 		assert.Equal(t, int64(0), input.offset)
 	}
 
-	_, _, err = input.headerAfter(0, int64(size))
+	_, _, err = input.headerAfter(1, int64(size))
 	require.Equal(t, io.EOF, err, "a header that starts too late")
 
-	_, _, err = input.headerAfter(2*size, unknown)
+	_, _, err = input.headerAfter(2*size+1, unknown)
 	require.Equal(t, io.EOF, err)
 	assert.Equal(t, made.from(0), input.buffer.Bytes())
 
@@ -133,9 +133,62 @@ func TestHeaderAfter(t *testing.T) {
 		_, err = input.More()
 		require.NoError(t, err)
 
-		_, at, failure := input.headerAfter(0, unknown)
+		_, at, failure := input.headerAfter(1, unknown)
 		require.ErrorIs(t, failure, errMarker)
 		assert.Equal(t, len(made.frames[0]), at)
+	}
+}
+
+// TestHeaderAfterVideo checks that the search for a header stops before a long video when no header can start in front of
+// it. A stray byte after the frame does not make it go on. A header that has begun ends after the video.
+func TestHeaderAfterVideo(t *testing.T) {
+	t.Parallel()
+
+	made := fixedStream(153, 1, 2, 16)
+	video := bytes.Repeat(flactest.OggPacket(otherSerial, 0, "video"), 1000)
+	size := len(made.frames[0])
+
+	for name, test := range map[string]struct {
+		packets [][]byte
+		// at is the number of bytes before the header, or 0 when the search does not find it.
+		at int
+	}{
+		"nothing": {packets: made.frames, at: 0},
+		"stray":   {packets: [][]byte{append(slices.Clone(made.frames[0]), 'o'), made.frames[1]}, at: 0},
+		// A page holds 255 bytes, and the last one of the first page starts the header.
+		"begun": {packets: [][]byte{slices.Concat(made.frames[0], make([]byte, 254-size), made.frames[1])}, at: 254},
+	} {
+		pages := flactest.OggStream{Segments: 1, Serial: flacSerial}.Pages(fixedInfo(16, 0), test.packets...)
+		start := len(pages[0])
+		// The limit is inside the video.
+		until := int64(start + len(pages[1]) + 100)
+		file := bytes.NewReader(slices.Concat(pages[0], pages[1], video, slices.Concat(pages[2:]...)))
+
+		input := newSource(file)
+		input.input.file = file
+		input.Unwrap(nil)
+		input.moveTo(place{offset: int64(start)})
+		require.NoError(t, input.fill(unknown), name)
+
+		held := bytes.Clone(input.buffer.Bytes())
+
+		_, at, err := input.headerAfter(1, until)
+		assert.Equal(t, held, input.buffer.Bytes()[:len(held)], name)
+
+		if test.at > 0 {
+			require.NoError(t, err, name)
+			assert.Equal(t, test.at, at, name)
+
+			continue
+		}
+
+		require.Equal(t, io.EOF, err, name)
+		assert.Less(t, input.work.done, int64(len(video)), name)
+
+		// The same header is within the reach of a longer search.
+		_, at, err = input.headerAfter(1, file.Size())
+		require.NoError(t, err, name)
+		assert.Equal(t, len(test.packets[0]), at, name)
 	}
 }
 

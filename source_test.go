@@ -65,7 +65,7 @@ func pattern(size int) []byte {
 // newSource returns a source that has read nothing.
 func newSource(reader io.Reader) *source {
 	return &source{
-		input: input{reader: reader, ctx: context.Background()}, file: nil, err: nil, buffer: bytes.Buffer{}, offset: 0, moved: false, markers: unknown,
+		input: input{reader: reader, ctx: context.Background(), file: nil, offset: 0, size: 0}, err: nil, buffer: bytes.Buffer{}, offset: 0, moved: false, markers: unknown,
 	}
 }
 
@@ -173,7 +173,7 @@ func TestSourceFile(t *testing.T) {
 	data := pattern(3 * readSize)
 	file := bytes.NewReader(data)
 	input := newSource(file)
-	input.file, input.moved = file, true
+	input.input.file, input.moved = file, true
 
 	// expect reads bytes and compares them with those of the file.
 	expect := func(offset, size int) {
@@ -234,7 +234,7 @@ func TestSourceOgg(t *testing.T) {
 	for _, ahead := range []bool{false, true} {
 		// The end of the file comes with its last bytes.
 		input := newSource(iotest.DataErrReader(bytes.NewReader(file)))
-		input.file = bytes.NewReader(file)
+		input.input.file = bytes.NewReader(file)
 
 		start := make([]byte, 4)
 
@@ -278,7 +278,7 @@ func TestSourceWork(t *testing.T) {
 
 	file := bytes.NewReader(data)
 	input := newSource(file)
-	input.file = file
+	input.input.file = file
 	input.Unwrap(nil)
 	require.NoError(t, input.fill(unknown))
 	input.pages.Confine(input.offset)

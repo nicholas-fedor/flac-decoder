@@ -128,15 +128,15 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 
 	decoder := new(Decoder)
 
-	decoder.source.input = input{reader: src, ctx: ctx}
-	decoder.source.file, decoder.source.moved, decoder.source.work.size = src, true, size
+	decoder.source.input = input{reader: src, ctx: ctx, file: src, offset: 0, size: size}
+	decoder.source.moved = true
 
 	err = decoder.start(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	err = decoder.measure(ctx, size)
+	err = decoder.measure(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +169,7 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 func OpenStream(ctx context.Context, src io.Reader) (*Decoder, error) {
 	decoder := new(Decoder)
 
-	decoder.source.input = input{reader: src, ctx: ctx}
+	decoder.source.input = input{reader: src, ctx: ctx, file: nil, offset: 0, size: 0}
 
 	err := decoder.start(ctx)
 	if err != nil {
@@ -200,7 +200,7 @@ func (d *Decoder) Info() Info {
 //   - int64: the number of samples from the start of the stream to its end.
 //   - bool: whether the length is known, which is true for a decoder from [Open].
 func (d *Decoder) Len() (int64, bool) {
-	return d.limit.sample, d.source.file != nil
+	return d.limit.sample, d.source.input.file != nil
 }
 
 // Position returns the index of the sample that Read gives next.
@@ -287,7 +287,7 @@ func (d *Decoder) Read(dst []int32) (int, error) {
 // Returns:
 //   - error: [ErrNotSeekable], [ErrOutOfRange], a read or seek error, or the context's error.
 func (d *Decoder) Seek(ctx context.Context, sample int64) error {
-	if d.source.file == nil {
+	if d.source.input.file == nil {
 		return ErrNotSeekable
 	}
 

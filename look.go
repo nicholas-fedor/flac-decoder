@@ -3,7 +3,10 @@
 
 package flac
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // Limits of the first look for the end of a stream.
 const (
@@ -24,7 +27,7 @@ const (
 //
 // Returns:
 //   - mark: the frame. It is the last one of the part when the numbers only go up.
-//   - error: a read or seek error, or the context's error.
+//   - error: an error when the work has come to its limit, a read or seek error, or the context's error.
 func (d *Decoder) climb(ctx context.Context, low mark, last int64) (mark, error) {
 	first := low.offset
 
@@ -113,9 +116,10 @@ func (d *Decoder) further(first, last int64) int64 {
 	return max(next, min(d.current+near/stride, last-d.largest))
 }
 
-// look looks at a few frames for the end of the stream. It moves the limit back to each place where another stream
-// starts for certain.
-// It also drops the length in STREAMINFO when the pages of an Ogg file show that it is too low.
+// look looks at a few frames for the end of the stream.
+//
+// It moves the limit back to each place where another stream starts for certain. It also drops the length in STREAMINFO
+// when the pages of an Ogg file show that it is too low.
 //
 // Parameters:
 //   - ctx: cancels the search for the frames.
@@ -129,25 +133,23 @@ func (d *Decoder) further(first, last int64) int64 {
 func (d *Decoder) look(ctx context.Context, first mark, last int64) (place, bool, error) {
 	var end place
 
+	// Each move to a frame forgets the waste of the failed frames before it, so the look needs a limit of its own.
+	d.source.work.allow(d.source.input.size)
+
 	for range maxStarts {
 		low, err := d.climb(ctx, first, last)
+		if errors.Is(err, errSpent) {
+			return end, false, nil
+		}
+
 		if err != nil {
 			return end, false, err
 		}
 
 		if low.offset == last {
-			if d.total == 0 || d.limit.sample <= d.total {
-				return end, true, nil
-			}
+			certain, failure := d.concludes(first, last)
 
-			var outlasts bool
-
-			outlasts, err = d.outlasts(first, last)
-			if outlasts {
-				d.total = 0
-			}
-
-			return end, outlasts, err
+			return end, certain, failure
 		}
 
 		var starts bool
@@ -168,26 +170,35 @@ func (d *Decoder) look(ctx context.Context, first mark, last int64) (place, bool
 	return end, false, nil
 }
 
-// outlasts reports whether the pages of an Ogg file show that the stream goes past the length in STREAMINFO. Frames
-// come after that length, so they are none of the stream's or the length is wrong.
+// concludes reports whether the limit is the end of the stream, when the numbers go up to the last frame before it.
 //
-// The length is wrong when all pages up to the last frame belong to one stream. The search has jumped over most of
-// them, so this reads them first.
+// It is, unless the numbers also go past the length in STREAMINFO. Those frames are then none of the stream's, or that
+// length is wrong. It is wrong when all pages of an Ogg file up to the last frame belong to one stream, and this then
+// drops it. The search has jumped over most of the pages, so this reads them first.
 //
 // Parameters:
 //   - first: the first frame of the stream.
 //   - last: where the last frame before the limit starts.
 //
 // Returns:
-//   - bool: whether they do. It is false in a native file.
+//   - bool: whether it is. Otherwise only a look at every header can tell.
 //   - error: a read or seek error.
-func (d *Decoder) outlasts(first mark, last int64) (bool, error) {
+func (d *Decoder) concludes(first mark, last int64) (bool, error) {
+	if d.total == 0 || d.limit.sample <= d.total {
+		return true, nil
+	}
+
 	// More pages can only show that the two frames are not of one stream.
 	if !d.joined(first.offset, last) {
 		return false, nil
 	}
 
 	_, err := d.source.streamAt(last, first.place)
+	if err != nil || !d.joined(first.offset, last) {
+		return false, err
+	}
 
-	return err == nil && d.joined(first.offset, last), err
+	d.total = 0
+
+	return true, nil
 }
