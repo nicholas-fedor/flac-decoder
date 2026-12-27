@@ -54,6 +54,8 @@ type Walker struct {
 	// waste is the work spent on frames that failed, less what the bytes and the frames since have
 	// made up for.
 	waste int64
+	// changed reports whether a frame of another format has ended the stream.
+	changed bool
 	// resynced reports whether bytes that are not a whole frame were passed over to reach the frame decoded last.
 	resynced bool
 }
@@ -77,6 +79,14 @@ type Stats struct {
 	Resyncs int64
 	// Silenced is the number of samples given as silence in the place of damaged and missing frames.
 	Silenced int64
+}
+
+// ChangedFormat reports whether a frame of another format has ended the stream.
+//
+// Returns:
+//   - bool: whether one has. A move makes it false again.
+func (w *Walker) ChangedFormat() bool {
+	return w.changed
 }
 
 // Current returns the offset of the frame decoded last.
@@ -141,7 +151,7 @@ func (w *Walker) Here() timeline.Place {
 		return timeline.Nowhere()
 	}
 
-	sample := w.Position.Last.FirstSample(int(w.Position.Step))
+	sample := w.Position.Step.First(w.Position.Last)
 
 	return timeline.Place{Offset: w.current, Sample: sample, Stream: w.stream}
 }
@@ -177,14 +187,6 @@ func (w *Walker) Largest() int64 {
 //     silence for damaged frames after that one when the stream has ended.
 func (w *Walker) Past() timeline.Place {
 	return timeline.Place{Offset: w.current + w.size, Sample: w.Position.Next, Stream: w.stream + w.coded}
-}
-
-// Size returns the number of bytes that the frame decoded last takes up in the file.
-//
-// Returns:
-//   - int64: the number of bytes, or 0 when the walker has moved since.
-func (w *Walker) Size() int64 {
-	return w.size
 }
 
 // infoOf returns the format of a frame.

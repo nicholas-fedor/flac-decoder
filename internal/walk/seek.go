@@ -108,7 +108,7 @@ func (w *Walker) MoveTo(to timeline.Place) {
 
 	w.current, w.size, w.resynced = to.Offset, 0, false
 	w.stream, w.coded = to.Stream, 0
-	w.end = nil
+	w.end, w.changed = nil, false
 
 	// Work done elsewhere in the file must not cost a frame here.
 	w.waste = 0

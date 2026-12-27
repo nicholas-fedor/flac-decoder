@@ -74,6 +74,7 @@ The public packages are `flac` at the root, [frame](frame) and [metadata](metada
 | [internal/block](internal/block) | Decodes and checks a whole frame, and gives out its samples interleaved |
 | [internal/source](internal/source) | Reads the bytes of a native or an Ogg stream, and finds the frame headers in them |
 | [internal/walk](internal/walk) | Goes through the frames of a stream, puts silence in the place of damaged ones, and moves to a sample |
+| [internal/survey](internal/survey) | Tells the frames of the stream that a file starts with from all others, and finds its length |
 | [internal/ogg](internal/ogg) | Takes the FLAC stream out of the pages of an Ogg file |
 | [internal/bits](internal/bits) | Reads numbers and Rice codes from the bits of a frame |
 | [internal/subframe](internal/subframe) | Decodes the subframe of a channel into its samples |
@@ -86,7 +87,7 @@ These rules keep the decoder's goals. [Design](docs/design.md) gives the reasons
 
 ### Dependencies
 
-Production code imports only the standard library and the module's own packages. `frame` and `internal/ogg` import nothing of the module, and `metadata` imports only `internal/ogg`. `internal/timeline` imports only `frame` and `metadata`, and `internal/block` imports only `frame`, `internal/bits` and `internal/subframe`. `internal/source` imports only `frame`, `metadata`, `internal/ogg` and `internal/timeline`. `internal/walk` imports only `frame`, `metadata`, `internal/bits`, `internal/block`, `internal/source` and `internal/timeline`. Tests may also import testify. depguard enforces these rules. The decoder is scalar Go with no assembly.
+Production code imports only the standard library and the module's own packages. `frame` and `internal/ogg` import nothing of the module, and `metadata` imports only `internal/ogg`. `internal/timeline` imports only `frame` and `metadata`, and `internal/block` imports only `frame`, `internal/bits` and `internal/subframe`. `internal/source` imports only `frame`, `metadata`, `internal/ogg` and `internal/timeline`. `internal/walk` imports only `frame`, `metadata`, `internal/bits`, `internal/block`, `internal/source` and `internal/timeline`. `internal/survey` imports only `frame`, `internal/source`, `internal/timeline` and `internal/walk`. Tests may also import testify. depguard enforces these rules. The decoder is scalar Go with no assembly.
 
 ### Damage
 

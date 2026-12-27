@@ -147,6 +147,21 @@ linters:
               desc: >-
                 internal/walk imports only frame, metadata, internal/bits, internal/block, internal/source and
                 internal/timeline of the module
+        # The package tells the frames of a stream from others. The longer paths win over the denied one.
+        survey:
+          list-mode: lax
+          files:
+            - "**/internal/survey/*.go"
+            - "!$test"
+          allow:
+            - github.com/nicholas-fedor/flac-decoder/frame$
+            - github.com/nicholas-fedor/flac-decoder/internal/source$
+            - github.com/nicholas-fedor/flac-decoder/internal/timeline$
+            - github.com/nicholas-fedor/flac-decoder/internal/walk$
+          deny:
+            - pkg: github.com/nicholas-fedor/flac-decoder
+              desc: >-
+                internal/survey imports only frame, internal/source, internal/timeline and internal/walk of the module
         # Banned across the house style.
         house:
           list-mode: lax
@@ -3778,6 +3793,7 @@ linters:
         - github.com/nicholas-fedor/flac-decoder/internal/block
         - github.com/nicholas-fedor/flac-decoder/internal/source
         - github.com/nicholas-fedor/flac-decoder/internal/subframe
+        - github.com/nicholas-fedor/flac-decoder/internal/survey
         - github.com/nicholas-fedor/flac-decoder/internal/walk
       # An array of strings that specify regular expressions of interfaces to ignore.
       # Default: []

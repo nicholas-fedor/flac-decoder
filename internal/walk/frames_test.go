@@ -43,6 +43,7 @@ func TestFormatChange(t *testing.T) {
 			got, err := flactest.ReadAll(walker.Read, 64)
 			require.Equal(t, io.EOF, err)
 			assert.Equal(t, first.Interleaved(), got)
+			assert.True(t, walker.ChangedFormat())
 
 			_, err = walker.Read(make([]int32, 2))
 			assert.Equal(t, io.EOF, err)

@@ -32,7 +32,7 @@ func (n Numbering) Accounts(before frame.Header, missing, lost, size int64) bool
 // Returns:
 //   - int64: the index.
 func (n Numbering) After(header frame.Header) int64 {
-	return header.FirstSample(int(n)) + int64(header.BlockSize)
+	return n.First(header) + int64(header.BlockSize)
 }
 
 // Bound returns the index up to which the samples of a frame are its own. Where the numbers count frames, a block that
@@ -44,7 +44,7 @@ func (n Numbering) After(header frame.Header) int64 {
 // Returns:
 //   - int64: the index, or 0 for the zero Header.
 func (n Numbering) Bound(header frame.Header) int64 {
-	return header.FirstSample(int(n)) + min(int64(header.BlockSize), n.Unit(header))
+	return n.First(header) + min(int64(header.BlockSize), n.Unit(header))
 }
 
 // CountsFrames reports whether the number of a frame counts frames. Otherwise it counts samples.
@@ -56,6 +56,17 @@ func (n Numbering) Bound(header frame.Header) int64 {
 //   - bool: whether it does.
 func (n Numbering) CountsFrames(header frame.Header) bool {
 	return n > 1 && !header.Variable
+}
+
+// First returns the index of the first sample of a frame.
+//
+// Parameters:
+//   - header: the frame's header.
+//
+// Returns:
+//   - int64: the index.
+func (n Numbering) First(header frame.Header) int64 {
+	return header.FirstSample(int(n))
 }
 
 // Restarts reports whether the index of a frame is not above that of the frame before it.
@@ -74,7 +85,30 @@ func (n Numbering) Restarts(before, header frame.Header) bool {
 		// Both numbers count the same, whatever that is. The first frames have yet to show it.
 		return header.Number <= before.Number
 	default:
-		return header.FirstSample(int(n)) <= before.FirstSample(int(n))
+		return n.First(header) <= n.First(before)
+	}
+}
+
+// Revised returns what the numbers count once the first two headers in a row have been seen.
+//
+// Parameters:
+//   - before: the first of the two.
+//   - header: the one after it.
+//
+// Returns:
+//   - Numbering: what they count. It is the same as before when the two show nothing new.
+func (n Numbering) Revised(before, header frame.Header) Numbering {
+	ahead := header.Number - before.Number
+
+	switch {
+	case before.Variable || header.Variable:
+		return n
+	case ahead == int64(before.BlockSize):
+		return 1
+	case ahead == 1 && n == 1:
+		return Numbering(before.BlockSize)
+	default:
+		return n
 	}
 }
 

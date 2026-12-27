@@ -93,7 +93,7 @@ func FuzzSeek(f *testing.F) {
 	made := flactest.FixedRecording(50, 2, 8, 20)
 	point := flactest.SeekPoint{Sample: 40, Offset: uint64(2 * len(made.Frames[0])), BlockSize: 20}
 
-	f.Add(append(flactest.FixedInfo(seekBlock, 0, flactest.SeekTable(point)), made.From(0)...), uint32(70))
+	f.Add(append(flactest.FixedInfo(500, 0, flactest.SeekTable(point)), made.From(0)...), uint32(70))
 	f.Add(slices.Concat(flactest.FixedInfo(20, 200), made.Frames[0], flactest.Damaged(made.Frames[1]), made.From(4)), uint32(50))
 	f.Add(slices.Concat(flactest.VariableInfo(44100, 2, 16), made.From(1)[:300]), uint32(30))
 	f.Add(slices.Concat(append(

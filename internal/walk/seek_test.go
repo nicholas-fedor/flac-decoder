@@ -314,3 +314,46 @@ func TestRecountFailure(t *testing.T) {
 	assert.Equal(t, walker.Frame(), found)
 	assert.Greater(t, walker.Source.Place().Offset, walker.Past().Offset, "after the marker")
 }
+
+// TestSeekStartStats checks that a seek to the start counts no bytes that an earlier one has passed over.
+func TestSeekStartStats(t *testing.T) {
+	t.Parallel()
+
+	made := flactest.FixedRecording(158, 2, 600, 80)
+	file := slices.Concat(flactest.FixedInfo(80, 0), made.Part(100, 300), make([]byte, 5000), made.From(330))
+
+	walker, err := startFile(t.Context(), bytes.NewReader(file))
+	require.NoError(t, err)
+	require.NoError(t, seek(t.Context(), walker, 330*80))
+
+	want := walker.Stats
+
+	require.NoError(t, seek(t.Context(), walker, 0))
+
+	want.Frames++
+	assert.Equal(t, want, walker.Stats)
+}
+
+// TestSeekOn checks that a short seek forward goes on from the current frame without a move in the file.
+func TestSeekOn(t *testing.T) {
+	t.Parallel()
+
+	const size = 500
+
+	made := flactest.FixedRecording(42, 2, 20, size)
+	file := flactest.NewBrittleFile(made.From(0))
+
+	walker, err := startFile(t.Context(), file)
+	require.NoError(t, err)
+	require.NoError(t, seek(t.Context(), walker, 5*size))
+
+	file.Seeks = 0
+
+	require.NoError(t, seek(t.Context(), walker, 8*size-1))
+
+	samples := make([]int32, 2)
+
+	_, err = walker.Read(samples)
+	require.NoError(t, err)
+	assert.Equal(t, made.Samples[2*(8*size-1):2*8*size], samples)
+}

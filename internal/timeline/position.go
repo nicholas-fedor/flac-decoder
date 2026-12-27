@@ -85,7 +85,7 @@ func (p *Position) Guess(header frame.Header, info metadata.StreamInfo) {
 
 // Keep makes every later move go back to what the numbers count now, with whether frames in a row have shown it.
 func (p *Position) Keep() {
-	p.Found, p.Proven = p.Step, p.Settled
+	p.Found, p.proven = p.Step, p.Settled
 }
 
 // Miss notes a damaged frame. It ignores one that starts before the next sample or further ahead than
@@ -98,7 +98,7 @@ func (p *Position) Miss(header frame.Header) {
 		return
 	}
 
-	missing := header.FirstSample(int(p.Step)) - p.Next
+	missing := p.Step.First(header) - p.Next
 
 	// Before the first whole frame, nothing shows what the number counts.
 	if p.Step > 0 && missing >= 0 && missing <= p.maxSilence(header) {
@@ -120,7 +120,7 @@ func (p *Position) MoveTo(sample int64) {
 	p.Broken = false
 
 	if p.Final() {
-		p.Step, p.Settled = p.Found, p.Proven
+		p.Step, p.Settled = p.Found, p.proven
 	}
 }
 
@@ -140,7 +140,7 @@ func (p *Position) Pass(header frame.Header, lost, size int64) int64 {
 		p.Settle(header)
 	}
 
-	missing := max(header.FirstSample(int(p.Step))-p.Next, 0)
+	missing := max(p.Step.First(header)-p.Next, 0)
 
 	if p.Last.BlockSize > 0 {
 		// Frames with numbers in a row lack nothing between them, whatever their block sizes.

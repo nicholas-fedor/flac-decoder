@@ -21,5 +21,5 @@ type Frame struct {
 // Returns:
 //   - Place: where the frame starts, and the index of its first sample.
 func (f *Frame) Counted(step Numbering) Place {
-	return Place{Offset: f.Offset, Sample: f.Header.FirstSample(int(step)), Stream: f.Stream}
+	return Place{Offset: f.Offset, Sample: step.First(f.Header), Stream: f.Stream}
 }

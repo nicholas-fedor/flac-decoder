@@ -184,7 +184,7 @@ func (w *Walker) accept(header frame.Header) {
 	w.size, w.coded = w.Source.End().Offset-w.current, int64(w.reader.Offset())
 
 	if info != w.info {
-		w.end = io.EOF
+		w.end, w.changed = io.EOF, true
 		w.silenceRest()
 
 		return

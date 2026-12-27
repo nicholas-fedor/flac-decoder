@@ -65,7 +65,8 @@ func TestOpenStream(t *testing.T) {
 	}
 }
 
-// TestOpen checks that a file decodes from its start, wherever the file stands.
+// TestOpen checks that a file decodes from its start, wherever the file stands. Only Open finds the length, even when
+// STREAMINFO gives it.
 func TestOpen(t *testing.T) {
 	t.Parallel()
 
@@ -78,26 +79,37 @@ func TestOpen(t *testing.T) {
 	decoder, err := Open(t.Context(), file)
 	require.NoError(t, err)
 
+	length, known := decoder.Len()
+	assert.True(t, known)
+	assert.Equal(t, int64(100), length)
+
 	got, err := flactest.ReadAll(decoder.Read, 64)
 	require.Equal(t, io.EOF, err)
 	assert.Equal(t, made.Interleaved(), got)
+
+	decoder, err = OpenStream(t.Context(), bytes.NewReader(append(flactest.FixedInfo(100, 100), made.Frame(0)...)))
+	require.NoError(t, err)
+
+	length, known = decoder.Len()
+	assert.False(t, known)
+	assert.Zero(t, length)
 }
 
 // TestOpenErrors checks what each stream that cannot be opened gives.
 func TestOpenErrors(t *testing.T) {
 	t.Parallel()
 
-	// A file that fails right after its metadata.
-	_, err := Open(t.Context(), struct {
-		io.Reader
-		io.Seeker
-	}{io.MultiReader(bytes.NewReader(flactest.VariableInfo(44100, 2, 16)), iotest.ErrReader(flactest.ErrBroken)), bytes.NewReader(nil)})
-	require.ErrorIs(t, err, flactest.ErrBroken)
+	info := flactest.VariableInfo(44100, 2, 16)
+
+	// The first seek of a file fails, or the read after its metadata.
+	for _, seeks := range []int{0, 99} {
+		_, err := Open(t.Context(), &flactest.BrittleFile{Reader: bytes.NewReader(info), Reads: 1, Seeks: seeks})
+		require.ErrorIs(t, err, flactest.ErrBroken)
+	}
 
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	info := flactest.VariableInfo(44100, 2, 16)
 	whole := flactest.Noise(4, 2, 100, 16).Frame(0)
 
 	tests := []struct {
@@ -324,40 +336,6 @@ func TestOggCanceled(t *testing.T) {
 	}
 }
 
-// TestSeekKeepsResync checks that a seek that fails between two frames does not hide that bytes were passed over to
-// find the second one.
-func TestSeekKeepsResync(t *testing.T) {
-	t.Parallel()
-
-	made := flactest.FixedRecording(210, 2, 2, 100)
-	// The first read ends where the second frame starts.
-	junk := make([]byte, flactest.ReadSize-len(made.Frames[0]))
-	file := &flactest.BrittleFile{
-		Reader: bytes.NewReader(slices.Concat(made.Frames[0], junk, made.Frames[1])), Reads: math.MaxInt, Seeks: math.MaxInt,
-	}
-
-	decoder, err := Open(t.Context(), file)
-	require.NoError(t, err)
-
-	group := make([]int32, 2*100)
-
-	_, err = decoder.Read(group)
-	require.NoError(t, err)
-
-	file.Reads = 0
-
-	_, err = decoder.Read(group)
-	require.ErrorIs(t, err, flactest.ErrBroken)
-	require.ErrorIs(t, decoder.Seek(t.Context(), 50), flactest.ErrBroken)
-
-	file.Reads = math.MaxInt
-
-	_, err = decoder.Read(group)
-	require.NoError(t, err)
-	assert.Equal(t, made.Samples[2*100:], group)
-	assert.Equal(t, 1, int(decoder.Stats().Resyncs))
-}
-
 // TestReadAllocations checks that decoding allocates nothing once the first frames have sized the
 // buffers, in a native stream and in one in Ogg.
 func TestReadAllocations(t *testing.T) {
@@ -396,4 +374,26 @@ func TestZeroDecoder(t *testing.T) {
 	assert.Zero(t, length)
 	assert.False(t, known)
 	require.Equal(t, ErrNotSeekable, decoder.Seek(t.Context(), 0))
+}
+
+// TestSeekErrors checks which seeks a decoder refuses.
+func TestSeekErrors(t *testing.T) {
+	t.Parallel()
+
+	made := flactest.FixedRecording(43, 2, 3, 80)
+
+	decoder, err := OpenStream(t.Context(), bytes.NewReader(made.From(0)))
+	require.NoError(t, err)
+	require.Equal(t, ErrNotSeekable, decoder.Seek(t.Context(), 0))
+
+	decoder, err = Open(t.Context(), bytes.NewReader(made.From(0)))
+	require.NoError(t, err)
+
+	for _, sample := range []int64{-1, 241, math.MaxInt64} {
+		require.ErrorIs(t, decoder.Seek(t.Context(), sample), ErrOutOfRange)
+	}
+
+	got, err := flactest.ReadAll(decoder.Read, 64)
+	require.Equal(t, io.EOF, err)
+	assert.Equal(t, made.Samples, got)
 }

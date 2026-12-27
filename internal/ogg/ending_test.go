@@ -348,7 +348,7 @@ func TestEndingBarren(t *testing.T) {
 			want = want[:len(want)-len(made.from(end))]
 
 			assert.True(t, slices.Equal(want, collect(t, made.data, reader.all)), "offset %d", offset)
-			assert.Less(t, file.Size()-int64(file.Len()), max(offset, known)+2*bufferSize, "offset %d", offset)
+			assert.Less(t, file.Size()-int64(file.Len()), max(offset, known)+2*ReadSize, "offset %d", offset)
 
 			known = max(min(known, offset), end)
 		}

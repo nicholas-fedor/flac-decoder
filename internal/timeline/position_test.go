@@ -297,7 +297,7 @@ func TestStepBack(t *testing.T) {
 		"0 before a sure end":  {0, 500, true, Position{Step: 80, Settled: true}},
 		"0 after the sure end": {0, 900, true, Position{Step: 20, Followed: true}},
 	} {
-		stands := Position{Limit: Place{Offset: 900, Sample: 800}, Found: 80, Proven: true, Surveyed: test.surveyed}
+		stands := Position{Limit: Place{Offset: 900, Sample: 800}, Found: 80, proven: true, Surveyed: test.surveyed}
 
 		stands.StandAfter(numbered(5, 80, false), 80)
 		stands.Miss(numbered(7, 80, false))

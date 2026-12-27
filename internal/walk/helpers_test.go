@@ -84,8 +84,6 @@ func startFile(ctx context.Context, src io.ReadSeeker) (*Walker, error) {
 		return nil, err
 	}
 
-	walker.Source.Confine(walker.First())
-
 	err = walker.FindLast(ctx)
 	if err != nil {
 		return nil, err

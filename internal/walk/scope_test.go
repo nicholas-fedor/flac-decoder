@@ -42,7 +42,7 @@ func TestEnter(t *testing.T) {
 
 		if want {
 			assert.Equal(t, place(made, number, size), walker.Here())
-			assert.Equal(t, int64(len(made.Frames[number])), walker.Size())
+			assert.Equal(t, int64(len(made.Frames[number])), walker.size)
 		}
 
 		require.NoError(t, walker.Enter(t.Context(), within, 15*size))
@@ -51,7 +51,7 @@ func TestEnter(t *testing.T) {
 	walker.Leave(before)
 	assert.Equal(t, before.Scope, walker.Position.Scope)
 	assert.Equal(t, before.Start.Offset, walker.Current())
-	assert.Zero(t, walker.Size())
+	assert.Zero(t, walker.size)
 
 	require.NoError(t, seek(t.Context(), walker, 30*size))
 	assert.Equal(t, place(made, 30, size), walker.Here())
@@ -318,4 +318,36 @@ func TestOggErrors(t *testing.T) {
 			assert.Equal(t, made.Samples[2*from:], play(walker).samples)
 		}
 	}
+}
+
+// TestSeekKeepsResync checks that a seek that fails between two frames does not hide that bytes were passed over to
+// find the second one.
+func TestSeekKeepsResync(t *testing.T) {
+	t.Parallel()
+
+	made := flactest.FixedRecording(210, 2, 2, 100)
+	// The first read ends where the second frame starts.
+	junk := make([]byte, flactest.ReadSize-len(made.Frames[0]))
+	file := flactest.NewBrittleFile(slices.Concat(made.Frames[0], junk, made.Frames[1]))
+
+	walker, err := startFile(t.Context(), file)
+	require.NoError(t, err)
+
+	group := make([]int32, 2*100)
+
+	_, err = walker.Read(group)
+	require.NoError(t, err)
+
+	file.Reads = 0
+
+	_, err = walker.Read(group)
+	require.ErrorIs(t, err, flactest.ErrBroken)
+	require.ErrorIs(t, seek(t.Context(), walker, 50), flactest.ErrBroken)
+
+	file.Reads = math.MaxInt
+
+	_, err = walker.Read(group)
+	require.NoError(t, err)
+	assert.Equal(t, made.Samples[2*100:], group)
+	assert.Equal(t, 1, int(walker.Stats.Resyncs))
 }

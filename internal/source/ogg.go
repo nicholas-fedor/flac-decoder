@@ -42,6 +42,18 @@ func (s *Source) Joins(before, next int64) bool {
 	return s.pages != nil && s.pages.Joins(before, next)
 }
 
+// MoveCost returns how many bytes the source reads after a move before it has found its place.
+//
+// Returns:
+//   - int64: the number of bytes. It is 0 in a native file, where the first byte read is the one at that place.
+func (s *Source) MoveCost() int64 {
+	if !s.Paged() {
+		return 0
+	}
+
+	return ogg.ReadSize
+}
+
 // Paged reports whether the stream is inside an Ogg file, as far as the source has read.
 //
 // Returns:

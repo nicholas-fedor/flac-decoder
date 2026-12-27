@@ -51,7 +51,7 @@ func NewReader(source io.Reader, head []byte, offset int64, holds func(data []by
 			opening: false,
 		},
 		pages: pages{
-			source: source, buffer: bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), source), bufferSize),
+			source: source, buffer: bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), source), ReadSize),
 			holds: holds, offset: offset, checked: 0, used: 0, mirror: [mirrorSize]byte{},
 		},
 		loose: false,

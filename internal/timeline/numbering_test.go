@@ -70,3 +70,22 @@ func TestRestarts(t *testing.T) {
 		assert.Equal(t, test.want, Numbering(80).Restarts(test.before, test.header), name)
 	}
 }
+
+// TestRevised checks what two headers in a row show about their numbers.
+func TestRevised(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		before, header frame.Header
+		step, want     Numbering
+	}{
+		"frames, as before":            {numbered(5, 80, false), numbered(6, 80, false), 80, 80},
+		"frames in the first blocks":   {numbered(5, 80, false), numbered(6, 80, false), 160, 160},
+		"frames after sample numbers":  {numbered(5, 80, false), numbered(6, 80, false), 1, 80},
+		"samples after frame numbers":  {numbered(400, 80, false), numbered(480, 80, false), 80, 1},
+		"nothing where one is missing": {numbered(5, 80, false), numbered(7, 80, false), 1, 1},
+		"nothing with a marked one":    {numbered(400, 80, false), numbered(480, 80, true), 80, 80},
+	} {
+		assert.Equal(t, test.want, test.step.Revised(test.before, test.header), name)
+	}
+}

@@ -101,7 +101,7 @@ func TestScopeWithin(t *testing.T) {
 
 	for _, surveyed := range []bool{false, true} {
 		stream := Scope{Limit: Place{Offset: 5000}, Total: 800, Found: 1, Surveyed: surveyed}
-		want := Scope{Start: start, Limit: limit, Total: 800, Found: 80, Proven: true, Surveyed: surveyed}
+		want := Scope{Start: start, Limit: limit, Total: 800, Found: 80, proven: true, Surveyed: surveyed}
 
 		assert.Equal(t, want, stream.Within(start, limit, 80))
 	}

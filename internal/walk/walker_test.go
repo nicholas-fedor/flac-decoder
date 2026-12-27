@@ -71,3 +71,40 @@ func TestVideoOffsets(t *testing.T) {
 	assert.False(t, walker.resynced)
 	assert.Equal(t, int64(len(made.Frames[0])+len(made.Frames[1])), walker.Past().Since(first))
 }
+
+// TestJoinedBelow31Bits checks the positions in an old stream that is joined at a number that could count
+// frames, right before one that is too large for that.
+func TestJoinedBelow31Bits(t *testing.T) {
+	t.Parallel()
+
+	const (
+		start  = 1<<31 - 100
+		frames = 40
+		size   = 500
+	)
+
+	made := &flactest.Recording{Frames: nil, Samples: nil}
+
+	for at := range uint64(frames) {
+		part := flactest.Noise(at, 2, size, 16)
+		made.Add(part, part.Header(start+at*size))
+	}
+
+	walker, err := startFile(t.Context(), bytes.NewReader(made.From(0)))
+	require.NoError(t, err)
+	assert.Equal(t, int64(start), walker.Index())
+
+	length := walker.Position.Limit.Sample
+	assert.Equal(t, int64(start+frames*size), length)
+
+	got := make([]int32, 2)
+
+	for sample := int64(0); sample < frames*size; sample += 333 {
+		require.NoError(t, seek(t.Context(), walker, start+sample))
+		require.Equal(t, start+sample, walker.Index())
+
+		_, err = walker.Read(got)
+		require.NoError(t, err)
+		require.Equal(t, made.Samples[2*sample:2*sample+2], got, "sample %d", sample)
+	}
+}

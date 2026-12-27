@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
@@ -97,6 +98,7 @@ func TestConfine(t *testing.T) {
 
 	input := openPages(t, slices.Concat(pages, next)...)
 	assert.True(t, input.Paged())
+	assert.Equal(t, int64(ogg.ReadSize), input.MoveCost())
 	require.NoError(t, input.fill(NoLimit))
 
 	offset := input.Place().Offset
@@ -134,5 +136,6 @@ func TestConfine(t *testing.T) {
 	native.Confine(0)
 	native.Release()
 	assert.False(t, native.Paged())
+	assert.Zero(t, native.MoveCost())
 	assert.False(t, native.Joins(0, 1))
 }

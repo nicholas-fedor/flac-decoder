@@ -10,6 +10,7 @@ import (
 	"io"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/source"
+	"github.com/nicholas-fedor/flac-decoder/internal/survey"
 	"github.com/nicholas-fedor/flac-decoder/internal/walk"
 )
 
@@ -80,7 +81,7 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 		return nil, err
 	}
 
-	err = decoder.measure(ctx)
+	err = survey.Measure(ctx, &decoder.walk)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +205,7 @@ func (d *Decoder) Seek(ctx context.Context, sample int64) error {
 		return fmt.Errorf("seek to sample %d of %d: %w", sample, d.walk.Position.Limit.Sample, ErrOutOfRange)
 	}
 
-	return d.walk.Try(func() error { return d.find(ctx, sample) })
+	return survey.Find(ctx, &d.walk, sample)
 }
 
 // Stats returns the counts of what decoding has met since the stream was opened.

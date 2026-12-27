@@ -30,8 +30,9 @@ type pages struct {
 	mirror [mirrorSize]byte
 }
 
-// bufferSize is the size of the buffer in bytes.
-const bufferSize = 64 << 10
+// ReadSize is the number of bytes that the reader asks its source for at once. A move reads that many before it can
+// find a page.
+const ReadSize = 64 << 10
 
 // extent reads the sizes of the page that the buffer starts with.
 //
