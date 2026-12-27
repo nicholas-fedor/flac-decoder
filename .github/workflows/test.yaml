@@ -8,14 +8,6 @@ on:
         description: "Token for uploading the coverage report to Codecov"
         required: false
   workflow_dispatch: {}
-  push:
-    branches:
-      - main
-    paths:
-      - "**.go"
-      - "**/testdata/**"
-      - go.mod
-      - go.sum
   pull_request:
     paths:
       - "**.go"
