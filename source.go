@@ -94,6 +94,24 @@ func (s *source) More() ([]byte, error) {
 	return s.buffer.Bytes(), err
 }
 
+// exhausted reports whether a search that has found nothing has gone over every byte before its limit. Otherwise it has
+// come to a marker or to the end of the stream first.
+//
+// When no unused bytes are left in an Ogg file, the pages gone over count. One of a video can reach past the limit.
+//
+// Parameters:
+//   - until: the offset in the file where the search stops.
+//
+// Returns:
+//   - bool: whether it has.
+func (s *source) exhausted(until int64) bool {
+	if s.pages != nil && s.buffer.Len() == 0 {
+		return s.pages.Offset() >= until
+	}
+
+	return s.offset >= until
+}
+
 // fill reads once into the buffer.
 //
 // An error that comes with bytes waits for the next call. A read error is given once, and the call

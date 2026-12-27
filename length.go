@@ -42,11 +42,7 @@ func (m mark) counted(step int) place {
 	return place{offset: m.offset, sample: m.header.FirstSample(step), stream: m.stream}
 }
 
-// follow finds the first whole frame between two offsets, unless its index or its number is not above that
-// of a frame before it.
-//
-// The number can go down where the index does not, as in another stream with longer blocks that lacks its
-// first frames.
+// follow finds the first whole frame between two offsets, unless the numbers go down there.
 //
 // Parameters:
 //   - ctx: cancels the search for the frame.
@@ -56,28 +52,46 @@ func (m mark) counted(step int) place {
 //
 // Returns:
 //   - mark: the frame, or one after every other place when there is none.
+//   - bool: whether the numbers go down there, or the stream ends before the last of those offsets.
 //   - error: an error when the work has come to its limit, a read or seek error, or the context's error.
-func (d *Decoder) follow(ctx context.Context, low mark, from, until int64) (mark, error) {
+func (d *Decoder) follow(ctx context.Context, low mark, from, until int64) (mark, bool, error) {
 	if d.source.work.spent() {
-		return low, errSpent
+		return low, false, errSpent
 	}
 
 	at, err := d.probe(ctx, from, until)
 	if err != nil || at.offset == unknown {
-		return mark{place: at, header: low.header}, err
+		// A frame of another format ends the stream too.
+		return mark{place: at, header: low.header}, d.size > 0 || !d.source.exhausted(until), err
 	}
 
 	found, err := d.recount(ctx)
 
+	falls := d.falls(low, found)
+	if falls {
+		found.place = place{offset: unknown, sample: unknown, stream: 0}
+	}
+
+	return found, falls, err
+}
+
+// falls reports whether the index or the number of a frame is not above that of a frame before it.
+//
+// The number can go down where the index does not, as in another stream with longer blocks that lacks its
+// first frames.
+//
+// Parameters:
+//   - low: the frame before.
+//   - found: the frame.
+//
+// Returns:
+//   - bool: whether one of them is not.
+func (d *Decoder) falls(low, found mark) bool {
 	before := d.position
 
 	before.last = low.header
 
-	if found.sample <= low.sample || before.restarts(found.header) {
-		found.place = place{offset: unknown, sample: unknown, stream: 0}
-	}
-
-	return found, err
+	return found.sample <= low.sample || before.restarts(found.header)
 }
 
 // measure finds the end of the stream that the file starts with. The decoder then stands somewhere in that stream.
@@ -177,36 +191,4 @@ func (d *Decoder) recount(ctx context.Context) (mark, error) {
 
 	// The last frame of a stream has no header after it.
 	return found, nil
-}
-
-// split finds the last frame before the index goes down between two offsets.
-//
-// Parameters:
-//   - ctx: cancels the search.
-//   - low: a frame of the stream.
-//   - high: an offset from which every frame has a lower index or number than that one.
-//
-// Returns:
-//   - mark: the last frame.
-//   - error: an error when the work has come to its limit, a read or seek error, or the context's error.
-func (d *Decoder) split(ctx context.Context, low mark, high int64) (mark, error) {
-	for next := low.offset + 1; next < high; {
-		at := next + (high-next)/half
-		if high-next <= walkSize {
-			at = next
-		}
-
-		found, err := d.follow(ctx, low, at, high)
-		if err != nil {
-			return low, err
-		}
-
-		if found.offset == unknown {
-			high = at
-		} else {
-			low, next = found, d.current+d.size
-		}
-	}
-
-	return low, nil
 }

@@ -5,6 +5,7 @@ package flac
 
 import (
 	"bytes"
+	"encoding/binary"
 	"slices"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
 )
 
 // TestLenManyStreams checks a file of many short streams, in which a repeated look at a few frames finds them one by
@@ -136,4 +138,212 @@ func TestLenDamagedLastPage(t *testing.T) {
 	length, _ := decoder.Len()
 	assert.Equal(t, int64(frames*size), length)
 	assert.Less(t, readsOf(t, file, readSize), 2*len(file)/readSize)
+}
+
+// TestLenManyDamaged checks that Open does not take a repeat for the end of the stream when it has passed over that
+// repeat, which it does after thousands of damaged frames.
+func TestLenManyDamaged(t *testing.T) {
+	t.Parallel()
+
+	const size, frames = 4096, 200
+
+	made := fixedStream(305, 2, frames, size).frames
+	lost := make([][]byte, 0, 3000)
+
+	for number := range uint64(cap(lost)) {
+		lost = append(lost, damaged(tiny(number%frames, size)))
+	}
+
+	audio := slices.Concat(made, lost, made[150:151])
+	info := fixedInfo(size, 0)
+
+	for name, file := range map[string][]byte{
+		"native": slices.Concat(info, slices.Concat(audio...)),
+		"ogg":    slices.Concat(flactest.OggStream{Segments: 40, Serial: flacSerial}.Pages(info, audio...)...),
+	} {
+		decoder, err := Open(t.Context(), bytes.NewReader(file))
+		require.NoError(t, err, name)
+
+		length, _ := decoder.Len()
+		assert.Equal(t, int64(frames*size), length, name)
+	}
+}
+
+// TestLenFrameInside checks that Open does not search the bytes of the last frame of a stream. Its audio holds a whole
+// frame with a higher number, and another stream follows.
+func TestLenFrameInside(t *testing.T) {
+	t.Parallel()
+
+	const size, frames = 256, 200
+
+	made, other := fixedStream(306, 2, frames, size).frames, fixedStream(307, 2, 8, size).from(0)
+	hidden, holder := noise(308, 2, 16, 16).frame(frames+5), silence(size)
+
+	// A sample takes two bytes.
+	for at := range (len(hidden) + 1) / 2 {
+		holder.channels[0][at] = int64(int16(binary.BigEndian.Uint16(append(hidden, 0)[2*at:])))
+	}
+
+	made[frames-1] = holder.frame(frames - 1)
+	require.True(t, bytes.Contains(made[frames-1], hidden))
+
+	info := fixedInfo(size, 0)
+
+	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(info, slices.Concat(made...), info, other)))
+	require.NoError(t, err)
+
+	length, _ := decoder.Len()
+	assert.Equal(t, int64(frames*size), length)
+}
+
+// delayed returns an Ogg file without a length in STREAMINFO, in which a long run of a video lies between two pages of
+// the audio.
+//
+// Parameters:
+//   - size: the number of samples in a frame.
+//   - before: the number of pages of the audio before the video, or how many come after it when it is negative.
+//   - video: the number of pages of the video, which have 60,000 bytes each.
+//   - streams: the frames of the streams, which follow each other and have the same number.
+//
+// Returns:
+//   - []byte: the file.
+func delayed(size, before, video int, streams ...[][]byte) []byte {
+	var pages [][]byte
+
+	for _, frames := range streams {
+		layout := flactest.OggStream{Segments: 8, Serial: flacSerial}
+		pages = slices.Concat(pages, layout.Pages(fixedInfo(uint16(size), 0), frames...))
+	}
+
+	if before < 0 {
+		before += len(pages)
+	}
+
+	run := bytes.Repeat(flactest.OggPacket(otherSerial, 0, string(make([]byte, 60_000))), video)
+
+	return slices.Concat(otherPage(flactest.OggFirst), slices.Concat(slices.Insert(pages, before, run)...))
+}
+
+// TestLenDelayed checks that the first look of Open does not jump over the end of the stream where a video takes up
+// most of the bytes. The stream ends with a repeat, or a part of another one follows it.
+func TestLenDelayed(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		// size is the number of samples in a frame, and frames the number of frames in the stream.
+		size, frames int
+		// from and to are the frames that follow. They are the stream's own when own is set, and those of another one
+		// otherwise.
+		from, to int
+		own      bool
+		// before and video tell where the video is and how long it is.
+		before, video int
+	}{
+		"little audio before the video":   {80, 16, 0, 400, false, 2, 1},
+		"little audio after the video":    {80, 106, 102, 105, true, -1, 5},
+		"more samples than before":        {1000, 20, 0, 400, false, 2, 20},
+		"more samples than after":         {1000, 200, 190, 199, true, -2, 5},
+		"fewer for each byte than before": {1000, 60, 50, 59, true, -4, 2},
+		"fewer for each byte than after":  {1000, 60, 0, 200, false, 2, 20},
+		"numbers that go up":              {80, 115, 205, 210, false, -1, 1},
+	} {
+		made := fixedStream(301, 2, test.frames, test.size).frames
+		streams := [][][]byte{slices.Concat(made, made[min(test.from, test.frames):min(test.to, test.frames)])}
+
+		if !test.own {
+			streams = [][][]byte{made, fixedStream(302, 2, test.to, test.size).frames[test.from:]}
+		}
+
+		decoder, err := Open(t.Context(), bytes.NewReader(delayed(test.size, test.before, test.video, streams...)))
+		require.NoError(t, err, name)
+
+		length, _ := decoder.Len()
+		assert.Equal(t, int64(test.frames*test.size), length, name)
+	}
+}
+
+// TestLenDelayedErrors checks that Open gives every read error while it goes back over such a jump.
+func TestLenDelayedErrors(t *testing.T) {
+	t.Parallel()
+
+	made := fixedStream(301, 2, 106, 1000).frames
+
+	requireReadErrors(t, delayed(1000, -2, 20, slices.Concat(made, made[102:105])))
+}
+
+// TestLenDelayedReads checks that Open does not search every jump of its first look in a healthy Ogg file.
+func TestLenDelayedReads(t *testing.T) {
+	t.Parallel()
+
+	const size, frames = 1000, 1200
+
+	loud, other := fixedStream(303, 2, frames, size).frames, fixedStream(304, 2, frames/2, size).frames
+	grown := slices.Clone(loud)
+
+	for number := range uint64(frames / 2) {
+		grown[number] = tiny(number, size)
+	}
+
+	shorter := func(_, page int) int {
+		if page > 200 {
+			return 0
+		}
+
+		return 30_000
+	}
+
+	for name, test := range map[string]struct {
+		file []byte
+		most int
+	}{
+		"growing frames":   {film(func(int, int) int { return 0 }, 0, grown), 200},
+		"a shorter stream": {film(func(int, int) int { return 10_000 }, 0, loud, other), 500},
+		"a shorter video":  {film(shorter, 0, loud), 350},
+		"a long video":     {delayed(size, -3, 100, loud), 700},
+	} {
+		assert.Less(t, readsOf(t, test.file, readSize), test.most, name)
+	}
+}
+
+// TestFurther checks how far the first look jumps from a frame in the middle of the file. It checks every frame where
+// at most 32 KiB of the audio lie on one side of it, which only an Ogg file can hide. It halves the bytes when the
+// search ends before the last frame.
+func TestFurther(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// The largest frame has 1 KiB, so 32 of them take 32 KiB.
+		largest, all    = 1 << 10, 1000
+		low, last       = 5_000_000, 10_000_000
+		next, jump, end = low + 300, low + low/4, last + 1
+	)
+
+	for name, test := range map[string]struct {
+		pages *ogg.Reader
+		// frame is the number of the frame, and total the length in STREAMINFO in frames.
+		frame, total int64
+		// high is where the search ends.
+		high, want int64
+	}{
+		"near the start":              {new(ogg.Reader), 32, 0, end, next},
+		"after the start":             {new(ogg.Reader), 33, 0, end, jump},
+		"before the end":              {new(ogg.Reader), all - 33, 0, end, jump},
+		"near the end":                {new(ogg.Reader), all - 32, 0, end, next},
+		"near an end that is certain": {new(ogg.Reader), all - 32, all, end, jump},
+		"past the last number":        {new(ogg.Reader), all + 1, 0, end, jump},
+		"a native file":               {nil, 32, 0, end, jump},
+		"a search that ends before":   {nil, 32, 0, next + walkSize + 2, next + walkSize/2 + 1},
+		"near the end of the search":  {nil, 32, 0, next + walkSize, next},
+		"an Ogg search that ends":     {new(ogg.Reader), 100, 0, next + pageWalk + 2, next + pageWalk/2 + 1},
+		"near the end of that search": {new(ogg.Reader), 100, 0, next + pageWalk, next},
+	} {
+		var decoder Decoder
+
+		decoder.source.pages, decoder.total = test.pages, test.total*partBlock
+		decoder.largest, decoder.limit.sample = largest, all*partBlock
+
+		at := mark{offset: low, sample: test.frame * partBlock, header: numbered(test.frame, partBlock, false)}
+
+		assert.Equal(t, test.want, decoder.further(at, next, span{last: last, high: test.high}), name)
+	}
 }

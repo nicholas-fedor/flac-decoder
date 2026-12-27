@@ -6,13 +6,37 @@ package flac
 import (
 	"context"
 	"errors"
+	"math"
 )
+
+// span is the bytes in a part of the file in which a search looks for the place where the numbers go down.
+type span struct {
+	// first is the first frame of the part.
+	first place
+	// last is where the last frame of the part starts.
+	last int64
+	// high is the offset before which the search ends. It is after the last frame when the search covers the whole
+	// part.
+	high int64
+	// density is how many samples there are for each byte of the jump that the search goes back over. It is 0 when it
+	// goes back over none.
+	density float64
+}
 
 // Limits of the first look for the end of a stream.
 const (
 	// stride divides the distance to the nearer end of a part of the file to give how much further the next
 	// frame to check is.
 	stride = 4
+	// sparse is how many times fewer samples for each byte a jump must have than the file before or after it to be
+	// searched.
+	sparse = 2
+	// even divides the samples for each byte of a jump to give by how much those of a piece of it can differ. Both then
+	// have the same mix of audio and video, so few samples for each byte of the piece show nothing new.
+	even = 4
+	// pageWalk is the number of bytes at the end of a search in an Ogg file in which every frame is checked. A move
+	// there reads the 64 KiB before the place to find a page, so many short steps would cost more.
+	pageWalk = 256 << 10
 	// maxStarts is the most places where another stream starts that the search goes back from. It then goes through
 	// every header before the last of them, since a crafted file could have thousands.
 	maxStarts = 4
@@ -20,31 +44,50 @@ const (
 
 // climb finds the last frame before the numbers go down in a part of the file.
 //
+// It jumps over most frames. When a jump in an Ogg file can have led over that place, it searches the bytes between.
+//
 // Parameters:
 //   - ctx: cancels the search.
-//   - low: the first frame of the part.
-//   - last: where the last frame of the part starts.
+//   - low: a frame of the part. The search starts right after it.
+//   - within: the bytes to search.
 //
 // Returns:
-//   - mark: the frame. It is the last one of the part when the numbers only go up.
+//   - mark: the frame. It is the last one before the end of the search when the numbers only go up.
+//   - bool: whether the numbers go down after it, or the stream ends there.
 //   - error: an error when the work has come to its limit, a read or seek error, or the context's error.
-func (d *Decoder) climb(ctx context.Context, low mark, last int64) (mark, error) {
-	first := low.offset
+func (d *Decoder) climb(ctx context.Context, low mark, within span) (mark, bool, error) {
+	var falls bool
 
-	for at := first + 1; low.offset < last; at = d.further(first, last) {
-		found, err := d.follow(ctx, low, at, last+1)
+	for next := low.offset + 1; next < within.high; {
+		at := d.further(low, next, within)
+
+		found, stops, err := d.follow(ctx, low, at, within.high)
 		if err != nil {
-			return low, err
+			return low, false, err
 		}
 
 		if found.offset == unknown {
-			return d.split(ctx, low, at)
+			within.high, falls = at, falls || stops
+
+			continue
 		}
 
-		low = found
+		// The search of the jump moves the decoder.
+		after := d.past().offset
+
+		if at > next && d.hasty(low, found, within) {
+			jump := span{first: within.first, last: within.last, high: at, density: found.density(low.place)}
+
+			low, stops, err = d.climb(ctx, low, jump)
+			if err != nil || stops || d.falls(low, found) {
+				return low, true, err
+			}
+		}
+
+		low, next = found, after
 	}
 
-	return low, nil
+	return low, falls, nil
 }
 
 // cross moves on to the frame after a place where the numbers go down, and tells whether that frame starts another
@@ -91,29 +134,113 @@ func (d *Decoder) cross(ctx context.Context, first, low mark) (place, bool, erro
 
 // further returns where to look for the next frame to check in a part of the file.
 //
-// It is ahead of the frame decoded last by a quarter of the distance to the nearer end of the part. Within 32 KiB of
-// either end, it is right after that frame. A repeat at the end of the part goes back over more frames than come after
-// that place, so no step passes over it. When the length in STREAMINFO ends with the file, there is no such repeat, and
-// the steps grow up to the last frame.
+// It is ahead of the last frame that the search has reached. The step is a quarter of the distance to the nearer end of
+// the part. Within 32 KiB of either end, it leads right after that frame. A repeat at the end of the part goes back
+// over more frames than come after that place. Without a video, no step therefore passes over it. When the length in
+// STREAMINFO ends with the file, there is no such repeat, and the steps grow up to the last frame.
+//
+// In an Ogg file, a video can take up those 32 KiB. The first and the last 32 KiB of the audio count there too.
+//
+// When the search ends before the last frame of the part, the offset is in the middle of the bytes that are left. In
+// the last 32 KiB of them, it is right after the last frame that the search has reached. In an Ogg file, these are the
+// last 256 KiB.
 //
 // Parameters:
-//   - first: where the first frame of the part starts.
-//   - last: where the last one starts.
+//   - low: the last frame that the search has reached.
+//   - next: the offset after that frame.
+//   - within: the bytes to search.
 //
 // Returns:
 //   - int64: the offset in the file.
-func (d *Decoder) further(first, last int64) int64 {
-	near := d.current - first
-	if !d.confirmed(d.limit.sample) {
-		near = min(near, last-d.current)
+func (d *Decoder) further(low mark, next int64, within span) int64 {
+	if within.high <= within.last {
+		walk := int64(walkSize)
+		if d.source.pages != nil {
+			walk = pageWalk
+		}
+
+		if within.high-next <= walk {
+			return next
+		}
+
+		return next + (within.high-next)/half
 	}
 
-	next := d.current + d.size
-	if near <= walkSize {
+	near, samples := low.offset-within.first.offset, low.sample-within.first.sample
+	if !d.confirmed(d.limit.sample) {
+		near, samples = min(near, within.last-low.offset), min(samples, d.limit.sample-low.sample)
+	}
+
+	if near <= walkSize || d.brief(samples, low.header.BlockSize) {
 		return next
 	}
 
-	return max(next, min(d.current+near/stride, last-d.largest))
+	return max(next, min(low.offset+near/stride, within.last-d.largest))
+}
+
+// most returns how many bytes the frames of a stretch of the audio take at the size of the largest one so far.
+//
+// Parameters:
+//   - samples: the number of samples in the stretch.
+//   - size: the number of samples in a frame.
+//
+// Returns:
+//   - int64: the number of bytes.
+func (d *Decoder) most(samples int64, size int) int64 {
+	return samples / int64(size) * d.largest
+}
+
+// brief reports whether a stretch of the audio in an Ogg file is so short that the search checks every frame in it.
+//
+// Silent frames are tiny, so 32 KiB of them can lie beside minutes of a video.
+//
+// Parameters:
+//   - samples: the number of samples in the stretch. It is negative when the numbers have gone past those at its end.
+//   - size: the number of samples in a frame.
+//
+// Returns:
+//   - bool: whether its frames take at most 32 KiB. It is false in a native file, where the bytes tell it.
+func (d *Decoder) brief(samples int64, size int) bool {
+	return d.source.pages != nil && samples > 0 && d.most(samples, size) <= walkSize
+}
+
+// hasty reports whether a jump between two frames of an Ogg file can have led over a place where the numbers go down.
+//
+// A jump takes at most a quarter of the bytes on either side, so it should take about that much of the audio too. The
+// pages of a video can take up most of the bytes on one side instead. The jump is then too long for the audio there.
+//
+// Parameters:
+//   - low: the frame before the jump.
+//   - found: the one after it.
+//   - within: the bytes that the search covers.
+//
+// Returns:
+//   - bool: whether it can. It is false in a native file, and when the length in STREAMINFO ends with the part. It is
+//     also false where the numbers have gone past those at the end of the part. A jump over that place then leads to a
+//     lower one.
+func (d *Decoder) hasty(low, found mark, within span) bool {
+	left := d.limit.sample - found.sample
+	if d.source.pages == nil || d.confirmed(d.limit.sample) || left <= 0 {
+		return false
+	}
+
+	jump := found.sample - low.sample
+	if jump >= min(low.sample-within.first.sample, left) {
+		return true
+	}
+
+	// Frames of the largest size so far can fill the jump, so it need not hold any others. One more frame makes up
+	// for the headers of the pages.
+	if found.offset-low.offset <= d.most(jump, low.header.BlockSize)+d.largest {
+		return false
+	}
+
+	density := found.density(low.place)
+	if even*math.Abs(density-within.density) <= within.density {
+		return false
+	}
+
+	return sparse*density < max(low.density(within.first), d.limit.density(found.place))
 }
 
 // look looks at a few frames for the end of the stream.
@@ -137,7 +264,7 @@ func (d *Decoder) look(ctx context.Context, first mark, last int64) (place, bool
 	d.source.work.allow(d.source.input.size)
 
 	for range maxStarts {
-		low, err := d.climb(ctx, first, last)
+		low, _, err := d.climb(ctx, first, span{first: first.place, last: last, high: last + 1, density: 0})
 		if errors.Is(err, errSpent) {
 			return end, false, nil
 		}
@@ -146,6 +273,7 @@ func (d *Decoder) look(ctx context.Context, first mark, last int64) (place, bool
 			return end, false, err
 		}
 
+		// The search can miss the last frame, since it passes over bytes after many damaged frames.
 		if low.offset == last {
 			certain, failure := d.concludes(first, last)
 

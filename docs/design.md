@@ -328,10 +328,18 @@ The numbers of the frames decide where a marker proves nothing:
 The numbers in one stream only go up. `Open` therefore looks for a frame with a lower number than one before it:
 
 - It checks every frame in the first 32 KiB and in the last 32 KiB. Between them, each step is a quarter of the distance to the nearer end. The last frame of the file comes last. When the length in STREAMINFO ends at that frame, the steps only grow.
+- In an Ogg file, a video can take up those bytes. Every frame in the first 32 KiB and in the last 32 KiB of the audio counts there too, as far as the numbers and the size of the largest frame tell. Silent frames are tiny, so in a film that is silent throughout, these are its first and last minutes.
 - It compares the indexes of the samples and the numbers. The blocks of another stream can have another size, so its index can go down where its number does not. Two headers in a row show what the numbers there count. The number can also go down where the index does not, when the other stream lacks its first frames.
-- When an index goes down, it halves the bytes between the two places down to 32 KiB. It then checks every frame that is left, up to the one before the index goes down.
+- When an index goes down, it halves the bytes between the two places down to 32 KiB, or to 256 KiB in an Ogg file. It then checks every frame that is left, up to the one before the index goes down.
 - A marker right before a frame that it checks counts as such a place too, whatever the number of that frame. Another stream can lack its first frames.
 - A frame of another format ends the length there, since `Read` ends there.
+
+A step takes at most a quarter of the bytes on either side. Without a video, that is about a quarter of the audio there too, so it cannot hold the end of the stream and everything that comes again. With a video, those bytes can hold most of the audio. The numbers at both ends of such a step mostly show it in one of these ways:
+
+- The step takes at least as many samples as there are before it, or as there are left after it.
+- It has less than half as many samples for each byte as the file before it or after it. Its frames alone cannot fill it either, even at the size of the largest frame so far. A loud part after a quiet one is no such step.
+
+`Open` then searches the bytes of that step before it goes on. Each half of them is a step of its own. It needs no such search when the length in STREAMINFO ends at the last frame, nor when the numbers have already gone past that of the last frame. The second sign does not count when a half has about as many samples for each byte as the step itself, since both then have the same mix of video and audio. Mostly only the places where the mix changes are then searched to the end. That reads a few percent of a long film whose mix changes often. In a film with an even mix, no step looks like that at all, so the first look costs the same.
 
 Another stream starts at that place for certain in these cases:
 
@@ -465,6 +473,8 @@ The length is too long in these cases:
 - The marker of the other stream proves nothing, and the two have no whole frame with the same number. The length is then that of the longer stream.
 - The other stream lacks a part with nothing left of its bytes. Its frames before that part then look like foreign ones that took the place of frames of the first stream.
 - The stream is cut, and a few frames of a third one lie inside the stream that follows. Their numbers go on from those of the first one, so they look like its next frames.
+
+In an Ogg file without a length in STREAMINFO, a video can still hide the end of the stream from the first look. Several runs of the video then make a step over that end look like any other. The length is too short when a repeat follows the end, and too long when another stream does.
 
 A right length in STREAMINFO does not help in these cases:
 

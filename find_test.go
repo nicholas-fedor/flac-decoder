@@ -321,11 +321,10 @@ func TestSeekWhole(t *testing.T) {
 		harmed[at], harmed[at+1] = damaged(harmed[at]), damaged(harmed[at+1])
 	}
 
-	// Constant subframes take six bytes, so the frames that are lost here are far smaller than the one before them or the
-	// one after them.
-	silent, quiet := silence(partBlock), slices.Clone(made.frames)
+	// The frames that are lost here are far smaller than the one before them or the one after them.
+	quiet := slices.Clone(made.frames)
 	for at := 400; at < 600; at++ {
-		quiet[at] = silent.header(uint64(at)).Frame(make([]byte, 6))
+		quiet[at] = tiny(uint64(at), partBlock)
 		if at < 410 || at >= 590 {
 			quiet[at] = damaged(quiet[at])
 		}

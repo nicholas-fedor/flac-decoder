@@ -15,6 +15,17 @@ type place struct {
 	stream int64
 }
 
+// density returns how many samples there are for each byte of the file between an earlier place and this one.
+//
+// Parameters:
+//   - before: the earlier place.
+//
+// Returns:
+//   - float64: the number of samples.
+func (p place) density(before place) float64 {
+	return float64(p.sample-before.sample) / float64(p.offset-before.offset)
+}
+
 // estimate returns where a sample is when every sample up to another place takes as many bytes.
 //
 // Parameters:

@@ -264,6 +264,39 @@ func TestSourceOgg(t *testing.T) {
 	}
 }
 
+// TestSourceExhausted checks whether a search that finds no header in an Ogg file has gone over all bytes before its
+// limit.
+func TestSourceExhausted(t *testing.T) {
+	t.Parallel()
+
+	info := fixedInfo(16, 0)
+	head := flactest.OggStream{Segments: 1, Serial: flacSerial}.Pages(info)[0]
+	silent, marked := flactest.OggPacket(flacSerial, 0, "\x00\x00"), flactest.OggPacket(flacSerial, 0, string(info))
+
+	for name, test := range map[string]struct {
+		// pages are the pages after the first one, and until is the limit from there on.
+		pages []byte
+		until int
+		err   error
+		want  bool
+	}{
+		"a video":              {flactest.OggPacket(otherSerial, 0, "video"), 1, io.EOF, true},
+		"the end":              {silent, len(silent) + 1, io.EOF, false},
+		"the end at once":      {nil, 1, io.EOF, false},
+		"a marker":             {marked, len(marked) - 1, errMarker, false},
+		"the middle of a page": {slices.Concat(silent, silent), len(silent) - 1, io.EOF, true},
+	} {
+		input := newSource(bytes.NewReader(slices.Concat(head, test.pages)))
+		input.markers = int64(len(head))
+
+		until := input.markers + int64(test.until)
+
+		_, err := input.findHeader(t.Context(), until)
+		require.Equal(t, test.err, err, name)
+		assert.Equal(t, test.want, input.exhausted(until), name)
+	}
+}
+
 // TestSourceWork checks how much of an Ogg file counts as work. Each byte of the file counts once, whether it is in the
 // FLAC stream or not. After a move, only the bytes from there on count again, although the source reads earlier ones.
 // The video at the end counts only once, since the source does not go over it again.

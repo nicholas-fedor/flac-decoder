@@ -188,6 +188,19 @@ func silence(size int) audio {
 	return audio{channels: [][]int64{make([]int64, size), make([]int64, size)}, layout: 1, bitDepth: 16}
 }
 
+// tiny returns a frame of silence with constant subframes. The two take six bytes, so it is far smaller than other
+// frames.
+//
+// Parameters:
+//   - number: the number of the frame.
+//   - size: the number of samples in each of the two channels.
+//
+// Returns:
+//   - []byte: the frame.
+func tiny(number uint64, size int) []byte {
+	return silence(size).header(number).Frame(make([]byte, 6))
+}
+
 // TestSilent checks that only a block with one value in every channel is silent.
 func TestSilent(t *testing.T) {
 	t.Parallel()

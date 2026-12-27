@@ -302,9 +302,7 @@ func TestLenStretches(t *testing.T) {
 		holes[at] = zeros
 	}
 
-	// Two constant subframes take six bytes, so this frame is far smaller than the others.
-	quiet := silence(size)
-	small := [][]byte{quiet.header(100).Frame(make([]byte, 6))}
+	small := [][]byte{tiny(100, size)}
 
 	// These frames have one channel.
 	mono := fixedStream(189, 1, 410, size).frames[400:]
