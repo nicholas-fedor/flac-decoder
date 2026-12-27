@@ -20,6 +20,7 @@ Thank you for helping with the decoder. This guide explains how to work on it an
 - [Documentation](#documentation)
 - [Commit Messages](#commit-messages)
 - [Pull Requests](#pull-requests)
+- [Semantic Releases](#semantic-releases)
 - [AI-Assisted Contributions](#ai-assisted-contributions)
 - [License](#license)
 
@@ -190,6 +191,25 @@ The project uses [Conventional Commits](https://www.conventionalcommits.org) wit
   ```
 
 - State in the body that `task check` passes. Every CI check must pass too.
+
+## Semantic Releases
+
+Versions follow [Semantic Versioning](https://semver.org). Fixes go in patch releases and new API in minor releases. Only a breaking change takes a major release, and that holds in v0 too.
+
+From v2 on, the module path ends in the major version, as [Go's guide to major versions](https://go.dev/doc/modules/major-version) describes. Before tagging v2, change the path in `go.mod` and in every import within the module.
+
+Maintainers release from an up-to-date `main` with `task tag:bump-patch`, `task tag:bump-minor` or `task tag:bump-major`. Each finds the latest `vX.Y.Z` tag on origin and asks before it tags the next version. Then it pushes the tag. It refuses to tag in these cases:
+
+- The branch is not `main`.
+- The tree has changes.
+- `main` differs from origin's.
+- The commit already has a release tag.
+
+The Release workflow checks the tag and runs the tests. Then it asks the Go module proxy and pkg.go.dev for the new version. It also publishes a GitHub release with that version's changelog entries as its notes.
+
+A published release locks its tag, so a mistake needs a new version. To publish a release for a tag that passed its tests but has none, start the Release workflow by hand with that tag. A manual start only publishes the release.
+
+On every push to `main`, the Update Changelog workflow opens a pull request with the changelog that git-cliff writes from the commits.
 
 ## AI-Assisted Contributions
 
