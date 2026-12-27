@@ -46,16 +46,21 @@ body = """
     {% endfor %}
 {% endfor -%}
 
-{%- if github.contributors | filter(attribute="is_first_time", value=true) | length != 0 %}
-    ### New Contributors
-{% endif -%}
+{#- Bots are left out of the new contributors. -#}
+{%- set newcomers = [] -%}
+{%- for contributor in github.contributors | filter(attribute="is_first_time", value=true) -%}
+    {%- if contributor.username and contributor.username is not ending_with("[bot]") -%}
+        {%- set_global newcomers = newcomers | concat(with=contributor) -%}
+    {%- endif -%}
+{%- endfor -%}
 
-{% for contributor in github.contributors | filter(attribute="is_first_time", value=true) %}
+{%- if newcomers %}
+    ### New Contributors
+{% for contributor in newcomers %}
   - @{{ contributor.username }} made their first contribution\
     {%- if contributor.pr_number %} in [#{{ contributor.pr_number }}]({{ self::remote_url() }}/pull/{{ contributor.pr_number }}){%- endif -%}
 {% endfor %}
-
-{%- if github.contributors | filter(attribute="is_first_time", value=true) | length != 0 %}{{"\n"}}{% endif %}
+{% endif %}
 """
 
 # ──────────────────────────────────────────────────────────────
