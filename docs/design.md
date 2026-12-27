@@ -35,6 +35,7 @@ This document explains how the decoder is built and why.
   - [Seeking](#seeking)
   - [Work on Failed Frames](#work-on-failed-frames)
   - [Buffering](#buffering)
+- [Performance](#performance)
 - [Conformance](#conformance)
 
 ## Principles
@@ -564,6 +565,28 @@ The buffer is a `bytes.Buffer` that holds the bytes from the start of the curren
 A list of runs tells where in the file the bytes in the buffer are. Bytes that lie next to each other are one run, so a native file has one. An Ogg file has one for each page.
 
 Damage can make a frame look endless. The decoder gives a frame up once it holds 16 MiB, the largest frame size that STREAMINFO can state. It also does so once the frame goes on over 65,536 pages, since a crafted file can put one byte in each. The samples of a frame take at most 4 MiB, which is 65,535 samples of 8 channels. A decoder that has moved with `Seek` holds those of two frames. Silence is only a count. Once the first frames have sized both, decoding allocates nothing.
+
+## Performance
+
+Measured with `task bench` on an AMD Ryzen 9 7950X. The files are the fixtures of the tests, which hold up to 0.5 s of a chord or a sawtooth wave with a little noise. `flac --best` encoded them. Each figure includes opening the stream.
+
+| Decoding a whole stream | Times faster than real time |
+| --- | --- |
+| 16-bit stereo at 44.1 kHz | About 2,300 |
+| The same audio in Ogg | About 2,100 to 2,200, depending on the size of the pages |
+| 16-bit stereo at 44.1 kHz, predicted from 32 samples | About 1,200 |
+| 24-bit stereo at 96 kHz | About 1,070 |
+| 32-bit stereo at 48 kHz | About 1,650 |
+| 16-bit audio with 6 channels at 48 kHz | About 650 |
+
+Seeks are measured in a built file of 28 minutes whose quiet and loud parts take very different numbers of bytes. Each time includes decoding the frame there.
+
+| Seek | Time | Bytes read |
+| --- | --- | --- |
+| 10 seconds ahead | About 0.30 ms | About 125 KB |
+| 11 minutes ahead | About 0.32 ms | About 200 KB |
+| 10 seconds ahead, with a seek table | About 0.25 ms | About 94 KB |
+| 11 minutes ahead, with a seek table | About 0.23 ms | About 89 KB |
 
 ## Conformance
 

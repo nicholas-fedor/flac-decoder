@@ -15,7 +15,7 @@ A pure-Go decoder for FLAC, the Free Lossless Audio Codec.
 
 ## Features
 
-- Lossless output at every bit depth, proven on the IETF's test files ([Conformance](docs/conformance.md))
+- Lossless output at every bit depth. Every valid file of the IETF's testbench decodes bit for bit ([Conformance](docs/conformance.md))
 - Up to 8 channels
 - Native FLAC and Ogg FLAC, told apart on their own
 - Sample-exact seeking, with or without a seek table
@@ -24,6 +24,7 @@ A pure-Go decoder for FLAC, the Free Lossless Audio Codec.
 - Tags, pictures and cue sheets, read without decoding audio
 - No cgo, assembly or dependencies beyond the standard library
 - No allocations per frame
+- Decoding of CD-quality stereo at about 2,300× real time ([Performance](docs/design.md#performance))
 
 ## Supported Formats
 
@@ -37,6 +38,8 @@ A pure-Go decoder for FLAC, the Free Lossless Audio Codec.
 | Container | Native FLAC and Ogg |
 
 These are the full ranges of the format, so streams outside its streamable subset decode too.
+
+A stream whose sample rate, channels or bit depth change midway ends where they do.
 
 An Ogg file can hold several streams, such as the audio and the video of a film. The first FLAC stream in it is the one that plays.
 
