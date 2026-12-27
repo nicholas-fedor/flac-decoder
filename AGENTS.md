@@ -9,7 +9,6 @@ flac-decoder is a pure-Go decoder for FLAC. Its root package is named `flac`. [C
 ## Workflow
 
 - Never commit, push, tag or rewrite history without the maintainer's approval for that action. Approval of one commit does not extend to the next.
-- Until the first release, the maintainer's changes are committed directly to `main`. Do not create branches or open pull requests for them.
 - While you work, run the tests and lint of the packages you touch, such as `go test -race -count=1 ./frame/...` and `golangci-lint run --config build/golangci-lint/golangci-lint.yaml ./frame/...`.
 - Run `task check` before a change that reaches the Taskfile, the lint config, `go.mod`, the decoder's output or packages across the tree.
 - `issues.fix` is on, so golangci-lint can rewrite code. Review `git diff` after every lint run.

@@ -3,15 +3,6 @@ name: Lint Go
 
 on:
   workflow_dispatch: {}
-  push:
-    branches:
-      - main
-    paths:
-      - "**.go"
-      - "**/testdata/**"
-      - go.mod
-      - go.sum
-      - build/golangci-lint/**
   pull_request:
     paths:
       - "**.go"
