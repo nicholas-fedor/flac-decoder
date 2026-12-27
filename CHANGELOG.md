@@ -10,13 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Add the measured speed by @nicholas-fedor
+- Decode FLAC in Ogg by @nicholas-fedor
+- Take the FLAC stream out of an Ogg file by @nicholas-fedor
 - Add seeking, positions and silence for damage by @nicholas-fedor
+- Decode streams to interleaved samples by @nicholas-fedor
 - Add frame and metadata packages by @nicholas-fedor
 
 ### Changed
 
+- Group the release notes by commit type by @nicholas-fedor
 - Check pull requests in place of pushes to main by @nicholas-fedor
+- Add the measured speed by @nicholas-fedor
 - Run the missing static checks by @nicholas-fedor
 - Publish a GitHub release for each tag by @nicholas-fedor
 - Move the survey of a file's frames to internal/survey by @nicholas-fedor
@@ -28,16 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vet the code for a 32-bit target by @nicholas-fedor
 - Read headers ahead when Open looks for the length by @nicholas-fedor
 - Skip bytes that cannot start a header by @nicholas-fedor
-- Decode FLAC in Ogg by @nicholas-fedor
 - Move the search for frame headers to its own file by @nicholas-fedor
-- Take the FLAC stream out of an Ogg file by @nicholas-fedor
 - Give up a buffer that damage has grown by @nicholas-fedor
 - Find the sample of a seek with fewer reads by @nicholas-fedor
 - Check the range of four samples at a time by @nicholas-fedor
 - Speed up both kinds of prediction by @nicholas-fedor
 - Read several Rice codes from one word by @nicholas-fedor
 - Fold the data of a CRC-16 by @nicholas-fedor
-- Decode streams to interleaved samples by @nicholas-fedor
 
 ### Chores
 
@@ -77,6 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### New Contributors
 
 - @nicholas-fedor made their first contribution
+- @github-actions[bot] made their first contribution in [#4](https://github.com/nicholas-fedor/flac-decoder/pull/4)
 - @renovate[bot] made their first contribution
 
 ## Compare Releases
