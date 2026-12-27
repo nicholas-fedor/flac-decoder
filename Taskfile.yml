@@ -50,13 +50,9 @@ tasks:
       - |
         if [ "{{.FIX}}" = "true" ]; then
           go fix ./...
-        else
-          out="$(go fix -diff ./...)"
-          if [ -n "$out" ]; then
-            echo "$out"
-            echo "go fix suggests changes, run FIX=true task modernize"
-            exit 1
-          fi
+        elif ! go fix -diff ./...; then
+          echo "go fix failed or suggests the changes above, which FIX=true task modernize applies"
+          exit 1
         fi
 
   conformance:
