@@ -1,14 +1,16 @@
 // Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
 // SPDX-License-Identifier: Apache-2.0
 
-package flac
+package source
 
 import (
 	"bytes"
 	"context"
 	"errors"
 	"io"
+	"math"
 	"slices"
+	"strings"
 	"testing"
 	"testing/iotest"
 
@@ -29,11 +31,20 @@ func pattern(size int) []byte {
 	return data
 }
 
-// newSource returns a source that has read nothing.
-func newSource(reader io.Reader) *source {
-	return &source{
-		input: input{reader: reader, ctx: context.Background(), file: nil, offset: 0, size: 0}, err: nil, buffer: bytes.Buffer{}, offset: 0, moved: false, markers: timeline.Unknown,
-	}
+// newSource returns a source that has read nothing. No marker stops its searches.
+func newSource(reader io.Reader) *Source {
+	made := New(context.Background(), reader)
+	made.Release()
+
+	return made
+}
+
+// TestSizes checks that the tests of every package go by the sizes that a source has.
+func TestSizes(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, readSize, flactest.ReadSize)
+	assert.Equal(t, maxFrameSize, flactest.MaxFrameSize)
 }
 
 // TestSourceMore checks that the unused bytes keep their start while the buffer grows and moves.
@@ -55,11 +66,14 @@ func TestSourceMore(t *testing.T) {
 		require.True(t, bytes.HasPrefix(data[used:], window), "after %d bytes", used)
 
 		// Half of the window is used each time, so the rest has to move.
-		used += len(input.pass(len(window) / 2))
+		half := len(window) / 2
+		input.Pass(half)
+
+		used += half
 	}
 
-	assert.Equal(t, data[used:], input.buffer.Bytes())
-	assert.Equal(t, int64(used), input.offset)
+	assert.Equal(t, data[used:], input.Bytes())
+	assert.Equal(t, int64(used), input.Place().Offset)
 }
 
 // TestSourceErrors checks that an error is given once and after the bytes that came with it, that the
@@ -75,20 +89,20 @@ func TestSourceErrors(t *testing.T) {
 		{Err: io.EOF, Data: []byte("d")},
 	})
 
-	require.NoError(t, input.fill(timeline.Unknown))
+	require.NoError(t, input.fill(NoLimit))
 	assert.Equal(t, "ab", input.buffer.String())
 
-	err := input.fill(timeline.Unknown)
+	err := input.fill(NoLimit)
 	require.ErrorIs(t, err, flactest.ErrBroken)
-	require.ErrorIs(t, err, errRead)
+	require.ErrorIs(t, err, ErrRead)
 
-	require.NoError(t, input.fill(timeline.Unknown))
+	require.NoError(t, input.fill(NoLimit))
 	assert.Equal(t, "abc", input.buffer.String())
-	require.ErrorIs(t, input.fill(timeline.Unknown), flactest.ErrBroken)
+	require.ErrorIs(t, input.fill(NoLimit), flactest.ErrBroken)
 
-	require.NoError(t, input.fill(timeline.Unknown))
-	require.Equal(t, io.EOF, input.fill(timeline.Unknown))
-	require.Equal(t, io.EOF, input.fill(timeline.Unknown))
+	require.NoError(t, input.fill(NoLimit))
+	require.Equal(t, io.EOF, input.fill(NoLimit))
+	require.Equal(t, io.EOF, input.fill(NoLimit))
 	assert.Equal(t, "abcd", input.buffer.String())
 }
 
@@ -98,7 +112,7 @@ func TestSourceNoProgress(t *testing.T) {
 
 	input := newSource(flactest.ReaderFunc(func([]byte) (int, error) { return 0, nil }))
 
-	require.ErrorIs(t, input.fill(timeline.Unknown), io.ErrNoProgress)
+	require.ErrorIs(t, input.fill(NoLimit), io.ErrNoProgress)
 }
 
 // TestSourceLimit checks that a window stops growing at the size of the largest frame.
@@ -127,14 +141,14 @@ func TestSourceRelease(t *testing.T) {
 
 	input.buffer.Grow(maxKept + 1)
 
-	require.NoError(t, input.fill(timeline.Unknown))
+	require.NoError(t, input.fill(NoLimit))
 	assert.Equal(t, data, input.buffer.Bytes())
 	assert.Less(t, input.buffer.Cap(), 3*readSize)
 
 	input.buffer.Grow(maxKept + 1)
-	input.pass(100)
+	input.Pass(100)
 
-	require.NoError(t, input.fill(timeline.Unknown))
+	require.NoError(t, input.fill(NoLimit))
 	assert.Equal(t, slices.Concat(data[100:], data), input.buffer.Bytes())
 	assert.Less(t, input.buffer.Cap(), 3*readSize)
 }
@@ -145,8 +159,11 @@ func TestSourceFile(t *testing.T) {
 
 	data := pattern(3 * readSize)
 	file := bytes.NewReader(data)
-	input := newSource(file)
-	input.input.file, input.moved = file, true
+
+	input, err := NewFile(t.Context(), file)
+	require.NoError(t, err)
+	assert.True(t, input.Seekable())
+	assert.Equal(t, int64(len(data)), input.Size())
 
 	// expect reads bytes and compares them with those of the file.
 	expect := func(offset, size int) {
@@ -154,8 +171,8 @@ func TestSourceFile(t *testing.T) {
 
 		got := make([]byte, size)
 
-		_, err := io.ReadFull(input, got)
-		require.NoError(t, err)
+		_, failure := io.ReadFull(input, got)
+		require.NoError(t, failure)
 		assert.Equal(t, data[offset:offset+size], got)
 		assert.Equal(t, int64(offset+size), input.offset+int64(input.ahead))
 	}
@@ -166,25 +183,25 @@ func TestSourceFile(t *testing.T) {
 	for _, ahead := range []int{100, 2 * readSize} {
 		at := int(input.offset) + input.ahead + ahead
 
-		offset, err := input.Seek(int64(ahead), io.SeekCurrent)
-		require.NoError(t, err)
+		offset, failure := input.Seek(int64(ahead), io.SeekCurrent)
+		require.NoError(t, failure)
 		assert.Equal(t, int64(at), offset)
 		expect(at, 20)
 	}
 
 	input.held = landmarkHeader
-	input.moveTo(timeline.Place{Offset: 5})
+	input.MoveTo(timeline.Place{Offset: 5})
 	assert.Equal(t, landmarkNone, input.held)
 	expect(5, 10)
 	expect(15, 50)
 
-	input.moveTo(timeline.Place{Offset: int64(len(data)) + 7})
+	input.MoveTo(timeline.Place{Offset: int64(len(data)) + 7})
 
-	_, err := input.Read(make([]byte, 1))
+	_, err = input.Read(make([]byte, 1))
 	require.Equal(t, io.EOF, err)
 
 	// The end of the file is not the end of the source.
-	input.moveTo(timeline.Place{Offset: int64(len(data)) - 1})
+	input.MoveTo(timeline.Place{Offset: int64(len(data)) - 1})
 	expect(len(data)-1, 1)
 
 	_, err = input.Seek(0, io.SeekStart)
@@ -192,6 +209,51 @@ func TestSourceFile(t *testing.T) {
 
 	_, err = newSource(file).Seek(1, io.SeekCurrent)
 	require.ErrorIs(t, err, errors.ErrUnsupported)
+}
+
+// TestNewFile checks that a file that cannot move to its end is an error, and that a read which meets the end corrects a
+// size that is too large.
+func TestNewFile(t *testing.T) {
+	t.Parallel()
+
+	_, err := NewFile(t.Context(), &flactest.BrittleFile{Reader: bytes.NewReader(nil), Reads: 0, Seeks: 0})
+	require.ErrorIs(t, err, flactest.ErrBroken)
+
+	input, err := NewFile(t.Context(), io.NewSectionReader(strings.NewReader("bytes"), 0, math.MaxInt64))
+	require.NoError(t, err)
+	assert.Equal(t, int64(math.MaxInt64), input.Size())
+
+	_, err = io.Copy(io.Discard, input)
+	require.NoError(t, err)
+	assert.Equal(t, int64(5), input.Size())
+}
+
+// TestSourceMove checks that a stream moves back only over unused bytes, and that a file which fails to move does so in
+// the next read.
+func TestSourceMove(t *testing.T) {
+	t.Parallel()
+
+	data := pattern(1000)
+	input := newSource(bytes.NewReader(data))
+
+	_, err := input.More()
+	require.NoError(t, err)
+
+	input.Pass(500)
+	input.MoveTo(timeline.Place{Offset: 100, Sample: 0, Stream: 90})
+	assert.Equal(t, int64(500), input.Place().Offset)
+	assert.Equal(t, int64(490), input.Place().Stream)
+	assert.Equal(t, data[500:], input.Bytes())
+
+	// The first move finds the size.
+	file, err := NewFile(t.Context(), &flactest.BrittleFile{Reader: bytes.NewReader(data), Reads: 1, Seeks: 1})
+	require.NoError(t, err)
+
+	for range 2 {
+		_, err = file.More()
+		require.ErrorIs(t, err, ErrRead)
+		require.ErrorIs(t, err, flactest.ErrBroken)
+	}
 }
 
 // TestSourceOgg checks the places of the bytes that a source gives from an Ogg file, when it holds one page and when
@@ -225,48 +287,17 @@ func TestSourceOgg(t *testing.T) {
 
 		for at := range head {
 			if input.buffer.Len() == 0 {
-				require.NoError(t, input.fill(timeline.Unknown))
+				require.NoError(t, input.fill(NoLimit))
 			}
 
-			assert.Equal(t, int64(places[at]), input.offset, "byte %d", at)
-			assert.Equal(t, head[at:at+1], input.pass(1))
-			assert.Equal(t, int64(places[at]+1), input.end, "byte %d", at)
+			assert.Equal(t, int64(places[at]), input.Place().Offset, "byte %d", at)
+			assert.Equal(t, head[at], input.Bytes()[0])
+			input.Pass(1)
+			assert.Equal(t, int64(places[at]+1), input.End().Offset, "byte %d", at)
+			assert.Equal(t, int64(at+1), input.End().Stream)
 		}
 
-		require.Equal(t, io.EOF, input.fill(timeline.Unknown))
-	}
-}
-
-// TestSourceExhausted checks whether a search that finds no header in an Ogg file has gone over all bytes before its
-// limit.
-func TestSourceExhausted(t *testing.T) {
-	t.Parallel()
-
-	info := flactest.FixedInfo(16, 0)
-	head := flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}.Pages(info)[0]
-	silent, marked := flactest.OggPacket(flactest.FLACSerial, 0, "\x00\x00"), flactest.OggPacket(flactest.FLACSerial, 0, string(info))
-
-	for name, test := range map[string]struct {
-		// pages are the pages after the first one, and until is the limit from there on.
-		pages []byte
-		until int
-		err   error
-		want  bool
-	}{
-		"a video":              {flactest.OggPacket(flactest.OtherSerial, 0, "video"), 1, io.EOF, true},
-		"the end":              {silent, len(silent) + 1, io.EOF, false},
-		"the end at once":      {nil, 1, io.EOF, false},
-		"a marker":             {marked, len(marked) - 1, errMarker, false},
-		"the middle of a page": {slices.Concat(silent, silent), len(silent) - 1, io.EOF, true},
-	} {
-		input := newSource(bytes.NewReader(slices.Concat(head, test.pages)))
-		input.markers = int64(len(head))
-
-		until := input.markers + int64(test.until)
-
-		_, err := input.findHeader(t.Context(), until)
-		require.Equal(t, test.err, err, name)
-		assert.Equal(t, test.want, input.exhausted(until), name)
+		require.Equal(t, io.EOF, input.fill(NoLimit))
 	}
 }
 
@@ -276,31 +307,26 @@ func TestSourceExhausted(t *testing.T) {
 func TestSourceWork(t *testing.T) {
 	t.Parallel()
 
-	video := flactest.OggPacket(flactest.OtherSerial, 0, "video")
-	pages := flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(16, 0), pattern(300), pattern(200))
-	pages = slices.Insert(pages, 2, video, video)
+	pages, _ := filmed()
 	audio := slices.Concat(pages[:len(pages)-1]...)
 	data := slices.Concat(audio, video)
 
-	file := bytes.NewReader(data)
-	input := newSource(file)
-	input.input.file = file
-	input.Unwrap(nil)
-	require.NoError(t, input.fill(timeline.Unknown))
-	input.pages.Confine(input.offset)
+	input := openPages(t, data)
+	require.NoError(t, input.fill(NoLimit))
+	input.Confine(input.Place().Offset)
 
 	for _, tt := range []struct{ start, want int }{
 		{len(audio) - 1, 1 + len(video)}, {0, len(audio)}, {len(pages[0]) + 1, len(audio) - len(pages[0]) - 1}, {len(data) - 1, 0},
 	} {
-		before := input.work.done
+		before := input.Work.Done
 
-		input.moveTo(timeline.Place{Offset: int64(tt.start)})
+		input.MoveTo(timeline.Place{Offset: int64(tt.start)})
 
-		for input.fill(timeline.Unknown) == nil {
-			input.pass(input.buffer.Len())
+		for input.fill(NoLimit) == nil {
+			input.Pass(input.buffer.Len())
 		}
 
-		assert.Equal(t, int64(tt.want), input.work.done-before, "from byte %d", tt.start)
+		assert.Equal(t, int64(tt.want), input.Work.Done-before, "from byte %d", tt.start)
 	}
 }
 

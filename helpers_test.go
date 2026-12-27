@@ -72,7 +72,7 @@ func decodeGroups(decoder *Decoder, limit int) ([]int64, []int32, error) {
 func openBoth(t *testing.T, stream []byte) []*Decoder {
 	t.Helper()
 
-	pieces := &flactest.HiccupFile{Reader: bytes.NewReader(stream), Left: 0, Size: readSize / 2}
+	pieces := &flactest.HiccupFile{Reader: bytes.NewReader(stream), Left: 0, Size: flactest.ReadSize / 2}
 
 	streamed, err := OpenStream(t.Context(), pieces)
 	require.NoError(t, err)

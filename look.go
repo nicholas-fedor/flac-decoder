@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math"
 
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
@@ -107,14 +108,14 @@ func (d *Decoder) climb(ctx context.Context, low mark, within span) (mark, bool,
 func (d *Decoder) cross(ctx context.Context, first, low mark) (timeline.Place, bool, error) {
 	d.moveTo(low.Place)
 
-	err := d.nextFrame(ctx, timeline.Unknown)
+	err := d.nextFrame(ctx, source.NoLimit)
 	end := d.past()
 
 	if err != nil {
 		return end, false, err
 	}
 
-	err = d.nextFrame(ctx, timeline.Unknown)
+	err = d.nextFrame(ctx, source.NoLimit)
 
 	// The decoder stays before a frame whose number goes back. It takes one whose number goes up.
 	if err != nil || d.block.HasFrame() {
@@ -123,7 +124,7 @@ func (d *Decoder) cross(ctx context.Context, first, low mark) (timeline.Place, b
 
 	end.Sample = d.position.Next
 
-	err = d.nextFrame(ctx, timeline.Unknown)
+	err = d.nextFrame(ctx, source.NoLimit)
 
 	if err != nil || d.end != nil {
 		return end, d.end != nil, err
@@ -157,7 +158,7 @@ func (d *Decoder) cross(ctx context.Context, first, low mark) (timeline.Place, b
 func (d *Decoder) further(low mark, next int64, within span) int64 {
 	if within.high <= within.last {
 		walk := int64(walkSize)
-		if d.source.pages != nil {
+		if d.source.Paged() {
 			walk = pageWalk
 		}
 
@@ -203,7 +204,7 @@ func (d *Decoder) most(samples int64, size int) int64 {
 // Returns:
 //   - bool: whether its frames take at most 32 KiB. It is false in a native file, where the bytes tell it.
 func (d *Decoder) brief(samples int64, size int) bool {
-	return d.source.pages != nil && samples > 0 && d.most(samples, size) <= walkSize
+	return d.source.Paged() && samples > 0 && d.most(samples, size) <= walkSize
 }
 
 // hasty reports whether a jump between two frames of an Ogg file can have led over a place where the numbers go down.
@@ -222,7 +223,7 @@ func (d *Decoder) brief(samples int64, size int) bool {
 //     lower one.
 func (d *Decoder) hasty(low, found mark, within span) bool {
 	left := d.position.Limit.Sample - found.Sample
-	if d.source.pages == nil || d.position.Complete() || left <= 0 {
+	if !d.source.Paged() || d.position.Complete() || left <= 0 {
 		return false
 	}
 
@@ -263,7 +264,7 @@ func (d *Decoder) look(ctx context.Context, first mark, last int64) (timeline.Pl
 	var end timeline.Place
 
 	// Each move to a frame forgets the waste of the failed frames before it, so the look needs a limit of its own.
-	d.source.work.allow(d.source.input.size)
+	d.source.AllowWork()
 
 	for range maxStarts {
 		low, _, err := d.climb(ctx, first, span{first: first.Place, last: last, high: last + 1, density: 0})
@@ -318,13 +319,8 @@ func (d *Decoder) concludes(first mark, last int64) (bool, error) {
 		return true, nil
 	}
 
-	// More pages can only show that the two frames are not of one stream.
-	if !d.joined(first.Offset, last) {
-		return false, nil
-	}
-
-	_, err := d.source.streamAt(last, first.Place)
-	if err != nil || !d.joined(first.Offset, last) {
+	joined, err := d.source.ProveJoined(first.Place, last)
+	if err != nil || !joined {
 		return false, err
 	}
 

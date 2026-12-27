@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
-	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 )
 
 // TestFormatChange checks that a stream ends before the first frame of another format.
@@ -79,7 +79,8 @@ func TestCutStream(t *testing.T) {
 	first, second := flactest.Noise(13, 2, 80, 16), flactest.Noise(14, 2, 80, 16)
 	whole, last := first.Frame(0), second.Frame(1)
 
-	for kept := syncSize; kept < len(last); kept++ {
+	// The sync code takes two bytes.
+	for kept := 2; kept < len(last); kept++ {
 		want := first.Interleaved()
 		if kept >= len(second.Header(1).Bytes()) {
 			want = append(want, make([]int32, 2*80)...)
@@ -237,7 +238,7 @@ func TestDroppedStream(t *testing.T) {
 
 		for range 2 {
 			_, err = readAll(t, decoder, 64)
-			require.ErrorIs(t, err, errRead)
+			require.ErrorIs(t, err, source.ErrRead)
 			require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 		}
 	}
@@ -380,11 +381,11 @@ func TestWaste(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, decoder.Stats().Frames)
 
-	_, err = decoder.probe(t.Context(), int64(len(head)), timeline.Unknown)
+	_, err = decoder.probe(t.Context(), int64(len(head)), source.NoLimit)
 	require.NoError(t, err)
 	require.Equal(t, io.EOF, decoder.end, "a frame of another format")
 
-	found, err := decoder.probe(t.Context(), int64(len(head)+len(other)), timeline.Unknown)
+	found, err := decoder.probe(t.Context(), int64(len(head)+len(other)), source.NoLimit)
 	require.NoError(t, err)
 	assert.Equal(t, int64(50*80), found.Sample)
 }

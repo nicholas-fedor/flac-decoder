@@ -57,7 +57,7 @@ Production code imports only the standard library, so the decoder adds nothing t
 
 ## Stream Structure
 
-Two packages read the structure of a stream. `frame` reads frame headers, and `metadata` reads the blocks before the audio. Neither imports the decoder or the other, so a program can use one alone. `internal/ogg` takes a stream out of an Ogg file, for `metadata` and for the decoder.
+Two packages read the structure of a stream. `frame` reads frame headers, and `metadata` reads the blocks before the audio. Neither imports the decoder or the other, so a program can use one alone. `internal/ogg` takes a stream out of an Ogg file, for `metadata` and for the decoder. `internal/source` reads the bytes for the decoder, whichever kind of file they are in.
 
 ### Frame Headers
 
@@ -131,7 +131,7 @@ Every picture is kept with its type, since a file can hold a front cover, a back
 
 A FLAC stream can be inside an Ogg file, which is a row of pages. A page holds up to 65,025 bytes of one stream, and a frame can go on from one page to the next. `internal/ogg` joins the pages of the FLAC stream. That gives the bytes of a native stream, so the same code reads both. libFLAC and dr_flac do it the same way.
 
-A stream that starts with a page is Ogg, so a program does not have to tell the two apart. `metadata.Read` finds that out, since it reads the start of a stream. The decoder's own reader then goes on inside the Ogg file, so the metadata and the frames come from the same place.
+A stream that starts with a page is Ogg, so a program does not have to tell the two apart. `metadata.Read` finds that out, since it reads the start of a stream. `internal/source` then goes on inside the Ogg file, so the metadata and the frames come from the same place.
 
 Every run of bytes comes with its place in the file. The offsets in the decoder are those of the file for either kind of stream, so length and seeking work the same way too. The numbers in the page headers are not used for that. The frames have their own, which are exact to the sample.
 

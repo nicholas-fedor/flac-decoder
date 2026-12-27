@@ -72,7 +72,7 @@ func Decode(samples []int64, reader *bits.Reader, bitDepth int) error {
 		}
 	}
 
-	return reader.Err() //nolint:wrapcheck // The caller tells the reader's errors apart.
+	return reader.Err()
 }
 
 // decodeKind decodes the samples of a subframe of any type.

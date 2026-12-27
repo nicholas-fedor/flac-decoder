@@ -50,7 +50,7 @@ func (d *Decoder) buries(found *survey) bool {
 	for index := 1; index < len(found.stretches); index++ {
 		each, before := &found.stretches[index], &found.stretches[index-1]
 
-		if each.first.header.Number == 0 && each.origin > 0 && d.joined(before.last.Offset, each.first.Offset) {
+		if each.first.header.Number == 0 && each.origin > 0 && d.source.Joins(before.last.Offset, each.first.Offset) {
 			return true
 		}
 	}
@@ -178,7 +178,9 @@ func (s *survey) replaced(last *stretch, others []stretch, next *stretch, owned 
 func (d *Decoder) disproves(found *survey, index int) bool {
 	from := &found.origins[index]
 
-	return found.exceeds(from.top) && found.claims(index) && d.joined(d.first, found.stretches[from.first].first.Offset)
+	first := found.stretches[from.first].first
+
+	return found.exceeds(from.top) && found.claims(index) && d.source.Joins(d.first, first.Offset)
 }
 
 // separate moves the limit to the end of the stream, once STREAMINFO is known to have no right length. It takes the
@@ -206,7 +208,7 @@ func (d *Decoder) separate(ctx context.Context, found *survey) error {
 			// Those that are left are all told apart. They can have other origins without the ones after them.
 			found.stretches, found.traced, found.crowded = found.stretches[:at+1], 0, false
 
-			d.source.work.allow(d.source.input.size)
+			d.source.AllowWork()
 
 			break
 		}

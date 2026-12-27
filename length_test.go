@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
@@ -343,12 +344,12 @@ func TestRecount(t *testing.T) {
 	for at, want := range map[int]int64{1: 100, 2: 200 * size, 9: 900 * size, 10: 901} {
 		decoder.position.Found = 1
 		decoder.moveTo(timeline.Place{Offset: int64(at * len(made.Frames[0])), Sample: timeline.Unknown})
-		require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
+		require.NoError(t, decoder.nextFrame(t.Context(), source.NoLimit))
 
 		found, err := decoder.recount(t.Context())
 		require.NoError(t, err)
 		assert.Equal(t, want, found.Sample, "frame %d", at)
-		assert.Equal(t, decoder.current+decoder.size, decoder.source.offset, "frame %d", at)
+		assert.Equal(t, decoder.current+decoder.size, decoder.source.Place().Offset, "frame %d", at)
 	}
 }
 

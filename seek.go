@@ -82,7 +82,7 @@ func (d *Decoder) here() timeline.Place {
 // Parameters:
 //   - to: the place.
 func (d *Decoder) moveTo(to timeline.Place) {
-	d.source.moveTo(to)
+	d.source.MoveTo(to)
 	d.position.MoveTo(to.Sample)
 	d.block.Drop()
 

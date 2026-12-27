@@ -10,7 +10,7 @@ import (
 	"io"
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
-	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 )
 
 // Limits of the work on frames that fail. The unit is one byte read or one sample of one channel.
@@ -38,7 +38,7 @@ var errDamaged = errors.New("damaged frame")
 func (d *Decoder) accept(header frame.Header) {
 	info := infoOf(header)
 
-	d.source.afterMarker = false
+	d.source.FoundFrame()
 
 	if d.info.Channels == 0 {
 		d.info = info
@@ -53,14 +53,15 @@ func (d *Decoder) accept(header frame.Header) {
 	}
 
 	// Bytes used since the frame before this one, or since a move, were not a whole frame.
-	lost, coded := d.source.stream-d.past().Stream, d.coded
+	start, coded := d.source.Place(), d.coded
+	lost := start.Stream - d.past().Stream
 
 	d.resynced = lost > 0
-	d.current, d.stream = d.source.offset, d.source.stream
+	d.current, d.stream = start.Offset, start.Stream
 
-	d.source.pass(d.reader.Offset())
+	d.source.Pass(d.reader.Offset())
 
-	d.size, d.coded = d.source.end-d.current, int64(d.reader.Offset())
+	d.size, d.coded = d.source.End().Offset-d.current, int64(d.reader.Offset())
 
 	if info != d.info {
 		d.end = io.EOF
@@ -90,7 +91,7 @@ func (d *Decoder) advance(ctx context.Context, from int64) error {
 	resynced := false
 
 	for d.block.Left() == 0 || !d.passed(from) {
-		err := d.nextFrame(ctx, timeline.Unknown)
+		err := d.nextFrame(ctx, source.NoLimit)
 		if err != nil || d.end != nil && d.block.Left() == 0 {
 			return err
 		}
@@ -134,16 +135,16 @@ func (d *Decoder) atLimit() bool {
 //   - header: the frame's header.
 func (d *Decoder) charge(header frame.Header) {
 	// The reader goes on past the last byte when the stream ends inside the frame.
-	read := min(d.reader.Offset(), d.source.buffer.Len())
+	read := min(d.reader.Offset(), len(d.source.Bytes()))
 
 	// The search goes on one byte later, so it reads these bytes again.
-	d.source.work.done += int64(read)
+	d.source.Work.AddBytes(read)
 
 	d.waste += int64(header.BlockSize*header.Channels + read)
 
-	skipped := min((d.waste-maxWaste)/wastePerByte, int64(d.source.buffer.Len()-1))
+	skipped := min((d.waste-maxWaste)/wastePerByte, int64(len(d.source.Bytes())-1))
 	if skipped > 0 {
-		d.source.pass(int(skipped))
+		d.source.Pass(int(skipped))
 
 		d.waste -= skipped * wastePerByte
 	}
@@ -158,10 +159,9 @@ func (d *Decoder) charge(header frame.Header) {
 //   - error: [io.ErrUnexpectedEOF] when the stream ends inside the frame, an error for damage, or a
 //     read error, after which the frame can be decoded again.
 func (d *Decoder) decodeFrame(header frame.Header) error {
-	// A few bytes can hold many samples.
-	d.source.work.done += int64(header.BlockSize*header.Channels) / wastePerByte
+	d.source.Work.AddSamples(header.BlockSize * header.Channels)
 
-	d.reader.Reset(d.source.buffer.Bytes(), header.Size, &d.source)
+	d.reader.Reset(d.source.Bytes(), header.Size, d.source)
 
 	err := d.block.Decode(&d.reader, header)
 	if err == nil {
@@ -175,8 +175,8 @@ func (d *Decoder) decodeFrame(header frame.Header) error {
 		return nil
 	}
 
-	if errors.Is(err, errRead) {
-		return err //nolint:wrapcheck // The error is one of the source.
+	if errors.Is(err, source.ErrRead) {
+		return err
 	}
 
 	d.charge(header)
@@ -205,8 +205,8 @@ func (d *Decoder) finish(end error) {
 
 	// Foreign frames can bring a marker. It shows the end of the stream only when that is not at the length in
 	// STREAMINFO.
-	if errors.Is(end, errMarker) && d.position.Total > 0 {
-		d.source.afterMarker = true
+	if errors.Is(end, source.ErrMarker) && d.position.Total > 0 {
+		d.source.PassMarker()
 
 		return
 	}
@@ -229,7 +229,7 @@ func (d *Decoder) finish(end error) {
 //
 // Parameters:
 //   - ctx: cancels the search for the frame.
-//   - until: the offset in the stream before which the frame has to start.
+//   - until: the offset in the file before which the frame has to start, or [source.NoLimit].
 //
 // Returns:
 //   - error: a read or seek error, or the context's error.
@@ -251,15 +251,15 @@ func (d *Decoder) nextFrame(ctx context.Context, until int64) error {
 			d.accept(header)
 
 			return nil
-		case errors.Is(err, errRead):
+		case errors.Is(err, source.ErrRead):
 			// A stream can fail with the errors that mark its end below.
 			return err
 		case errors.Is(err, io.EOF):
 			d.finish(end)
 
 			return nil
-		case errors.Is(err, errMarker):
-			d.finish(errMarker)
+		case errors.Is(err, source.ErrMarker):
+			d.finish(source.ErrMarker)
 
 			return nil
 		case errors.Is(err, io.ErrUnexpectedEOF):
@@ -269,7 +269,7 @@ func (d *Decoder) nextFrame(ctx context.Context, until int64) error {
 		default:
 		}
 
-		d.source.pass(1)
+		d.source.Pass(1)
 	}
 
 	return nil
@@ -280,16 +280,16 @@ func (d *Decoder) nextFrame(ctx context.Context, until int64) error {
 //
 // Parameters:
 //   - ctx: cancels the search.
-//   - until: the offset in the stream before which the header has to start.
+//   - until: the offset in the file before which the header has to start, or [source.NoLimit].
 //
 // Returns:
 //   - frame.Header: the header, with what it leaves to STREAMINFO.
 //   - error: [io.EOF] when no header is left, [io.ErrUnexpectedEOF] when the stream ends inside one, an error for the
 //     marker of another stream, a read or seek error, or the context's error.
 func (d *Decoder) nextHeader(ctx context.Context, until int64) (frame.Header, error) {
-	header, err := d.source.findHeader(ctx, until)
+	header, err := d.source.FindHeader(ctx, until)
 
-	if errors.Is(err, errMarker) {
+	if errors.Is(err, source.ErrMarker) {
 		harmless, failure := d.harmless()
 		if failure != nil {
 			return header, failure
@@ -299,11 +299,9 @@ func (d *Decoder) nextHeader(ctx context.Context, until int64) (frame.Header, er
 			return header, err
 		}
 
-		d.source.afterMarker = true
+		d.source.PassMarker()
 
-		d.source.pass(1)
-
-		header, err = d.source.findHeader(ctx, until)
+		header, err = d.source.FindHeader(ctx, until)
 	}
 
 	if err != nil {

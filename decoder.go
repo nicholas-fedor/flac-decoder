@@ -11,6 +11,7 @@ import (
 
 	"github.com/nicholas-fedor/flac-decoder/internal/bits"
 	"github.com/nicholas-fedor/flac-decoder/internal/block"
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
@@ -21,6 +22,8 @@ import (
 type Decoder struct {
 	// end is how the stream ended, or nil while it goes on.
 	end error
+	// source holds the bytes from the next frame onward.
+	source *source.Source
 	// seekTable holds the seek points, or is nil when the stream has none.
 	seekTable []metadata.SeekPoint
 	// parts are the parts of the file up to the limit. There are none until every header has been read, which only
@@ -32,8 +35,6 @@ type Decoder struct {
 	block block.Block
 	// spare is the block that a seek decodes into, so that a seek that fails can go back to the other.
 	spare block.Block
-	// source holds the bytes from the next frame onward.
-	source source
 	// position is where the stream goes on after the block, and the part of the file that searches keep to.
 	position timeline.Position
 	// streamInfo describes the stream, or is the zero StreamInfo when the stream does not.
@@ -109,15 +110,14 @@ var (
 //   - error: [ErrNoStream], [io.ErrUnexpectedEOF] when the file ends inside its metadata, a read or
 //     seek error, or the context's error.
 func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
-	size, err := src.Seek(0, io.SeekEnd)
+	file, err := source.NewFile(ctx, src)
 	if err != nil {
-		return nil, fmt.Errorf("seek stream: %w", err)
+		return nil, err
 	}
 
 	decoder := new(Decoder)
 
-	decoder.source.input = input{reader: src, ctx: ctx, file: src, offset: 0, size: size}
-	decoder.source.moved = true
+	decoder.source = file
 
 	err = decoder.start(ctx)
 	if err != nil {
@@ -159,7 +159,7 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 func OpenStream(ctx context.Context, src io.Reader) (*Decoder, error) {
 	decoder := new(Decoder)
 
-	decoder.source.input = input{reader: src, ctx: ctx, file: nil, offset: 0, size: 0}
+	decoder.source = source.New(ctx, src)
 
 	err := decoder.start(ctx)
 	if err != nil {
@@ -190,7 +190,7 @@ func (d *Decoder) Info() Info {
 //   - int64: the number of samples from the start of the stream to its end.
 //   - bool: whether the length is known, which is true for a decoder from [Open].
 func (d *Decoder) Len() (int64, bool) {
-	return d.position.Limit.Sample, d.source.input.file != nil
+	return d.position.Limit.Sample, d.source.Seekable()
 }
 
 // Position returns the index of the sample that Read gives next.
@@ -277,7 +277,7 @@ func (d *Decoder) Read(dst []int32) (int, error) {
 // Returns:
 //   - error: [ErrNotSeekable], [ErrOutOfRange], a read or seek error, or the context's error.
 func (d *Decoder) Seek(ctx context.Context, sample int64) error {
-	if d.source.input.file == nil {
+	if !d.source.Seekable() {
 		return ErrNotSeekable
 	}
 
@@ -285,20 +285,18 @@ func (d *Decoder) Seek(ctx context.Context, sample int64) error {
 		return fmt.Errorf("seek to sample %d of %d: %w", sample, d.position.Limit.Sample, ErrOutOfRange)
 	}
 
-	before := *d
+	before, end := *d, d.source.End()
 
 	d.block, d.spare = d.spare, d.block
 
 	err := d.find(ctx, sample)
 	if err != nil {
-		end := timeline.Place{Offset: before.source.end, Sample: timeline.Unknown, Stream: before.source.stream}
-
-		// Only the bytes at hand, the spare block and what is known of the file differ from before.
-		before.source, before.spare, before.parts = d.source, d.block, d.parts
+		// Only the source, the spare block and what is known of the file differ from before.
+		before.spare, before.parts = d.block, d.parts
 
 		*d = before
 
-		d.source.moveTo(end)
+		d.source.MoveTo(end)
 	}
 
 	return err

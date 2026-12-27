@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
-	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 )
 
 // quietStream returns a stereo stream of 16-bit noise that starts with silence.
@@ -323,7 +323,7 @@ func TestLenDelayedReads(t *testing.T) {
 		"a shorter video":  {film(shorter, 0, loud), 350},
 		"a long video":     {delayed(size, -3, 100, loud), 700},
 	} {
-		assert.Less(t, readsOf(t, test.file, readSize), test.most, name)
+		assert.Less(t, readsOf(t, test.file, flactest.ReadSize), test.most, name)
 	}
 }
 
@@ -341,27 +341,31 @@ func TestFurther(t *testing.T) {
 	)
 
 	for name, test := range map[string]struct {
-		pages *ogg.Reader
+		// paged reports whether the file is an Ogg one.
+		paged bool
 		// frame is the number of the frame, and total the length in STREAMINFO in frames.
 		frame, total int64
 		// high is where the search ends.
 		high, want int64
 	}{
-		"near the start":              {new(ogg.Reader), 32, 0, end, next},
-		"after the start":             {new(ogg.Reader), 33, 0, end, jump},
-		"before the end":              {new(ogg.Reader), all - 33, 0, end, jump},
-		"near the end":                {new(ogg.Reader), all - 32, 0, end, next},
-		"near an end that is certain": {new(ogg.Reader), all - 32, all, end, jump},
-		"past the last number":        {new(ogg.Reader), all + 1, 0, end, jump},
-		"a native file":               {nil, 32, 0, end, jump},
-		"a search that ends before":   {nil, 32, 0, next + walkSize + 2, next + walkSize/2 + 1},
-		"near the end of the search":  {nil, 32, 0, next + walkSize, next},
-		"an Ogg search that ends":     {new(ogg.Reader), 100, 0, next + pageWalk + 2, next + pageWalk/2 + 1},
-		"near the end of that search": {new(ogg.Reader), 100, 0, next + pageWalk, next},
+		"near the start":              {true, 32, 0, end, next},
+		"after the start":             {true, 33, 0, end, jump},
+		"before the end":              {true, all - 33, 0, end, jump},
+		"near the end":                {true, all - 32, 0, end, next},
+		"near an end that is certain": {true, all - 32, all, end, jump},
+		"past the last number":        {true, all + 1, 0, end, jump},
+		"a native file":               {false, 32, 0, end, jump},
+		"a search that ends before":   {false, 32, 0, next + walkSize + 2, next + walkSize/2 + 1},
+		"near the end of the search":  {false, 32, 0, next + walkSize, next},
+		"an Ogg search that ends":     {true, 100, 0, next + pageWalk + 2, next + pageWalk/2 + 1},
+		"near the end of that search": {true, 100, 0, next + pageWalk, next},
 	} {
-		var decoder Decoder
+		decoder := &Decoder{source: source.New(t.Context(), bytes.NewReader(nil))}
+		if test.paged {
+			decoder.source.Unwrap(nil)
+		}
 
-		decoder.source.pages, decoder.position.Total = test.pages, test.total*partBlock
+		decoder.position.Total = test.total * partBlock
 		decoder.largest, decoder.position.Limit.Sample = largest, all*partBlock
 
 		at := mark{Offset: low, Sample: test.frame * partBlock, header: numbered(test.frame, partBlock, false)}

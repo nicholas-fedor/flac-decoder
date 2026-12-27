@@ -272,7 +272,7 @@ func (d *Decoder) trace(ctx context.Context, found *survey, at int) error {
 	}
 
 	// No other stream starts where the pages of an Ogg file show that the stream goes on.
-	next.foreign = shown[0] == likenessOther && !d.joined(before.last.Offset, next.first.Offset)
+	next.foreign = shown[0] == likenessOther && !d.source.Joins(before.last.Offset, next.first.Offset)
 
 	found.assign(at, same)
 

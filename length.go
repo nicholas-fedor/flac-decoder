@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
@@ -31,6 +32,9 @@ const (
 	// a limit, a crafted file could make the check read thousands of headers for each frame.
 	maxHeaders = 8
 )
+
+// errSpent means that the searches have come to the limit of their work.
+var errSpent = errors.New("too much work")
 
 // counted returns the place of the frame when its number counts something else.
 //
@@ -56,14 +60,14 @@ func (m mark) counted(step timeline.Numbering) timeline.Place {
 //   - bool: whether the numbers go down there, or the stream ends before the last of those offsets.
 //   - error: an error when the work has come to its limit, a read or seek error, or the context's error.
 func (d *Decoder) follow(ctx context.Context, low mark, from, until int64) (mark, bool, error) {
-	if d.source.work.spent() {
+	if d.source.Work.Spent() {
 		return low, false, errSpent
 	}
 
 	at, err := d.probe(ctx, from, until)
 	if err != nil || at.Offset == timeline.Unknown {
 		// A frame of another format ends the stream too.
-		return mark{Place: at, header: low.header}, d.size > 0 || !d.source.exhausted(until), err
+		return mark{Place: at, header: low.header}, d.size > 0 || !d.source.Exhausted(until), err
 	}
 
 	found, err := d.recount(ctx)
@@ -102,19 +106,17 @@ func (d *Decoder) falls(low, found mark) bool {
 func (d *Decoder) measure(ctx context.Context) (survey, error) {
 	var none survey
 
-	d.position.Limit = timeline.Place{Offset: d.source.input.size, Sample: timeline.Unknown, Stream: 0}
+	d.position.Limit = timeline.Place{Offset: d.source.Size(), Sample: timeline.Unknown, Stream: 0}
 
-	if d.source.pages != nil {
-		d.source.pages.Confine(d.first)
-	}
+	d.source.Confine(d.first)
 
-	defer d.source.release()
+	defer d.source.Release()
 
 	header := d.position.Last
 
 	// The next frames show what the coded numbers count, before any search relies on them.
 	for met := 0; met < maxSettling && !d.position.Settled; met++ {
-		err := d.nextFrame(ctx, timeline.Unknown)
+		err := d.nextFrame(ctx, source.NoLimit)
 		if err != nil {
 			return none, err
 		}
@@ -134,7 +136,7 @@ func (d *Decoder) measure(ctx context.Context) (survey, error) {
 	// The marker of another stream can be all that damage has left of its start. It proves nothing when the length in
 	// STREAMINFO ends at the last frame, or when the stream has no STREAMINFO to tell a copy by.
 	if d.streamInfo.Channels > 0 && !d.position.Complete() {
-		d.source.markers = d.first
+		d.source.StopAtMarkers(d.first)
 	}
 
 	// The first frame alone did not show what its number counts, but the ones since then can have.
@@ -160,10 +162,10 @@ func (d *Decoder) measure(ctx context.Context) (survey, error) {
 func (d *Decoder) recount(ctx context.Context) (mark, error) {
 	own := d.position
 	found := mark{Place: d.here(), header: own.Last}
-	until := d.source.offset + timeline.Reach(d.size)
+	until := d.source.Place().Offset + timeline.Reach(d.size)
 
-	next, at, err := d.source.headerAfter(0, until)
-	if errors.Is(err, errMarker) {
+	next, at, err := d.source.HeaderAfter(0, until)
+	if errors.Is(err, source.ErrMarker) {
 		// The search goes on after a marker that starts no other stream.
 		at = 0
 
@@ -181,10 +183,10 @@ func (d *Decoder) recount(ctx context.Context) (mark, error) {
 
 		own.Last = next
 
-		next, at, err = d.source.headerAfter(at+1, until)
+		next, at, err = d.source.HeaderAfter(at+1, until)
 	}
 
-	if errors.Is(err, errRead) || errors.Is(err, ctx.Err()) {
+	if errors.Is(err, source.ErrRead) || errors.Is(err, ctx.Err()) {
 		return found, err
 	}
 

@@ -43,6 +43,14 @@ type Step struct {
 // ReaderFunc is a function that reads.
 type ReaderFunc func(buffer []byte) (int, error)
 
+// Sizes of the decoder's reads, which tests build long streams around.
+const (
+	// ReadSize is the number of bytes that the decoder mostly asks a file for.
+	ReadSize = 32 << 10
+	// MaxFrameSize is the most bytes that the decoder keeps in search of the end of a frame.
+	MaxFrameSize = 1<<24 - 1
+)
+
 // ErrBroken is what the readers here fail with.
 var ErrBroken = errors.New("broken")
 

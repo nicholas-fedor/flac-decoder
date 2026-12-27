@@ -8,6 +8,7 @@ import (
 	"errors"
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
@@ -264,7 +265,7 @@ func (d *Decoder) bound(row, next *stretch) error {
 		row.end = d.position.Limit
 
 		// The search can have gone past the limit.
-		row.end.Stream, err = d.source.streamAt(d.position.Limit.Offset, row.last.Place)
+		row.end.Stream, err = d.source.StreamAt(d.position.Limit.Offset, row.last.Place)
 	default:
 	}
 
@@ -286,18 +287,16 @@ func (d *Decoder) extend(ctx context.Context, row *stretch) error {
 	}
 
 	for err == nil && row.goesOn(header) && infoOf(header) == d.info {
-		row.add(mark{Offset: d.source.offset, Sample: 0, Stream: d.source.stream, header: header})
+		row.add(mark{Place: d.source.Place(), header: header})
 
-		// The metadata after a marker has ended before a frame, so the next marker counts again.
-		d.source.afterMarker = false
-
-		d.source.pass(1)
+		d.source.FoundFrame()
+		d.source.Pass(1)
 
 		header, err = d.nextHeader(ctx, d.position.Limit.Offset)
 	}
 
 	// Without a header, no whole frame is left either.
-	if errors.Is(err, errRead) {
+	if errors.Is(err, source.ErrRead) {
 		return err
 	}
 
@@ -323,7 +322,7 @@ func (d *Decoder) proceed(ctx context.Context, row *stretch) error {
 
 	row.end.Sample = d.position.Next
 
-	row.marked = d.source.afterMarker
+	row.marked = d.source.AfterMarker()
 
 	// The decoder has stayed before a marker or a frame whose number goes down.
 	return d.nextFrame(ctx, d.position.Limit.Offset)

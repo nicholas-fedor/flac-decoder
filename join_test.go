@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
@@ -158,27 +159,26 @@ func TestCopied(t *testing.T) {
 	made, info := flactest.FixedRecording(145, 2, 25, 80), flactest.Embedded(flactest.FixedInfo(80, 7), make([]byte, 50))
 	file := append(slices.Clone(info), made.From(0)...)
 
-	decoder := &Decoder{source: *newSource(&flactest.HiccupFile{Reader: bytes.NewReader(file), Left: 2, Size: 20})}
-	decoder.source.markers = 0
+	decoder := &Decoder{source: source.New(t.Context(), &flactest.HiccupFile{Reader: bytes.NewReader(file), Left: 2, Size: 20})}
 
-	_, err := decoder.nextHeader(t.Context(), timeline.Unknown)
-	require.ErrorIs(t, err, errMarker)
-	assert.Equal(t, 20, decoder.source.buffer.Len(), "a decoder without a start reads no further")
+	_, err := decoder.nextHeader(t.Context(), source.NoLimit)
+	require.ErrorIs(t, err, source.ErrMarker)
+	assert.Len(t, decoder.source.Bytes(), 20, "a decoder without a start reads no further")
 
 	blocks, err := metadata.Read(bytes.NewReader(file))
 	require.NoError(t, err)
 
 	decoder.streamInfo.Channels = 1
 
-	_, err = decoder.nextHeader(t.Context(), timeline.Unknown)
+	_, err = decoder.nextHeader(t.Context(), source.NoLimit)
 	require.ErrorIs(t, err, flactest.ErrBroken)
 
-	_, err = decoder.nextHeader(t.Context(), timeline.Unknown)
-	require.ErrorIs(t, err, errMarker)
+	_, err = decoder.nextHeader(t.Context(), source.NoLimit)
+	require.ErrorIs(t, err, source.ErrMarker)
 
 	decoder.streamInfo = blocks.StreamInfo
 
-	_, err = decoder.nextHeader(t.Context(), timeline.Unknown)
+	_, err = decoder.nextHeader(t.Context(), source.NoLimit)
 	require.NoError(t, err)
 
 	file = slices.Concat(info, made.Part(0, 10), info, made.Part(10, 20), flactest.FixedInfo(80, 8), made.From(20))
@@ -186,19 +186,15 @@ func TestCopied(t *testing.T) {
 	decoder, err = Open(t.Context(), bytes.NewReader(file))
 	require.NoError(t, err)
 
-	decoder.source.markers = 0
+	decoder.source.StopAtMarkers(0)
 
 	for range 19 {
-		require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
+		require.NoError(t, decoder.nextFrame(t.Context(), source.NoLimit))
 		require.NoError(t, decoder.end)
 	}
 
-	require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
-	require.ErrorIs(t, decoder.end, errMarker, "a marker after a whole frame counts again")
-
-	decoder.source.afterMarker = true
-	decoder.moveTo(decoder.position.Start)
-	assert.False(t, decoder.source.afterMarker, "after a move")
+	require.NoError(t, decoder.nextFrame(t.Context(), source.NoLimit))
+	require.ErrorIs(t, decoder.end, source.ErrMarker, "a marker after a whole frame counts again")
 }
 
 // TestLenNativeThenOgg checks that an Ogg file right after a native stream starts another stream. The first whole frame
@@ -227,7 +223,7 @@ func TestLenLateMarker(t *testing.T) {
 	made, foreign := flactest.FixedRecording(183, 2, frames, size), flactest.FixedRecording(185, 2, frames, size)
 	marker := flactest.FixedInfo(size, 0)[:8]
 
-	require.Less(t, len(marker)+len(made.Frames[frames-1]), startSize)
+	require.Less(t, len(marker)+len(made.Frames[frames-1]), len(flactest.FixedInfo(size, 0)))
 
 	for name, test := range map[string]struct {
 		// total is the number of frames by the length in STREAMINFO.
@@ -296,12 +292,12 @@ func TestBeginsGap(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, found.stretches, 2)
 
-	before := decoder.source.work.done
+	before := decoder.source.Work.Done
 
 	begins, err := decoder.begins(t.Context(), &found.stretches[0], found.stretches[1].first)
 	require.NoError(t, err)
 	assert.False(t, begins)
-	assert.Less(t, decoder.source.work.done-before, int64(walkSize))
+	assert.Less(t, decoder.source.Work.Done-before, int64(walkSize))
 }
 
 // TestReadIntoCrowded checks that the samples of the next stream count from 0 when the first one repeats a frame too often

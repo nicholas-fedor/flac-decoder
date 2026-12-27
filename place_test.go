@@ -5,7 +5,6 @@ package flac
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	"slices"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
@@ -132,12 +132,12 @@ func TestVideoOffsets(t *testing.T) {
 
 	first := decoder.here()
 
-	require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
+	require.NoError(t, decoder.nextFrame(t.Context(), source.NoLimit))
 
 	second := decoder.here()
 
 	for number := 2; number < 40; number++ {
-		require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
+		require.NoError(t, decoder.nextFrame(t.Context(), source.NoLimit))
 
 		size := int64(len(made.Part(0, number)))
 		assert.Equal(t, size, decoder.here().Since(first), "%+v", number)
@@ -146,7 +146,7 @@ func TestVideoOffsets(t *testing.T) {
 
 	decoder.moveTo(second)
 
-	require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
+	require.NoError(t, decoder.nextFrame(t.Context(), source.NoLimit))
 	assert.Equal(t, second, decoder.here())
 	assert.False(t, decoder.resynced)
 	assert.Equal(t, int64(len(made.Frames[0])+len(made.Frames[1])), decoder.past().Since(first))
@@ -173,7 +173,7 @@ func TestVideoGap(t *testing.T) {
 			require.NoError(t, err)
 
 			for range 15 {
-				require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
+				require.NoError(t, decoder.nextFrame(t.Context(), source.NoLimit))
 			}
 
 			assert.Equal(t, test.broken, decoder.position.Broken, "%s, %d", name, size)
@@ -250,49 +250,6 @@ func TestVideoErrors(t *testing.T) {
 	data := film(func(int, int) int { return 3000 }, 40*300/partBlock, other, made[1:])
 
 	requireReadErrors(t, data)
-}
-
-// TestSourceStreamAt checks that an offset in the file gives the one in the FLAC stream, wherever the source is.
-func TestSourceStreamAt(t *testing.T) {
-	t.Parallel()
-
-	made := flactest.FixedRecording(310, 2, 40, 300)
-	file := film(func(int, int) int { return 3000 }, 0, made.Frames)
-
-	decoder, err := Open(t.Context(), bytes.NewReader(file))
-	require.NoError(t, err)
-
-	first := decoder.here()
-
-	for number := range 40 {
-		if number > 0 {
-			require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
-		}
-
-		end := decoder.past()
-
-		got, failure := decoder.source.streamAt(end.Offset, first)
-		require.NoError(t, failure)
-		assert.Equal(t, end.Stream, got, "%+v", number)
-
-		decoder.moveTo(end)
-	}
-
-	// The stream ends before that offset.
-	end := decoder.past().Stream
-
-	got, err := decoder.source.streamAt(int64(len(file))+1, first)
-	require.NoError(t, err)
-	assert.Equal(t, end, got)
-
-	// Each offset goes back to the first frame, so the source reads there again.
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	decoder.source.input.ctx = ctx //nolint:fatcontext // It takes the place of the one from Open.
-
-	_, err = decoder.source.streamAt(int64(len(file)), first)
-	require.ErrorIs(t, err, errRead)
 }
 
 // TestCutVideo checks that what lies after the frames that are told apart is taken to hold as much of the FLAC stream as

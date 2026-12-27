@@ -66,7 +66,7 @@ func (d *Decoder) close(ctx context.Context, found *survey) error {
 func (d *Decoder) inspect(ctx context.Context) (survey, error) {
 	defer d.leave(d.position)
 
-	d.source.work.allow(d.source.input.size)
+	d.source.AllowWork()
 
 	found, err := d.stretches(ctx)
 	if err == nil {
@@ -104,7 +104,7 @@ func (d *Decoder) trim(ctx context.Context, first mark, last int64) (survey, err
 	// All headers together show whether a marker starts another stream. A few of them do not when the file ends at
 	// the length in STREAMINFO.
 	if d.position.Total > 0 {
-		d.source.markers = d.first
+		d.source.StopAtMarkers(d.first)
 	}
 
 	found, err = d.inspect(ctx)

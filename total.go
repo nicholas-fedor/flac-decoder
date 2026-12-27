@@ -273,7 +273,7 @@ func (d *Decoder) ends(ctx context.Context, found *survey, next *stretch) (bool,
 	)
 
 	switch {
-	case d.renews(last.last, next.first) && !d.source.work.spent():
+	case d.renews(last.last, next.first) && !d.source.Work.Spent():
 		// The rest of the file belongs to other streams then, so its headers do not matter.
 		over, err = d.begins(ctx, &found.stretches[0], next.first)
 	case d.arrives(found, next):

@@ -331,7 +331,7 @@ func TestSeekKeepsResync(t *testing.T) {
 
 	made := flactest.FixedRecording(210, 2, 2, 100)
 	// The first read ends where the second frame starts.
-	junk := make([]byte, readSize-len(made.Frames[0]))
+	junk := make([]byte, flactest.ReadSize-len(made.Frames[0]))
 	file := &flactest.BrittleFile{
 		Reader: bytes.NewReader(slices.Concat(made.Frames[0], junk, made.Frames[1])), Reads: math.MaxInt, Seeks: math.MaxInt,
 	}
@@ -384,4 +384,16 @@ func TestReadAllocations(t *testing.T) {
 		assert.Zero(t, testing.AllocsPerRun(50, func() { _, err = decoder.Read(buffer) }), name)
 		require.NoError(t, err)
 	}
+}
+
+// TestZeroDecoder checks that a decoder that has opened nothing has no known length and refuses a seek.
+func TestZeroDecoder(t *testing.T) {
+	t.Parallel()
+
+	var decoder Decoder
+
+	length, known := decoder.Len()
+	assert.Zero(t, length)
+	assert.False(t, known)
+	require.Equal(t, ErrNotSeekable, decoder.Seek(t.Context(), 0))
 }

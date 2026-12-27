@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
@@ -22,19 +23,19 @@ import (
 //   - error: a read or seek error, or why the metadata cannot be followed to its end. Frames can still
 //     come after damaged metadata.
 func (d *Decoder) readMetadata() error {
-	start := d.source.offset
+	start := d.source.Place().Offset
 	types := []metadata.Type{metadata.TypeStreamInfo}
 
-	if d.source.input.file != nil {
+	if d.source.Seekable() {
 		types = append(types, metadata.TypeSeekTable)
 	}
 
-	blocks, damage := metadata.Read(&d.source, types...)
+	blocks, damage := metadata.Read(d.source, types...)
 	if damage != nil {
 		damage = fmt.Errorf("open stream: %w", damage)
 	}
 
-	if errors.Is(damage, errRead) {
+	if errors.Is(damage, source.ErrRead) {
 		return damage
 	}
 
@@ -42,26 +43,19 @@ func (d *Decoder) readMetadata() error {
 	d.position.Total = d.streamInfo.Samples
 
 	// The offsets in a seek table are those of a native stream.
-	if d.source.pages != nil {
+	if d.source.Paged() {
 		d.seekTable = nil
 	}
 
-	follows, err := d.source.startsFrame()
+	follows, err := d.source.EndMetadata(damage)
 	if err != nil {
 		return err
 	}
 
 	d.position.Start.Offset = start
-	follows = follows && damage == nil
-
-	// Only a stream keeps the bytes for the search. A file reads them again, since the metadata can have left out
-	// damaged pages between them.
-	if follows || d.source.input.file != nil {
-		d.source.pass(d.source.ahead)
-	}
 
 	if follows {
-		d.position.Start.Offset = d.source.offset
+		d.position.Start.Offset = d.source.Place().Offset
 	}
 
 	return damage
@@ -118,18 +112,16 @@ func (d *Decoder) rewind(ctx context.Context) error {
 func (d *Decoder) start(ctx context.Context) error {
 	var damage, err error
 
-	d.source.markers = 0
-
-	for more := true; more; more = errors.Is(d.end, errMarker) {
+	for more := true; more; more = errors.Is(d.end, source.ErrMarker) {
 		damage = d.readMetadata()
-		if errors.Is(damage, errRead) {
+		if errors.Is(damage, source.ErrRead) {
 			return damage
 		}
 
 		err = d.rewind(ctx)
 	}
 
-	d.source.markers = timeline.Unknown
+	d.source.Release()
 
 	switch {
 	case err != nil || d.block.Left() > 0:

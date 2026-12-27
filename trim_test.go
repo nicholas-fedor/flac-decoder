@@ -47,7 +47,7 @@ func requireReadErrors(t *testing.T, file []byte) {
 	t.Helper()
 
 	for left := 1; ; left++ {
-		input := &flactest.HiccupFile{Reader: bytes.NewReader(file), Left: left, Size: readSize}
+		input := &flactest.HiccupFile{Reader: bytes.NewReader(file), Left: left, Size: flactest.ReadSize}
 
 		_, err := Open(t.Context(), input)
 		if input.Left > 0 {
@@ -294,10 +294,10 @@ func TestInspect(t *testing.T) {
 func TestLenTail(t *testing.T) {
 	t.Parallel()
 
-	made, tail := flactest.FixedRecording(140, 2, 600, 80), make([]byte, 200*readSize)
+	made, tail := flactest.FixedRecording(140, 2, 600, 80), make([]byte, 200*flactest.ReadSize)
 	repeated := append(made.From(0), made.Frames[599]...)
 
-	assert.Less(t, readsOf(t, append(repeated, tail...), readSize), readsOf(t, append(made.From(0), tail...), readSize)+50)
+	assert.Less(t, readsOf(t, append(repeated, tail...), flactest.ReadSize), readsOf(t, append(made.From(0), tail...), flactest.ReadSize)+50)
 }
 
 // TestLenBrokenPage checks the length of an Ogg file whose first whole frame starts in a damaged page. The frame goes on

@@ -1,7 +1,7 @@
 // Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
 // SPDX-License-Identifier: Apache-2.0
 
-package flac
+package source
 
 import (
 	"bytes"
@@ -18,10 +18,30 @@ import (
 // many frames, so damage to one of them does not hide the others.
 const latestShare = 4
 
-// FoundMarker ends the search for the marker that starts the stream. [metadata.Read] calls it when it has read the
-// marker.
-func (s *source) FoundMarker() {
-	s.markers = timeline.Unknown
+// EndMetadata finds out whether the audio starts right after the metadata, and moves there when it does.
+//
+// Otherwise a wrong size can have led the metadata into the audio, so a search has to go over its bytes again. A file
+// can read them again, so only a stream that cannot seek keeps them.
+//
+// Parameters:
+//   - damage: the error that reading the metadata has ended with, or nil.
+//
+// Returns:
+//   - bool: whether a frame header comes there. It is false after damage.
+//   - error: [ErrRead]. The source has not moved then.
+func (s *Source) EndMetadata(damage error) (bool, error) {
+	follows, err := s.startsFrame()
+	if err != nil {
+		return false, err
+	}
+
+	follows = follows && damage == nil
+
+	if follows || s.input.file != nil {
+		s.Pass(s.ahead)
+	}
+
+	return follows, nil
 }
 
 // Read gives the next bytes of the metadata.
@@ -32,8 +52,8 @@ func (s *source) FoundMarker() {
 // Returns:
 //   - int: the number of bytes.
 //   - error: [io.EOF] when the stream has ended, where the audio of an Ogg stream starts, or when the metadata has led
-//     over 16 MiB of audio. Otherwise a read error.
-func (s *source) Read(dst []byte) (int, error) {
+//     over 16 MiB of audio. Otherwise [ErrRead].
+func (s *Source) Read(dst []byte) (int, error) {
 	if s.ahead == s.buffer.Len() {
 		err := s.fillMetadata()
 		if err != nil {
@@ -58,12 +78,12 @@ func (s *source) Read(dst []byte) (int, error) {
 //   - int64: the offset in the file.
 //   - error: [errors.ErrUnsupported] for any other whence, for a stream that cannot seek and for an Ogg stream,
 //     whose pages do not show how far to move.
-func (s *source) Seek(offset int64, whence int) (int64, error) {
+func (s *Source) Seek(offset int64, whence int) (int64, error) {
 	if s.input.file == nil || s.pages != nil || whence != io.SeekCurrent {
 		return 0, errors.ErrUnsupported
 	}
 
-	s.moveTo(timeline.Place{Offset: s.offset + int64(s.ahead) + offset, Sample: timeline.Unknown, Stream: 0})
+	s.MoveTo(timeline.Place{Offset: s.offset + int64(s.ahead) + offset, Sample: timeline.Unknown, Stream: 0})
 
 	return s.offset, nil
 }
@@ -74,10 +94,10 @@ func (s *source) Seek(offset int64, whence int) (int64, error) {
 // Returns:
 //   - error: as fill, with [io.EOF] also where the audio starts, and when a full buffer shows that the metadata has led
 //     into it.
-func (s *source) fillMetadata() error {
+func (s *Source) fillMetadata() error {
 	// A file reads the pages again, so none of their bytes have to stay. Its metadata then never ends too early.
 	if s.pages != nil && s.input.file != nil {
-		s.pass(s.ahead)
+		s.Pass(s.ahead)
 	}
 
 	if s.held == landmarkNone {
@@ -92,12 +112,12 @@ func (s *source) fillMetadata() error {
 			return io.EOF
 		}
 
-		s.pass(s.buffer.Len() - latest)
+		s.Pass(s.buffer.Len() - latest)
 		s.giveUp()
 	}
 
 	if s.pages == nil {
-		return s.fill(timeline.Unknown)
+		return s.fill(NoLimit)
 	}
 
 	return s.add(s.pages.Metadata())
@@ -105,10 +125,10 @@ func (s *source) fillMetadata() error {
 
 // giveUp uses the bytes that a search for the first frame would pass over, so that a large picture does not stay in
 // memory while the metadata is read.
-func (s *source) giveUp() {
+func (s *Source) giveUp() {
 	skipped, _, next := s.look(0)
 
-	s.pass(skipped)
+	s.Pass(skipped)
 
 	if next != landmarkCut {
 		s.held = next
@@ -123,7 +143,7 @@ func (s *source) giveUp() {
 //
 // Returns:
 //   - bool: whether they do.
-func (s *source) holdsAudio(window []byte) bool {
+func (s *Source) holdsAudio(window []byte) bool {
 	if s.pages == nil {
 		_, paged := ogg.Find(window)
 		if paged {
@@ -155,9 +175,9 @@ func (s *source) holdsAudio(window []byte) bool {
 //
 // Returns:
 //   - bool: whether they do.
-func (s *source) holdsStart(latest int) bool {
+func (s *Source) holdsStart(latest int) bool {
 	at, found := metadata.FindMarker(s.buffer.Bytes())
-	if s.markers == timeline.Unknown || !found {
+	if s.markers == NoLimit || !found {
 		return false
 	}
 
@@ -172,15 +192,15 @@ func (s *source) holdsStart(latest int) bool {
 //
 // Returns:
 //   - bool: whether one does.
-//   - error: a read error.
-func (s *source) startsFrame() (bool, error) {
+//   - error: [ErrRead].
+func (s *Source) startsFrame() (bool, error) {
 	for {
 		_, err := frame.Parse(s.buffer.Bytes()[s.ahead:])
 		if !errors.Is(err, frame.ErrShortHeader) {
 			return err == nil, nil
 		}
 
-		err = s.fill(timeline.Unknown)
+		err = s.fill(NoLimit)
 		if errors.Is(err, io.EOF) {
 			return false, nil
 		}

@@ -6,6 +6,7 @@ package flac
 import (
 	"context"
 
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
@@ -58,7 +59,7 @@ func (d *Decoder) bridge(ctx context.Context, within timeline.Part) error {
 
 	// The frame before the gap can have a higher index than the sample.
 	for d.end == nil && d.current < within.Low.Offset {
-		err := d.nextFrame(ctx, timeline.Unknown)
+		err := d.nextFrame(ctx, source.NoLimit)
 		if err != nil {
 			return err
 		}

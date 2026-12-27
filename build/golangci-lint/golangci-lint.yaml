@@ -114,6 +114,20 @@ linters:
           deny:
             - pkg: github.com/nicholas-fedor/flac-decoder
               desc: internal/block imports only frame, internal/bits and internal/subframe of the module
+        # The package reads bytes and finds headers in them. It decodes no frame. The longer paths win over the denied one.
+        source:
+          list-mode: lax
+          files:
+            - "**/internal/source/*.go"
+            - "!$test"
+          allow:
+            - github.com/nicholas-fedor/flac-decoder/frame$
+            - github.com/nicholas-fedor/flac-decoder/metadata$
+            - github.com/nicholas-fedor/flac-decoder/internal/ogg$
+            - github.com/nicholas-fedor/flac-decoder/internal/timeline$
+          deny:
+            - pkg: github.com/nicholas-fedor/flac-decoder
+              desc: internal/source imports only frame, metadata, internal/ogg and internal/timeline of the module
         # Banned across the house style.
         house:
           list-mode: lax
@@ -3739,9 +3753,12 @@ linters:
       #     - \.New.*Error\(
       # An array of strings that specify globs of packages to ignore.
       # Default: []
-      # ignore-package-globs:
-      #     - encoding/*
-      #     - github.com/pkg/*
+      # The callers of these tell the errors apart, so they pass them on as they are.
+      ignore-package-globs:
+        - github.com/nicholas-fedor/flac-decoder/internal/bits
+        - github.com/nicholas-fedor/flac-decoder/internal/block
+        - github.com/nicholas-fedor/flac-decoder/internal/source
+        - github.com/nicholas-fedor/flac-decoder/internal/subframe
       # An array of strings that specify regular expressions of interfaces to ignore.
       # Default: []
       # ignore-interface-regexps:

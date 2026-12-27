@@ -213,7 +213,7 @@ func TestOpenMarker(t *testing.T) {
 		"zeros":                 make([]byte, 3),
 		"most of a marker":      []byte("fLa"),
 		"a header by chance":    header.Bytes(),
-		"more than one read":    bytes.Repeat([]byte("other "), readSize/4),
+		"more than one read":    bytes.Repeat([]byte("other "), flactest.ReadSize/4),
 		"an ID3v2 tag in junk":  append([]byte("junk"), flactest.ID3v2{Body: 300, Footer: false}.Bytes()...),
 		"the start of a header": {0xff, 0xf8},
 		"the name of a page":    []byte("OggS"),

@@ -4,16 +4,12 @@
 package flac
 
 import (
-	"bytes"
 	"context"
 	"errors"
 
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
-	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
-
-// startSize is the size in bytes of a marker and the STREAMINFO after it.
-const startSize = 42
 
 // begins reports whether another stream starts with a frame that has the number 0 again.
 //
@@ -60,25 +56,7 @@ func (d *Decoder) begins(ctx context.Context, stream *stretch, next mark) (bool,
 // Returns:
 //   - bool: whether one can.
 func (d *Decoder) divides(low, next mark) bool {
-	return !d.position.Final() && !d.joined(low.Offset, next.Offset)
-}
-
-// joined reports whether the pages of an Ogg file show that a frame belongs to the same stream as one before it.
-//
-// Another stream starts with a first page. When one with the same number comes between the frames, the pages do not
-// tell. The stream can have started again there, or another one can have that number. A frame after the last page of
-// the stream does not belong to it.
-//
-// The decoder has to have read on from the first frame to the second. Pages that it has jumped over do not count.
-//
-// Parameters:
-//   - before: where that one starts.
-//   - next: where the frame starts.
-//
-// Returns:
-//   - bool: whether they do. It is false in a native file.
-func (d *Decoder) joined(before, next int64) bool {
-	return d.source.pages != nil && d.source.pages.Joins(before, next)
+	return !d.position.Final() && !d.source.Joins(low.Offset, next.Offset)
 }
 
 // enter moves to a sample in a stretch. Every search keeps to the stretch until the decoder leaves it.
@@ -150,12 +128,12 @@ func (d *Decoder) reach(ctx context.Context, sample int64) (bool, error) {
 	// Decoding each frame on the way would let a crafted file make the check decode thousands of them many times.
 	for d.end == nil && d.position.Step.Bound(d.position.Last) <= sample {
 		header, err := d.nextHeader(ctx, d.position.Limit.Offset)
-		if errors.Is(err, errRead) {
+		if errors.Is(err, source.ErrRead) {
 			return false, err
 		}
 
 		if err == nil && d.position.Step.Bound(header) <= sample {
-			d.source.pass(1)
+			d.source.Pass(1)
 
 			continue
 		}
@@ -230,25 +208,9 @@ func (d *Decoder) harmless() (bool, error) {
 	}
 
 	// Right after a move, the decoder has no such frame.
-	if d.size > 0 && d.joined(d.current, d.source.offset) {
+	if d.size > 0 && d.source.Joins(d.current, d.source.Place().Offset) {
 		return true, nil
 	}
 
-	for d.source.buffer.Len() < startSize {
-		_, err := d.source.More()
-		if errors.Is(err, errRead) {
-			return false, err
-		}
-
-		// Frames can still come in the few bytes that are left.
-		if err != nil {
-			return false, nil //nolint:nilerr // The end of the stream shows that no copy comes there.
-		}
-	}
-
-	start := bytes.NewReader(d.source.buffer.Bytes()[:startSize])
-
-	blocks, _ := metadata.Read(start, metadata.TypeStreamInfo) //nolint:errcheck // Only STREAMINFO counts.
-
-	return blocks.StreamInfo == d.streamInfo, nil
+	return d.source.CopiesStart(d.streamInfo)
 }

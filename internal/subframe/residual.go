@@ -53,7 +53,7 @@ func decodeResidual(samples []int64, reader *bits.Reader, order int) error {
 		}
 
 		if reader.Err() != nil {
-			return reader.Err() //nolint:wrapcheck // The caller tells the reader's errors apart.
+			return reader.Err()
 		}
 	}
 

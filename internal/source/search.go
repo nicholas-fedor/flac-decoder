@@ -1,7 +1,7 @@
 // Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
 // SPDX-License-Identifier: Apache-2.0
 
-package flac
+package source
 
 import (
 	"context"
@@ -31,22 +31,39 @@ const (
 	landmarkPage
 )
 
-// errMarker means that the marker of a stream comes before the next frame header.
-var errMarker = errors.New("stream marker")
+// ErrMarker means that another stream can start before the next frame header. Its marker or a page comes there.
+var ErrMarker = errors.New("stream marker")
 
-// findHeader moves to the next frame header. When it comes to a page of an Ogg stream first, it goes on inside that
+// Exhausted reports whether a search that has found nothing has gone over every byte before its limit. Otherwise it has
+// come to a marker or to the end of the stream first.
+//
+// When no unused bytes are left in an Ogg file, the pages gone over count. One of a video can reach past the limit.
+//
+// Parameters:
+//   - until: the offset in the file where the search stops.
+//
+// Returns:
+//   - bool: whether it has.
+func (s *Source) Exhausted(until int64) bool {
+	if s.pages != nil && s.buffer.Len() == 0 {
+		return s.pages.Offset() >= until
+	}
+
+	return s.offset >= until
+}
+
+// FindHeader moves to the next frame header. When it comes to a page of an Ogg stream first, it goes on inside that
 // stream.
 //
 // Parameters:
 //   - ctx: cancels the search between two reads.
-//   - until: the offset in the stream before which the header has to start.
+//   - until: the offset in the file before which the header has to start, or [NoLimit].
 //
 // Returns:
 //   - frame.Header: the header, which the unused bytes start with.
-//   - error: [io.EOF] when no header is left, [io.ErrUnexpectedEOF] when the stream ends inside one, a
-//     read error, or the context's error. An error for the marker, which the unused bytes then start
-//     with.
-func (s *source) findHeader(ctx context.Context, until int64) (frame.Header, error) {
+//   - error: [io.EOF] when no header is left, [io.ErrUnexpectedEOF] when the stream ends inside one, [ErrRead], or the
+//     context's error. [ErrMarker] when a marker comes first, which the unused bytes then start with.
+func (s *Source) FindHeader(ctx context.Context, until int64) (frame.Header, error) {
 	var none frame.Header
 
 	s.input.ctx = ctx //nolint:fatcontext // It takes the place of the one from the search before.
@@ -54,7 +71,7 @@ func (s *source) findHeader(ctx context.Context, until int64) (frame.Header, err
 	for ctx.Err() == nil {
 		skipped, header, next := s.look(0)
 
-		s.pass(skipped)
+		s.Pass(skipped)
 
 		switch {
 		case s.offset >= until:
@@ -62,7 +79,7 @@ func (s *source) findHeader(ctx context.Context, until int64) (frame.Header, err
 		case next == landmarkHeader:
 			return header, nil
 		case next == landmarkMarker:
-			return none, errMarker
+			return none, ErrMarker
 		case next == landmarkPage:
 			s.Unwrap(nil)
 		default:
@@ -81,18 +98,18 @@ func (s *source) findHeader(ctx context.Context, until int64) (frame.Header, err
 	return none, fmt.Errorf("find frame: %w", ctx.Err())
 }
 
-// headerAfter finds the next frame header after some of the unused bytes. It uses none of them.
+// HeaderAfter finds the next frame header after some of the unused bytes. It uses none of them.
 //
 // Parameters:
 //   - at: the number of unused bytes to leave out.
-//   - until: the offset in the file before which the header has to start.
+//   - until: the offset in the file before which the header has to start, or [NoLimit].
 //
 // Returns:
 //   - frame.Header: the header.
 //   - int: the number of unused bytes before it.
-//   - error: [io.EOF] when there is none, an error when it would take too many bytes, or a read error. An error for
-//     the marker or the page of a stream that comes first.
-func (s *source) headerAfter(at int, until int64) (frame.Header, int, error) {
+//   - error: [io.EOF] when there is none, an error when it would take too many bytes, or [ErrRead]. [ErrMarker] when a
+//     marker or a page of an Ogg stream comes first.
+func (s *Source) HeaderAfter(at int, until int64) (frame.Header, int, error) {
 	var none frame.Header
 
 	for {
@@ -111,7 +128,7 @@ func (s *source) headerAfter(at int, until int64) (frame.Header, int, error) {
 		case next == landmarkHeader:
 			return header, at, nil
 		case next == landmarkMarker || next == landmarkPage:
-			return none, at, errMarker
+			return none, at, ErrMarker
 		default:
 		}
 
@@ -135,7 +152,7 @@ func (s *source) headerAfter(at int, until int64) (frame.Header, int, error) {
 //   - int: the number of bytes between those and it, or what can still be one with the bytes of the next read.
 //   - frame.Header: the header, if it is one.
 //   - landmark: what it is.
-func (s *source) look(from int) (int, frame.Header, landmark) {
+func (s *Source) look(from int) (int, frame.Header, landmark) {
 	window := s.buffer.Bytes()[from:]
 	next := landmarkNone
 	skipped, header, found := frame.Find(window, nil)
@@ -170,7 +187,7 @@ func (s *source) look(from int) (int, frame.Header, landmark) {
 // Returns:
 //   - int: the number of bytes before the start, or before what can still be one with the bytes of the next read.
 //   - landmark: a marker, a page or nothing.
-func (s *source) lookForStart(window []byte) (int, landmark) {
+func (s *Source) lookForStart(window []byte) (int, landmark) {
 	at, next := len(window), landmarkNone
 
 	if s.offset >= s.markers && !s.afterMarker {
@@ -196,6 +213,24 @@ func (s *source) lookForStart(window []byte) (int, landmark) {
 	}
 
 	return at, next
+}
+
+// reach returns the offset before which the next page of an Ogg stream has to start, for a search with a limit.
+//
+// There is no such offset when the unused bytes have begun a header, since that goes on in the next page.
+//
+// Parameters:
+//   - skipped: the number of unused bytes that have begun nothing.
+//   - until: the offset in the file where the search stops.
+//
+// Returns:
+//   - int64: the offset in the file, or [NoLimit] when any page will do.
+func (s *Source) reach(skipped int, until int64) int64 {
+	if s.buffer.Len() > skipped {
+		return NoLimit
+	}
+
+	return until
 }
 
 // holdsFrame reports whether a frame header starts in some bytes. It can go on after them when they hold at least two

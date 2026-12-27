@@ -15,27 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
-	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
+	"github.com/nicholas-fedor/flac-decoder/internal/source"
 )
-
-// TestWorkAllow checks how much work searches can do. It is four times the size of the file and 16 MiB more. Work
-// before that does not count.
-func TestWorkAllow(t *testing.T) {
-	t.Parallel()
-
-	const before, size = 1000, 100 << 20
-
-	var made work
-
-	made.done = before
-	made.allow(size)
-
-	made.done += 4*size + 16<<20 - 1
-	assert.False(t, made.spent())
-
-	made.done++
-	assert.True(t, made.spent())
-}
 
 // TestWorkUnknownSize checks a seek between foreign frames in a file that gives a size far above its own. The limit of
 // the work must not overflow, since the seek then goes to a wrong sample. Open learns the real size from the end
@@ -51,8 +32,8 @@ func TestWorkUnknownSize(t *testing.T) {
 		require.NoError(t, err)
 
 		requireAt(t, decoder, made, 266*partBlock+9, "")
-		assert.Greater(t, decoder.source.work.allowed, 4*file.Size()+16<<20, "size %d", size)
-		assert.Equal(t, file.Size(), decoder.source.input.size, "size %d", size)
+		assert.False(t, decoder.source.Work.Spent(), "size %d", size)
+		assert.Equal(t, file.Size(), decoder.source.Size(), "size %d", size)
 	}
 }
 
@@ -79,10 +60,10 @@ func TestWorkFailed(t *testing.T) {
 		decoder, err := OpenStream(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err)
 
-		before := decoder.source.work.done
+		before := decoder.source.Work.Done
 
-		require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
-		assert.Equal(t, int64(tt.count*samples+2*len(tt.failed)), decoder.source.work.done-before, name)
+		require.NoError(t, decoder.nextFrame(t.Context(), source.NoLimit))
+		assert.Equal(t, int64(tt.count*samples+2*len(tt.failed)), decoder.source.Work.Done-before, name)
 	}
 }
 
@@ -122,7 +103,7 @@ func TestLenLongGap(t *testing.T) {
 				"ogg":    slices.Concat(slices.Insert(slices.Clone(pages), 1+len(audio.before), gap)...),
 				"pages":  slices.Concat(slices.Insert(pages, 1+len(audio.before), others[1:]...)...),
 			} {
-				assert.Less(t, readsOf(t, file, readSize), 24*len(file)/readSize, "%s, %s, with a length of %d", name, kind, total)
+				assert.Less(t, readsOf(t, file, flactest.ReadSize), 24*len(file)/flactest.ReadSize, "%s, %s, with a length of %d", name, kind, total)
 			}
 		}
 	}
@@ -149,7 +130,7 @@ func TestLenManySamples(t *testing.T) {
 
 	file := slices.Concat(flactest.VariableInfo(44100, 8, 16), slices.Concat(audio...), bytes.Repeat(slices.Concat(again...), starts))
 
-	assert.Less(t, readsOf(t, file, readSize), 100)
+	assert.Less(t, readsOf(t, file, flactest.ReadSize), 100)
 }
 
 // TestLenLongVideo checks that Open goes over a long video only a few times, however many stretches have a frame that
@@ -175,7 +156,7 @@ func TestLenLongVideo(t *testing.T) {
 				flactest.OggDecoy(flactest.OggFirst), slices.Concat(pages[:at]...), video, slices.Concat(pages[at:]...),
 			)
 
-			assert.Less(t, readsOf(t, file, readSize), 24*len(file)/readSize, "page %d, with a length of %d", at, total)
+			assert.Less(t, readsOf(t, file, flactest.ReadSize), 24*len(file)/flactest.ReadSize, "page %d, with a length of %d", at, total)
 		}
 	}
 }
@@ -202,7 +183,7 @@ func TestLenLongFrame(t *testing.T) {
 			flactest.FixedInfo(size, total*size), slices.Concat(made[:5]...), flactest.LongHeader(5).Bytes(), first, others, []byte("no"),
 		)
 
-		assert.Less(t, readsOf(t, file, readSize), 50*len(file)/readSize, "with a length of %d", total)
+		assert.Less(t, readsOf(t, file, flactest.ReadSize), 50*len(file)/flactest.ReadSize, "with a length of %d", total)
 	}
 }
 
@@ -237,7 +218,7 @@ func TestLenFalseHeaders(t *testing.T) {
 			decoder, err := Open(t.Context(), io.NewSectionReader(bytes.NewReader(file), 0, claimed))
 			require.NoError(t, err)
 
-			assert.Less(t, decoder.source.work.done, most, "%s, with a size of %d", name, claimed)
+			assert.Less(t, decoder.source.Work.Done, most, "%s, with a size of %d", name, claimed)
 		}
 	}
 }
@@ -267,7 +248,7 @@ func TestLenLooseBytes(t *testing.T) {
 		"native": slices.Concat(info, slices.Concat(loose...)),
 		"ogg":    slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(info, loose...)...),
 	} {
-		assert.Less(t, readsOf(t, file, readSize), 100, name)
+		assert.Less(t, readsOf(t, file, flactest.ReadSize), 100, name)
 	}
 }
 

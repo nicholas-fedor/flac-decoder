@@ -183,7 +183,7 @@ func (b *Block) fill(reader *bits.Reader, header frame.Header) error {
 
 		err := subframe.Decode(samples, reader, stored)
 		if err != nil {
-			return err //nolint:wrapcheck // The caller tells the errors apart.
+			return err
 		}
 	}
 
@@ -225,7 +225,7 @@ func (b *Block) verify(reader *bits.Reader) error {
 
 	err := reader.Err()
 	if err != nil {
-		return err //nolint:wrapcheck // The caller tells the errors apart.
+		return err
 	}
 
 	if !frame.CheckCRC(reader.Consumed()) {
