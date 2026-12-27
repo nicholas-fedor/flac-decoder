@@ -145,6 +145,7 @@ The internal package [conformance](internal/conformance) proves the decoder agai
 
 - [README.md](README.md) is for users of the module.
 - [Design](docs/design.md) records the decisions behind each part. A change of behavior updates its section and the contents list in the same commit.
+- A change of the decoder's speed updates the figures in [Performance](docs/design.md#performance) and in the README from a run of `task bench`.
 - [Conformance](docs/conformance.md) has its results written by its test. Never edit them by hand.
 - [References](docs/references.md) and [Provenance](docs/provenance.md) gain a row for each new source.
 - Markdown is never hard-wrapped, and headings capitalize every major word.
