@@ -261,7 +261,7 @@ func (d *Decoder) trace(ctx context.Context, found *survey, at int) error {
 	same, together := found.unite(shown)
 
 	// After a marker, two streams can also share all the frames that are left of them.
-	next.restarted = next.first.header.Number == 0 && together > likenessSilent && !before.marked
+	next.restarted = next.first.Header.Number == 0 && together > likenessSilent && !before.marked
 
 	// The bytes of a stretch count for a new origin until an earlier one shows.
 	next.origin = same
@@ -272,7 +272,7 @@ func (d *Decoder) trace(ctx context.Context, found *survey, at int) error {
 	}
 
 	// No other stream starts where the pages of an Ogg file show that the stream goes on.
-	next.foreign = shown[0] == likenessOther && !d.source.Joins(before.last.Offset, next.first.Offset)
+	next.foreign = shown[0] == likenessOther && !d.walk.Source.Joins(before.last.Offset, next.first.Offset)
 
 	found.assign(at, same)
 
@@ -290,7 +290,7 @@ func (d *Decoder) trace(ctx context.Context, found *survey, at int) error {
 // Returns:
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) traceRest(ctx context.Context, found *survey) error {
-	defer d.leave(d.position)
+	defer d.walk.Leave(d.walk.Position)
 
 	if found.traced == 0 {
 		found.origins = []origin{{since: 0, first: 0, top: 0, foreign: false}}

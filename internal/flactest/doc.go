@@ -8,5 +8,5 @@
 // decoder is not checked against itself.
 //
 // [Source] gives the bytes of a frame a few at a time. [BrittleFile], [HiccupFile] and [Steps] are readers that can
-// fail. [Digest] takes the MD5 of decoded samples.
+// fail. [ReadAll] and [ReadGroups] play a stream, and [Digest] takes the MD5 of its samples.
 package flactest

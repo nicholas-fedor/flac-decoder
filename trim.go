@@ -23,23 +23,23 @@ func (d *Decoder) close(ctx context.Context, found *survey) error {
 
 	// A stretch that goes up to the limit can hold frames that are not told apart. Only the stretch knows its offset in
 	// the FLAC stream.
-	if row.end.Offset != d.position.Limit.Offset || row.end.Sample != d.position.Limit.Sample {
+	if row.end.Offset != d.walk.Position.Limit.Offset || row.end.Sample != d.walk.Position.Limit.Sample {
 		var end timeline.Place
 
-		before := d.position
+		before := d.walk.Position
 
-		err := d.enter(ctx, row.scope(&d.position.Scope), row.last.Sample)
+		err := d.walk.Enter(ctx, row.scope(&d.walk.Position.Scope), row.last.Sample)
 
-		for err == nil && d.end == nil {
-			end.Offset = d.past().Offset
+		for err == nil && d.walk.End() == nil {
+			end.Offset = d.walk.Past().Offset
 
-			err = d.nextFrame(ctx, row.until)
+			err = d.walk.Next(ctx, row.until)
 		}
 
 		// The silence for damaged frames after the last whole one belongs to the stream.
-		end.Sample = d.position.Next
+		end.Sample = d.walk.Position.Next
 
-		d.leave(before)
+		d.walk.Leave(before)
 
 		if err != nil {
 			return err
@@ -47,7 +47,7 @@ func (d *Decoder) close(ctx context.Context, found *survey) error {
 
 		// The limit also counts the silence for damaged frames that start after it.
 		if end.Offset != before.Limit.Offset {
-			d.position.Limit, found.within.Limit = end, end
+			d.walk.Position.Limit, found.within.Limit = end, end
 		}
 	}
 
@@ -64,9 +64,9 @@ func (d *Decoder) close(ctx context.Context, found *survey) error {
 //   - survey: what the headers show.
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) inspect(ctx context.Context) (survey, error) {
-	defer d.leave(d.position)
+	defer d.walk.Leave(d.walk.Position)
 
-	d.source.AllowWork()
+	d.walk.Source.AllowWork()
 
 	found, err := d.stretches(ctx)
 	if err == nil {
@@ -92,19 +92,19 @@ func (d *Decoder) inspect(ctx context.Context) (survey, error) {
 // Returns:
 //   - survey: what every header shows, or an empty survey when nothing needed them all.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) trim(ctx context.Context, first mark, last int64) (survey, error) {
+func (d *Decoder) trim(ctx context.Context, first timeline.Frame, last int64) (survey, error) {
 	var found survey
 
 	end, certain, err := d.look(ctx, first, last)
-	if err != nil || certain || d.position.Limit.Offset <= first.Offset {
+	if err != nil || certain || d.walk.Position.Limit.Offset <= first.Offset {
 		// The first frame can go on in a page of another stream, which the search leaves out. No frame is left then.
 		return found, err
 	}
 
 	// All headers together show whether a marker starts another stream. A few of them do not when the file ends at
 	// the length in STREAMINFO.
-	if d.position.Total > 0 {
-		d.source.StopAtMarkers(d.first)
+	if d.walk.Position.Total > 0 {
+		d.walk.Source.StopAtMarkers(d.walk.First())
 	}
 
 	found, err = d.inspect(ctx)
@@ -112,9 +112,9 @@ func (d *Decoder) trim(ctx context.Context, first mark, last int64) (survey, err
 		return found, err
 	}
 
-	if d.position.Total > 0 {
+	if d.walk.Position.Total > 0 {
 		found.within.Limit = found.latest(end)
-		d.position.Limit = found.within.Limit
+		d.walk.Position.Limit = found.within.Limit
 
 		found.cut()
 
@@ -124,7 +124,7 @@ func (d *Decoder) trim(ctx context.Context, first mark, last int64) (survey, err
 			return found, err
 		}
 
-		d.position.Total = 0
+		d.walk.Position.Total = 0
 
 		// The search starts again without that length when the headers do not tell all frames apart.
 		if found.crowded {

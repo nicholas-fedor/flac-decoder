@@ -87,7 +87,7 @@ func (s *survey) exceeds(at int) bool {
 		}
 	}
 
-	return s.stretches[0].first.header.Number == 0 || own < outweigh*before
+	return s.stretches[0].first.Header.Number == 0 || own < outweigh*before
 }
 
 // follows reports whether a stretch comes from another stream that starts after a marker.
@@ -105,7 +105,7 @@ func (s *survey) follows(at int) bool {
 		before := &s.stretches[index]
 
 		if before.marked && index < first {
-			return s.stretches[first].first.header.Number == 0
+			return s.stretches[first].first.Header.Number == 0
 		}
 
 		// The markers before a stretch of the stream belong to foreign frames.
@@ -273,7 +273,7 @@ func (d *Decoder) ends(ctx context.Context, found *survey, next *stretch) (bool,
 	)
 
 	switch {
-	case d.renews(last.last, next.first) && !d.source.Work.Spent():
+	case d.renews(last.last, next.first) && !d.walk.Source.Work.Spent():
 		// The rest of the file belongs to other streams then, so its headers do not matter.
 		over, err = d.begins(ctx, &found.stretches[0], next.first)
 	case d.arrives(found, next):
@@ -288,7 +288,7 @@ func (d *Decoder) ends(ctx context.Context, found *survey, next *stretch) (bool,
 		return over, err
 	}
 
-	d.moveTo(next.first.Place)
+	d.walk.MoveTo(next.first.Place)
 
-	return false, d.nextFrame(ctx, d.position.Limit.Offset)
+	return false, d.walk.Next(ctx, d.walk.Position.Limit.Offset)
 }

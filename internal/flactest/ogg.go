@@ -120,6 +120,43 @@ func OggPlaces(pages [][]byte) []int {
 	return places
 }
 
+// OggVideo encodes an Ogg file with the pages of a video beside FLAC streams. The streams follow each other and have
+// the same number. All but the last one are cut off, so they lack their last page with up to four frames.
+//
+// Parameters:
+//   - info: the metadata of every stream, from its marker onward.
+//   - video: returns the number of bytes in the page of the video after a page with audio. It takes the index of the
+//     stream and that of the page. No page comes there when it returns 0.
+//   - streams: the frames of each stream.
+//
+// Returns:
+//   - []byte: the file.
+func OggVideo(info []byte, video func(stream, page int) int, streams ...[][]byte) []byte {
+	// Each page has up to four frames of two segments.
+	const segments = 8
+
+	var file []byte
+
+	for stream, frames := range streams {
+		pages := OggStream{Segments: segments, Serial: FLACSerial}.Pages(info, frames...)
+		if stream < len(streams)-1 {
+			pages = pages[:len(pages)-1]
+		}
+
+		file = slices.Concat(file, OggDecoy(OggFirst), pages[0])
+
+		for page, audio := range pages[1:] {
+			file = append(file, audio...)
+
+			if size := video(stream, page); size > 0 {
+				file = append(file, OggPacket(OtherSerial, 0, string(make([]byte, size)))...)
+			}
+		}
+	}
+
+	return file
+}
+
 // Bytes encodes the page with its checksum.
 //
 // Returns:

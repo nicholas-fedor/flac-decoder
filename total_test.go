@@ -111,7 +111,7 @@ func TestLenTotal(t *testing.T) {
 		assert.Equal(t, test.want*size, length, name)
 
 		require.NoError(t, decoder.Seek(t.Context(), length), name)
-		assert.Equal(t, test.after, len(play(t, decoder).samples)/(2*size), name)
+		assert.Equal(t, test.after, len(play(decoder).samples)/(2*size), name)
 	}
 }
 
@@ -146,8 +146,8 @@ func TestLenCrowdedTotal(t *testing.T) {
 		length, _ := decoder.Len()
 		require.Equal(t, int64(frames*size), length, name)
 
-		reaches := func(each timeline.Part) bool { return each.High == decoder.position.Limit }
-		assert.True(t, slices.ContainsFunc(decoder.parts, reaches), "%s, a part up to the end", name)
+		reaches := func(each timeline.Part) bool { return each.High == decoder.walk.Position.Limit }
+		assert.True(t, slices.ContainsFunc(decoder.walk.Parts, reaches), "%s, a part up to the end", name)
 
 		for _, at := range []int{3, 63, 99, 597, 851, 860, 869, 878, 887, 896} {
 			requireAt(t, decoder, made, int64(at*size+3), name)

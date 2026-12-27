@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
-	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
@@ -44,7 +43,7 @@ func TestLen(t *testing.T) {
 			assert.Zero(t, decoder.Position())
 			assert.Equal(t, Stats{Frames: 1, Resyncs: 0, Silenced: 0}, decoder.Stats())
 
-			got, err := readAll(t, decoder, 1000)
+			got, err := flactest.ReadAll(decoder.Read, 1000)
 			require.Equal(t, io.EOF, err)
 			assert.Equal(t, made.Samples, got)
 			assert.Equal(t, length, decoder.Position())
@@ -86,7 +85,7 @@ func TestLenFormatChange(t *testing.T) {
 			for _, sample := range []int64{0, length - 1} {
 				require.NoError(t, decoder.Seek(t.Context(), sample))
 
-				got, err := readAll(t, decoder, 1000)
+				got, err := flactest.ReadAll(decoder.Read, 1000)
 				require.Equal(t, io.EOF, err)
 				assert.Equal(t, first.Samples[2*sample:], got)
 			}
@@ -155,7 +154,7 @@ func TestLenOtherStream(t *testing.T) {
 				require.NoError(t, decoder.Seek(t.Context(), sample))
 				assert.Equal(t, sample, decoder.Position())
 
-				got, err := readAll(t, decoder, 1000)
+				got, err := flactest.ReadAll(decoder.Read, 1000)
 				require.Equal(t, io.EOF, err)
 				assert.Equal(t, want[2*sample:], got)
 			}
@@ -218,7 +217,7 @@ func TestLenMarker(t *testing.T) {
 		require.NoError(t, err, name)
 
 		// The marker ends only the length. Read plays on into the other stream.
-		got := play(t, decoder)
+		got := play(decoder)
 		assert.Equal(t, int64(len(test.first.Samples)/2), got.length, name)
 		assert.Equal(t, test.first.Samples, got.samples[:len(test.first.Samples)], name)
 		assert.Equal(t, int64(len(test.first.Frames)+len(test.other.Frames)-test.lost), got.stats.Frames, name)
@@ -315,42 +314,13 @@ func TestLenSingleFrame(t *testing.T) {
 	first, other := flactest.FixedRecording(141, 2, 1, 160), flactest.FixedRecording(142, 2, 20, 16)
 
 	decoders := openBoth(t, slices.Concat(flactest.VariableInfo(44100, 2, 16), first.From(0), flactest.FixedInfo(16, 0), other.From(1)))
-	streamed, file := play(t, decoders[0]), play(t, decoders[1])
+	streamed, file := play(decoders[0]), play(decoders[1])
 
 	assert.Equal(t, int64(160), file.length)
 	assert.Equal(t, decoders[0].Position(), decoders[1].Position())
 
 	streamed.length = file.length
 	assert.Equal(t, streamed, file)
-}
-
-// TestRecount checks that only the next eight headers after a frame can show what its number counts, and that they stay
-// unused.
-func TestRecount(t *testing.T) {
-	t.Parallel()
-
-	const size = 16
-
-	made := &flactest.Recording{Frames: nil, Samples: nil}
-	for _, number := range []uint64{0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 901} {
-		part := flactest.Noise(number, 1, size, 16)
-		made.Add(part, part.Header(number))
-	}
-
-	decoder, err := Open(t.Context(), bytes.NewReader(made.From(0)))
-	require.NoError(t, err)
-
-	// The numbers count samples until two in a row show that they count frames.
-	for at, want := range map[int]int64{1: 100, 2: 200 * size, 9: 900 * size, 10: 901} {
-		decoder.position.Found = 1
-		decoder.moveTo(timeline.Place{Offset: int64(at * len(made.Frames[0])), Sample: timeline.Unknown})
-		require.NoError(t, decoder.nextFrame(t.Context(), source.NoLimit))
-
-		found, err := decoder.recount(t.Context())
-		require.NoError(t, err)
-		assert.Equal(t, want, found.Sample, "frame %d", at)
-		assert.Equal(t, decoder.current+decoder.size, decoder.source.Place().Offset, "frame %d", at)
-	}
 }
 
 // TestLenOddBlocks checks that a stream is not cut short when its block size changes although its numbers

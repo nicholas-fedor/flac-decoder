@@ -7,45 +7,15 @@ import (
 	"context"
 	"errors"
 
-	"github.com/nicholas-fedor/flac-decoder/frame"
-	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
-// mark is a frame that the search for the end of a stream has reached.
-type mark struct {
-	timeline.Place
-
-	// header is the frame's header.
-	header frame.Header
-}
-
-// Limits of the frames that are checked to find the length.
-const (
-	// maxSettling is the most frames after the first one that are decoded to find out what the coded
-	// numbers count. With no frame missing, two always show it.
-	maxSettling = 2
-	// walkSize is the number of bytes in which every frame is checked, at both ends of a part of the file and
-	// where a stream ends.
-	walkSize = 32 << 10
-	// maxHeaders is the most headers after a frame that are read to find out what its number counts. Without
-	// a limit, a crafted file could make the check read thousands of headers for each frame.
-	maxHeaders = 8
-)
+// walkSize is the number of bytes in which every frame is checked, at both ends of a part of the file and where a
+// stream ends.
+const walkSize = 32 << 10
 
 // errSpent means that the searches have come to the limit of their work.
 var errSpent = errors.New("too much work")
-
-// counted returns the place of the frame when its number counts something else.
-//
-// Parameters:
-//   - step: what the number counts.
-//
-// Returns:
-//   - timeline.Place: where the frame starts, and the index of its first sample.
-func (m mark) counted(step timeline.Numbering) timeline.Place {
-	return timeline.Place{Offset: m.Offset, Sample: m.header.FirstSample(int(step)), Stream: m.Stream}
-}
 
 // follow finds the first whole frame between two offsets, unless the numbers go down there.
 //
@@ -56,21 +26,21 @@ func (m mark) counted(step timeline.Numbering) timeline.Place {
 //   - until: the offset after the last one.
 //
 // Returns:
-//   - mark: the frame, or one after every other place when there is none.
+//   - timeline.Frame: the frame, or one after every other place when there is none.
 //   - bool: whether the numbers go down there, or the stream ends before the last of those offsets.
 //   - error: an error when the work has come to its limit, a read or seek error, or the context's error.
-func (d *Decoder) follow(ctx context.Context, low mark, from, until int64) (mark, bool, error) {
-	if d.source.Work.Spent() {
+func (d *Decoder) follow(ctx context.Context, low timeline.Frame, from, until int64) (timeline.Frame, bool, error) {
+	if d.walk.Source.Work.Spent() {
 		return low, false, errSpent
 	}
 
-	at, err := d.probe(ctx, from, until)
+	at, err := d.walk.Probe(ctx, from, until)
 	if err != nil || at.Offset == timeline.Unknown {
 		// A frame of another format ends the stream too.
-		return mark{Place: at, header: low.header}, d.size > 0 || !d.source.Exhausted(until), err
+		return timeline.Frame{Place: at, Header: low.Header}, d.walk.Size() > 0 || !d.walk.Source.Exhausted(until), err
 	}
 
-	found, err := d.recount(ctx)
+	found, err := d.walk.Recount(ctx)
 
 	falls := d.falls(low, found)
 	if falls {
@@ -91,105 +61,54 @@ func (d *Decoder) follow(ctx context.Context, low mark, from, until int64) (mark
 //
 // Returns:
 //   - bool: whether one of them is not.
-func (d *Decoder) falls(low, found mark) bool {
-	return found.Sample <= low.Sample || d.position.Step.Restarts(low.header, found.header)
+func (d *Decoder) falls(low, found timeline.Frame) bool {
+	return found.Sample <= low.Sample || d.walk.Position.Step.Restarts(low.Header, found.Header)
 }
 
-// measure finds the end of the stream that the file starts with. The decoder then stands somewhere in that stream.
+// measure finds the end of the stream that the file starts with, and goes back to its start. Every later search keeps
+// to what it finds.
 //
 // Parameters:
 //   - ctx: cancels the search for the last frame.
 //
 // Returns:
-//   - survey: what every header shows, or an empty survey when nothing needed them all.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) measure(ctx context.Context) (survey, error) {
-	var none survey
+func (d *Decoder) measure(ctx context.Context) error {
+	header := d.walk.Position.Last
 
-	d.position.Limit = timeline.Place{Offset: d.source.Size(), Sample: timeline.Unknown, Stream: 0}
-
-	d.source.Confine(d.first)
-
-	defer d.source.Release()
-
-	header := d.position.Last
-
-	// The next frames show what the coded numbers count, before any search relies on them.
-	for met := 0; met < maxSettling && !d.position.Settled; met++ {
-		err := d.nextFrame(ctx, source.NoLimit)
-		if err != nil {
-			return none, err
-		}
-	}
-
-	// A stream that ends first has no other frame that shows it. Those of the next one count something of their own.
-	d.position.Settled = d.position.Settled || d.end != nil
-
-	_, err := d.locate(ctx, timeline.Unknown)
+	err := d.walk.FindLast(ctx)
 	if err != nil {
-		return none, err
+		return err
 	}
-
-	// A search has no use for what comes after the last frame.
-	d.position.Limit = d.past()
 
 	// The marker of another stream can be all that damage has left of its start. It proves nothing when the length in
 	// STREAMINFO ends at the last frame, or when the stream has no STREAMINFO to tell a copy by.
-	if d.streamInfo.Channels > 0 && !d.position.Complete() {
-		d.source.StopAtMarkers(d.first)
+	if d.walk.Described() && !d.walk.Position.Complete() {
+		d.walk.Source.StopAtMarkers(d.walk.First())
 	}
 
 	// The first frame alone did not show what its number counts, but the ones since then can have.
-	first := mark{Offset: d.first, Sample: header.FirstSample(int(d.position.Step)), Stream: 0, header: header}
-
-	return d.trim(ctx, first, d.current)
-}
-
-// recount returns the frame decoded last, with the index of its first sample.
-//
-// The bytes after the frame mostly stay unused, so the next search needs no move in the file. Only a marker or a page
-// before the next header makes this use them.
-//
-// The frame can be one of another stream, whose numbers count something else. Two headers in a row show what
-// they count. The first one is the frame's own, unless the header after it is damaged.
-//
-// Parameters:
-//   - ctx: cancels the search for the headers.
-//
-// Returns:
-//   - mark: the frame.
-//   - error: a read or seek error, or the context's error.
-func (d *Decoder) recount(ctx context.Context) (mark, error) {
-	own := d.position
-	found := mark{Place: d.here(), header: own.Last}
-	until := d.source.Place().Offset + timeline.Reach(d.size)
-
-	next, at, err := d.source.HeaderAfter(0, until)
-	if errors.Is(err, source.ErrMarker) {
-		// The search goes on after a marker that starts no other stream.
-		at = 0
-
-		next, err = d.nextHeader(ctx, until)
+	first := timeline.Frame{
+		Offset: d.walk.First(), Sample: header.FirstSample(int(d.walk.Position.Step)), Stream: 0,
+		Header: header,
 	}
 
-	for met := 1; err == nil; met++ {
-		inRow := own.Settle(next)
-
-		found.Place = found.counted(own.Step)
-
-		if met == maxHeaders || inRow {
-			return found, nil
-		}
-
-		own.Last = next
-
-		next, at, err = d.source.HeaderAfter(at+1, until)
+	found, err := d.trim(ctx, first, d.walk.Current())
+	if err != nil {
+		return err
 	}
 
-	if errors.Is(err, source.ErrRead) || errors.Is(err, ctx.Err()) {
-		return found, err
+	d.walk.Source.Release()
+
+	err = d.walk.Rewind(ctx)
+	if err != nil {
+		return err
 	}
 
-	// The last frame of a stream has no header after it.
-	return found, nil
+	// Another stream can change both while it plays. A seek goes back to what they are now.
+	d.walk.Position.Keep()
+
+	d.walk.Parts = found.parts(d.walk.Position.Scope)
+
+	return nil
 }

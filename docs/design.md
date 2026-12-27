@@ -239,6 +239,8 @@ Audio data can hold a frame header by chance. `internal/block` takes a header fo
 
 ## Decoder
 
+`internal/walk` goes through the frames of a stream. It finds the first one, puts silence in the place of damaged and missing ones, and moves to a sample. It takes every whole frame of the right format for one of the stream. The root package finds out which frames are the stream's own, and tells the walk which parts of a file to keep to.
+
 ### Opening a Stream
 
 `OpenStream` reads STREAMINFO and steps over the other metadata. It then decodes the first whole frame, which settles the format. `Open` does the same from the start of a file, and also reads the seek table.

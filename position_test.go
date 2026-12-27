@@ -77,7 +77,7 @@ func TestReadRepeatOther(t *testing.T) {
 		stream, err := OpenStream(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err, name)
 
-		want, got := play(t, stream), play(t, decoder)
+		want, got := play(stream), play(decoder)
 		assert.Equal(t, int64(2*size+size/2), got.stats.Silenced, name)
 		assert.True(t, slices.Equal(want.samples, got.samples), name)
 	}
@@ -102,7 +102,7 @@ func TestReadMissedStart(t *testing.T) {
 	pages[2][6]++
 
 	for _, decoder := range openBoth(t, slices.Concat(pages...)) {
-		assert.Equal(t, int64(40), play(t, decoder).stats.Silenced)
+		assert.Equal(t, int64(40), play(decoder).stats.Silenced)
 	}
 }
 
@@ -121,7 +121,7 @@ func TestReadCutRepeat(t *testing.T) {
 
 	length, _ := decoder.Len()
 	assert.Equal(t, int64(60*size), length)
-	assert.Equal(t, io.ErrUnexpectedEOF, play(t, decoder).end)
+	assert.Equal(t, io.ErrUnexpectedEOF, play(decoder).end)
 }
 
 // TestSeekLenOther checks that a seek to the damaged end of a stream leaves the numbers of the next one to count blocks
@@ -144,7 +144,7 @@ func TestSeekLenOther(t *testing.T) {
 	for _, left := range []int64{0, 10, size, 2 * size} {
 		require.NoError(t, decoder.Seek(t.Context(), length-left))
 
-		got, err := readAll(t, decoder, 1024)
+		got, err := flactest.ReadAll(decoder.Read, 1024)
 		require.ErrorIs(t, err, io.EOF)
 		assert.Len(t, got, int(2*(left+frames*block)), "%d samples before the end", left)
 	}
@@ -175,33 +175,16 @@ func TestSeekReplay(t *testing.T) {
 		require.NoError(t, err)
 
 		length, _ := decoder.Len()
-		want := play(t, decoder)
+		want := play(decoder)
 		end := decoder.Position()
 
 		for _, sample := range []int64{0, length / 2, length} {
 			require.NoError(t, decoder.Seek(t.Context(), sample))
 
-			got := play(t, decoder)
+			got := play(decoder)
 			assert.Equal(t, want.end, got.end, "%s, after a seek to %d", name, sample)
 			assert.True(t, slices.Equal(want.samples[2*sample:], got.samples), "%s, after a seek to %d", name, sample)
 			assert.Equal(t, end, decoder.Position(), "%s, after a seek to %d", name, sample)
 		}
 	}
-}
-
-// TestPositionLate checks a stream that lacks frames after each of its first three. The frames after those are the
-// first ones that show that the numbers count frames, although STREAMINFO says otherwise.
-func TestPositionLate(t *testing.T) {
-	t.Parallel()
-
-	stream := flactest.VariableInfo(44100, 2, 16)
-	for _, number := range []uint64{0, 40, 80, 81, 82} {
-		stream = append(stream, flactest.Noise(223, 2, 16, 16).Frame(number)...)
-	}
-
-	decoder, err := Open(t.Context(), bytes.NewReader(stream))
-	require.NoError(t, err)
-
-	length, _ := decoder.Len()
-	assert.Equal(t, int64(83*16), length)
 }

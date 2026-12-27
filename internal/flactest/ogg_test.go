@@ -89,3 +89,27 @@ func TestOggDecoy(t *testing.T) {
 	assert.Zero(t, page[28])
 	assert.Zero(t, CRC16(page[29:]))
 }
+
+// TestOggVideo checks which pages of the streams and of the video a file has, and that every stream but the last one
+// lacks its last page.
+func TestOggVideo(t *testing.T) {
+	t.Parallel()
+
+	info, frames := FixedInfo(16, 0), FixedRecording(1, 2, 10, 16).Frames
+	pages := OggStream{Segments: 8, Serial: FLACSerial}.Pages(info, frames...)
+	last := len(pages) - 1
+
+	video := func(stream, page int) int { return 100 * stream * page }
+
+	want := slices.Concat(OggDecoy(OggFirst), slices.Concat(pages[:last]...), OggDecoy(OggFirst), pages[0])
+	for at, page := range pages[1:] {
+		want = append(want, page...)
+
+		if at > 0 {
+			want = append(want, OggPacket(OtherSerial, 0, strings.Repeat("\x00", 100*at))...)
+		}
+	}
+
+	assert.Greater(t, last, 1)
+	assert.Equal(t, want, OggVideo(info, video, frames, frames))
+}

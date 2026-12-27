@@ -57,7 +57,7 @@ func TestOpenStream(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, Info{SampleRate: 44100, Channels: 2, BitDepth: 16}, decoder.Info())
 
-				got, err := readAll(t, decoder, 256)
+				got, err := flactest.ReadAll(decoder.Read, 256)
 				require.Equal(t, io.EOF, err)
 				assert.Equal(t, samples, got)
 			}
@@ -78,7 +78,7 @@ func TestOpen(t *testing.T) {
 	decoder, err := Open(t.Context(), file)
 	require.NoError(t, err)
 
-	got, err := readAll(t, decoder, 64)
+	got, err := flactest.ReadAll(decoder.Read, 64)
 	require.Equal(t, io.EOF, err)
 	assert.Equal(t, made.Interleaved(), got)
 }
@@ -149,7 +149,7 @@ func TestReadSizes(t *testing.T) {
 			assert.Equal(t, int32(1<<30), buffer[size-1], "size %d", size)
 		}
 
-		rest, err := readAll(t, decoder, size)
+		rest, err := flactest.ReadAll(decoder.Read, size)
 		require.Equal(t, io.EOF, err)
 		assert.Equal(t, want, slices.Concat(buffer[:read], rest), "size %d", size)
 
@@ -265,7 +265,7 @@ func TestReadAfterOpen(t *testing.T) {
 		require.ErrorIs(t, decoder.Seek(ctx, 100_000), context.Canceled, name)
 
 		for _, opened := range []*Decoder{decoder, stream} {
-			got, end := readAll(t, opened, 1000)
+			got, end := flactest.ReadAll(opened.Read, 1000)
 			assert.Equal(t, io.EOF, end, name)
 			assert.True(t, slices.Equal(made.Samples, got), name)
 		}

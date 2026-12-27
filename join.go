@@ -5,9 +5,7 @@ package flac
 
 import (
 	"context"
-	"errors"
 
-	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
@@ -25,15 +23,15 @@ import (
 // Returns:
 //   - bool: whether one does for certain.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) begins(ctx context.Context, stream *stretch, next mark) (bool, error) {
-	defer d.leave(d.position)
+func (d *Decoder) begins(ctx context.Context, stream *stretch, next timeline.Frame) (bool, error) {
+	defer d.walk.Leave(d.walk.Position)
 
 	// Nothing shows yet how far its numbers go on.
-	limit := d.position.Limit
+	limit := d.walk.Position.Limit
 
 	limit.Offset = min(next.Offset+walkSize, limit.Offset)
 
-	rest := d.position.Within(next.Place, limit, stream.step)
+	rest := d.walk.Position.Within(next.Place, limit, stream.step)
 
 	imprints, err := d.recordFirst(ctx, stream)
 	if err != nil {
@@ -55,28 +53,8 @@ func (d *Decoder) begins(ctx context.Context, stream *stretch, next mark) (bool,
 //
 // Returns:
 //   - bool: whether one can.
-func (d *Decoder) divides(low, next mark) bool {
-	return !d.position.Final() && !d.source.Joins(low.Offset, next.Offset)
-}
-
-// enter moves to a sample in a stretch. Every search keeps to the stretch until the decoder leaves it.
-//
-// Parameters:
-//   - ctx: cancels the search.
-//   - within: the scope of the stretch.
-//   - sample: the index of the sample.
-//
-// Returns:
-//   - error: a read or seek error, or the context's error.
-func (d *Decoder) enter(ctx context.Context, within timeline.Scope, sample int64) error {
-	d.position.Scope = within
-
-	d.moveTo(within.Start)
-
-	// The numbers of a stretch only go up.
-	_, err := d.approach(ctx, sample, d.position.Whole())
-
-	return err
+func (d *Decoder) divides(low, next timeline.Frame) bool {
+	return !d.walk.Position.Final() && !d.walk.Source.Joins(low.Offset, next.Offset)
 }
 
 // holds reports whether the stream has already had a frame that comes where the numbers go down.
@@ -90,63 +68,19 @@ func (d *Decoder) enter(ctx context.Context, within timeline.Scope, sample int64
 //   - bool: whether a whole frame before that place has the same index. It is also true when the stream needs none
 //     there to reach the length in STREAMINFO.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) holds(ctx context.Context, stream *stretch, next mark) (bool, error) {
-	if !d.position.Needs(stream.first.Place, next.Sample) {
+func (d *Decoder) holds(ctx context.Context, stream *stretch, next timeline.Frame) (bool, error) {
+	if !d.walk.Position.Needs(stream.first.Place, next.Sample) {
 		return true, nil
 	}
 
-	defer d.leave(d.position)
+	defer d.walk.Leave(d.walk.Position)
 
-	err := d.enter(ctx, stream.scope(&d.position.Scope), next.Sample)
+	err := d.walk.Enter(ctx, stream.scope(&d.walk.Position.Scope), next.Sample)
 	if err != nil {
 		return false, err
 	}
 
-	return d.reach(ctx, next.Sample)
-}
-
-// leave goes back to the start of the scope that the decoder had before it entered a stretch.
-//
-// Parameters:
-//   - before: the position at that time.
-func (d *Decoder) leave(before timeline.Position) {
-	d.position = before
-
-	d.moveTo(d.position.Start)
-}
-
-// reach moves on to a sample.
-//
-// Parameters:
-//   - ctx: cancels the search for the sample.
-//   - sample: its index, which is above that of the last call.
-//
-// Returns:
-//   - bool: whether a whole frame has it. The decoder then stands after that frame.
-//   - error: a read or seek error, or the context's error.
-func (d *Decoder) reach(ctx context.Context, sample int64) (bool, error) {
-	// Decoding each frame on the way would let a crafted file make the check decode thousands of them many times.
-	for d.end == nil && d.position.Step.Bound(d.position.Last) <= sample {
-		header, err := d.nextHeader(ctx, d.position.Limit.Offset)
-		if errors.Is(err, source.ErrRead) {
-			return false, err
-		}
-
-		if err == nil && d.position.Step.Bound(header) <= sample {
-			d.source.Pass(1)
-
-			continue
-		}
-
-		err = d.nextFrame(ctx, d.position.Limit.Offset)
-		if err != nil {
-			return false, err
-		}
-
-		break
-	}
-
-	return d.here().Sample <= sample && sample < d.position.Step.Bound(d.position.Last), nil
+	return d.walk.Reach(ctx, next.Sample)
 }
 
 // renews reports whether another stream can start with a frame because its number is 0 again. The first stream can also
@@ -158,8 +92,8 @@ func (d *Decoder) reach(ctx context.Context, sample int64) (bool, error) {
 //
 // Returns:
 //   - bool: whether one can.
-func (d *Decoder) renews(low, next mark) bool {
-	return d.position.Total == 0 && next.header.Number == 0 && low.header.Number > 0 && d.divides(low, next)
+func (d *Decoder) renews(low, next timeline.Frame) bool {
+	return d.walk.Position.Total == 0 && next.Header.Number == 0 && low.Header.Number > 0 && d.divides(low, next)
 }
 
 // starts reports whether the frame decoded last starts another stream.
@@ -173,16 +107,16 @@ func (d *Decoder) renews(low, next mark) bool {
 // Returns:
 //   - bool: whether it does for certain.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) starts(ctx context.Context, first, low mark, end int64) (bool, error) {
-	next := mark{Place: d.here(), header: d.position.Last}
+func (d *Decoder) starts(ctx context.Context, first, low timeline.Frame, end int64) (bool, error) {
+	next := d.walk.Frame()
 
 	var stream stretch
 
-	stream.first, stream.step = first, d.position.Step
+	stream.first, stream.step = first, d.walk.Position.Step
 	stream.add(low)
 
 	switch {
-	case d.position.Confirmed(end) && d.divides(low, next):
+	case d.walk.Position.Confirmed(end) && d.divides(low, next):
 		// Frames that end at that length are foreign when the stream goes on with one that it still lacks.
 		return d.holds(ctx, &stream, next)
 	case d.renews(low, next):
@@ -190,27 +124,4 @@ func (d *Decoder) starts(ctx context.Context, first, low mark, end int64) (bool,
 	default:
 		return false, nil
 	}
-}
-
-// harmless reports whether the marker that the unused bytes start with starts no other stream.
-//
-// None starts where the pages of an Ogg file show that the stream goes on after the last frame. A marker with the
-// STREAMINFO of the stream itself after it is a copy. It can follow a part of the stream, as where a download has
-// started again.
-//
-// Returns:
-//   - bool: whether it starts none. It is false when the stream ends inside the block.
-//   - error: a read error.
-func (d *Decoder) harmless() (bool, error) {
-	// While the search looks for the start of the stream, it has none that goes on or that a marker can copy.
-	if d.streamInfo.Channels == 0 {
-		return false, nil
-	}
-
-	// Right after a move, the decoder has no such frame.
-	if d.size > 0 && d.source.Joins(d.current, d.source.Place().Offset) {
-		return true, nil
-	}
-
-	return d.source.CopiesStart(d.streamInfo)
 }

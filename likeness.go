@@ -90,7 +90,7 @@ func (s *survey) covered(at, before int) bool {
 //   - bool: whether one of those whose origin is known does.
 func (s *survey) startsAgain() bool {
 	for index := 1; index < s.traced; index++ {
-		if s.stretches[index].first.header.Number == 0 {
+		if s.stretches[index].first.Header.Number == 0 {
 			return true
 		}
 	}

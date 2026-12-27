@@ -113,12 +113,12 @@ func TestOpenParts(t *testing.T) {
 	want := []int64{0, 310 * partBlock, 900 * partBlock}
 	got := make([]int64, 0, len(want))
 
-	for _, each := range decoder.parts {
+	for _, each := range decoder.walk.Parts {
 		got = append(got, each.Low.Sample)
 	}
 
 	assert.Equal(t, want, got)
-	assert.Equal(t, int64(0), decoder.position.Last.Number, "the decoder stands at the start")
+	assert.Equal(t, int64(0), decoder.walk.Position.Last.Number, "the decoder stands at the start")
 }
 
 // TestPartPlaces checks the indexes at both ends of each part, and the last frame before it. The end of the stream comes
@@ -218,7 +218,7 @@ func TestSeekUnseenZero(t *testing.T) {
 
 	decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, 0), slices.Concat(audio...)...)))
 	require.NoError(t, err)
-	require.Empty(t, decoder.parts, "Open has seen them")
+	require.Empty(t, decoder.walk.Parts, "Open has seen them")
 
 	// The first of these seeks reads the headers.
 	requireAt(t, decoder, made, 266*partBlock, "first seek")
@@ -365,16 +365,16 @@ func TestSeekOnlyForeign(t *testing.T) {
 		decoder, err := Open(t.Context(), bytes.NewReader(test.file))
 		require.NoError(t, err, name)
 
-		played := play(t, decoder)
+		played := play(decoder)
 
 		for _, sample := range test.samples {
 			require.NoError(t, decoder.Seek(t.Context(), sample), name)
 			require.Equal(t, sample, decoder.Position(), name)
 
-			rest := play(t, decoder).samples
+			rest := play(decoder).samples
 			assert.True(t, slices.Equal(played.samples[len(played.samples)-len(rest):], rest), "%s: sample %d", name, sample)
 		}
 
-		assert.NotEmpty(t, decoder.parts, name)
+		assert.NotEmpty(t, decoder.walk.Parts, name)
 	}
 }

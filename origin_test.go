@@ -274,14 +274,14 @@ func TestSurveyAddAfter(t *testing.T) {
 		found := surveyOf([]int{0}, [2]int64{0, 50})
 		whole := found.stretches[0]
 
-		found.stretches[0].add(mark{Offset: whole.end.Offset, Stream: whole.end.Stream, header: numbered(55, test.last, false)})
+		found.stretches[0].add(timeline.Frame{Offset: whole.end.Offset, Stream: whole.end.Stream, Header: numbered(55, test.last, false)})
 		found.stretches[0].marked = test.marked
 
 		require.True(t, found.add(new(rowOf(whole.end.Offset+frameBytes, size, numbered(test.number, test.block, false)))), name)
 
 		first, next := &found.stretches[0], &found.stretches[1]
-		assert.Equal(t, test.want, next.first.header.Number, name)
-		assert.Equal(t, test.number, next.last.header.Number, name)
+		assert.Equal(t, test.want, next.first.Header.Number, name)
+		assert.Equal(t, test.number, next.last.Header.Number, name)
 
 		// Without that block, the first stretch is what it was before.
 		if test.want == 55 {

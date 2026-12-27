@@ -49,6 +49,13 @@ func TestLongHeader(t *testing.T) {
 	assert.Equal(t, []byte{0xff, 0xf8, 0x79, 0x78, 0x05, 0xff, 0xfe}, LongHeader(5).Bytes()[:7])
 }
 
+// TestLongStart checks that one byte follows the header.
+func TestLongStart(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, append(LongHeader(5).Bytes(), 0x02), LongStart(5))
+}
+
 // TestFrame checks that a frame holds its header, its audio and a CRC-16 of both.
 func TestFrame(t *testing.T) {
 	t.Parallel()

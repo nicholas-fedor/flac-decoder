@@ -13,9 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
-	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
-	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
 // TestLenFailure checks that a read that fails once always gives an error, whichever read it is and whether STREAMINFO
@@ -97,106 +95,6 @@ func TestLenLongBlocks(t *testing.T) {
 	}
 }
 
-// TestReach checks where the decoder comes to for a sample, and that it reads only the headers of the frames before it.
-// The decoder then takes those frames for bytes that it passed over.
-func TestReach(t *testing.T) {
-	t.Parallel()
-
-	const size = 80
-
-	made := flactest.FixedRecording(136, 2, 40, size)
-
-	decoder, err := Open(t.Context(), bytes.NewReader(made.From(0)))
-	require.NoError(t, err)
-	require.NoError(t, decoder.Seek(t.Context(), 30*size))
-
-	own, start := decoder.position.Last, decoder.current
-	require.Equal(t, int64(30), own.Number)
-
-	var found bool
-
-	for sample, want := range map[int64]bool{30 * size: true, 30*size + 1: true, 31*size - 1: true, 40 * size: false} {
-		require.NoError(t, decoder.Seek(t.Context(), 0))
-
-		found, err = decoder.reach(t.Context(), sample)
-		require.NoError(t, err)
-		assert.Equal(t, want, found, "sample %d", sample)
-
-		if want {
-			assert.Equal(t, own, decoder.position.Last)
-			assert.True(t, decoder.resynced)
-		}
-	}
-
-	require.NoError(t, decoder.Seek(t.Context(), 0))
-
-	decoder.position.Limit.Offset = start
-	found, err = decoder.reach(t.Context(), 30*size)
-	require.NoError(t, err)
-	assert.False(t, found, "a frame after the limit")
-
-	// A header alone can have any number.
-	copy(made.Frames[3], made.Frames[35][:own.Size])
-
-	decoder, err = Open(t.Context(), bytes.NewReader(made.From(0)))
-	require.NoError(t, err)
-
-	found, err = decoder.reach(t.Context(), 30*size)
-	require.NoError(t, err)
-	assert.False(t, found, "a damaged frame before it")
-
-	found, err = decoder.reach(t.Context(), 30*size)
-	require.NoError(t, err)
-	assert.True(t, found, "after that frame")
-}
-
-// TestCopied checks that a read error inside STREAMINFO is given before the marker is taken for one of another stream,
-// and that the search goes on after a copy only. It then goes on over a marker in the metadata of the copy, up to the
-// next whole frame.
-func TestCopied(t *testing.T) {
-	t.Parallel()
-
-	made, info := flactest.FixedRecording(145, 2, 25, 80), flactest.Embedded(flactest.FixedInfo(80, 7), make([]byte, 50))
-	file := append(slices.Clone(info), made.From(0)...)
-
-	decoder := &Decoder{source: source.New(t.Context(), &flactest.HiccupFile{Reader: bytes.NewReader(file), Left: 2, Size: 20})}
-
-	_, err := decoder.nextHeader(t.Context(), source.NoLimit)
-	require.ErrorIs(t, err, source.ErrMarker)
-	assert.Len(t, decoder.source.Bytes(), 20, "a decoder without a start reads no further")
-
-	blocks, err := metadata.Read(bytes.NewReader(file))
-	require.NoError(t, err)
-
-	decoder.streamInfo.Channels = 1
-
-	_, err = decoder.nextHeader(t.Context(), source.NoLimit)
-	require.ErrorIs(t, err, flactest.ErrBroken)
-
-	_, err = decoder.nextHeader(t.Context(), source.NoLimit)
-	require.ErrorIs(t, err, source.ErrMarker)
-
-	decoder.streamInfo = blocks.StreamInfo
-
-	_, err = decoder.nextHeader(t.Context(), source.NoLimit)
-	require.NoError(t, err)
-
-	file = slices.Concat(info, made.Part(0, 10), info, made.Part(10, 20), flactest.FixedInfo(80, 8), made.From(20))
-
-	decoder, err = Open(t.Context(), bytes.NewReader(file))
-	require.NoError(t, err)
-
-	decoder.source.StopAtMarkers(0)
-
-	for range 19 {
-		require.NoError(t, decoder.nextFrame(t.Context(), source.NoLimit))
-		require.NoError(t, decoder.end)
-	}
-
-	require.NoError(t, decoder.nextFrame(t.Context(), source.NoLimit))
-	require.ErrorIs(t, decoder.end, source.ErrMarker, "a marker after a whole frame counts again")
-}
-
 // TestLenNativeThenOgg checks that an Ogg file right after a native stream starts another stream. The first whole frame
 // has a higher number than those of the native one, so only the marker in the first page shows that.
 func TestLenNativeThenOgg(t *testing.T) {
@@ -259,9 +157,9 @@ func TestReadIntoNext(t *testing.T) {
 	require.NoError(t, err)
 
 	requireAt(t, decoder, made, 350*partBlock, "past the foreign frames")
-	require.NotEmpty(t, decoder.parts)
+	require.NotEmpty(t, decoder.walk.Parts)
 
-	assert.Equal(t, io.EOF, play(t, decoder).end)
+	assert.Equal(t, io.EOF, play(decoder).end)
 	assert.Equal(t, int64(50*100), decoder.Position())
 }
 
@@ -286,18 +184,18 @@ func TestBeginsGap(t *testing.T) {
 	require.NoError(t, err)
 
 	// Open has found the length, and the frames after it do not count anymore.
-	decoder.position.Limit = timeline.Place{Offset: int64(len(file)), Sample: timeline.Unknown}
+	decoder.walk.Position.Limit = timeline.Place{Offset: int64(len(file)), Sample: timeline.Unknown}
 
 	found, err := decoder.stretches(t.Context())
 	require.NoError(t, err)
 	require.Len(t, found.stretches, 2)
 
-	before := decoder.source.Work.Done
+	before := decoder.walk.Source.Work.Done
 
 	begins, err := decoder.begins(t.Context(), &found.stretches[0], found.stretches[1].first)
 	require.NoError(t, err)
 	assert.False(t, begins)
-	assert.Less(t, decoder.source.Work.Done-before, int64(walkSize))
+	assert.Less(t, decoder.walk.Source.Work.Done-before, int64(walkSize))
 }
 
 // TestReadIntoCrowded checks that the samples of the next stream count from 0 when the first one repeats a frame too often
@@ -314,7 +212,7 @@ func TestReadIntoCrowded(t *testing.T) {
 	decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 0), slices.Concat(audio...)...)))
 	require.NoError(t, err)
 
-	assert.Equal(t, io.EOF, play(t, decoder).end)
+	assert.Equal(t, io.EOF, play(decoder).end)
 	assert.Equal(t, int64(frames*(size+20)), decoder.Position())
 }
 
@@ -334,7 +232,7 @@ func TestReadRepeatInPages(t *testing.T) {
 
 	length, _ := decoder.Len()
 	assert.Equal(t, int64(100*size), length)
-	assert.Equal(t, io.ErrUnexpectedEOF, play(t, decoder).end)
+	assert.Equal(t, io.ErrUnexpectedEOF, play(decoder).end)
 }
 
 // TestReadIntoHidden checks that the samples of the next Ogg stream count from 0 although damage hides its start. No page
@@ -353,7 +251,7 @@ func TestReadIntoHidden(t *testing.T) {
 	}
 
 	for _, decoder := range openBoth(t, slices.Concat(slices.Concat(pages...), slices.Concat(next...))) {
-		assert.Equal(t, io.EOF, play(t, decoder).end)
+		assert.Equal(t, io.EOF, play(decoder).end)
 		assert.Equal(t, int64(frames*size), decoder.Position())
 	}
 }
@@ -380,7 +278,7 @@ func TestJoinedAgain(t *testing.T) {
 			assert.Equal(t, int64(count*size), length, name)
 			require.NoError(t, decoder.Seek(t.Context(), length/2), name)
 
-			got := play(t, decoder).samples
+			got := play(decoder).samples
 			assert.True(t, slices.Equal(stream.Samples[count*size:], got[:count*size]), name)
 		}
 	}

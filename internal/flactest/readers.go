@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"math"
 )
 
 // BrittleFile is a file that can start to fail.
@@ -53,6 +54,54 @@ const (
 
 // ErrBroken is what the readers here fail with.
 var ErrBroken = errors.New("broken")
+
+// Failures opens a file again and again. Each time, one more read works before every other one fails, and then one more
+// seek.
+//
+// Parameters:
+//   - data: the bytes of the file.
+//   - open: opens the file, and returns its error.
+//
+// Returns:
+//   - reads: the number of reads that open needs.
+//   - seeks: the number of seeks that it needs.
+//   - err: the first error that is not [ErrBroken].
+//
+//nolint:nonamedreturns // Same-type returns need names.
+func Failures(data []byte, open func(file io.ReadSeeker) error) (reads, seeks int, err error) {
+	for _, count := range []*int{&reads, &seeks} {
+		for ; ; *count++ {
+			file := NewBrittleFile(data)
+			if count == &reads {
+				file.Reads = reads
+			} else {
+				file.Seeks = seeks
+			}
+
+			err = open(file)
+			if err == nil {
+				break
+			}
+
+			if !errors.Is(err, ErrBroken) {
+				return reads, seeks, err
+			}
+		}
+	}
+
+	return reads, seeks, nil
+}
+
+// NewBrittleFile returns a file that does not fail until it is told to.
+//
+// Parameters:
+//   - data: the bytes of the file.
+//
+// Returns:
+//   - *BrittleFile: the file.
+func NewBrittleFile(data []byte) *BrittleFile {
+	return &BrittleFile{Reader: bytes.NewReader(data), Reads: math.MaxInt, Seeks: math.MaxInt}
+}
 
 // Read reads, or fails.
 //

@@ -126,14 +126,14 @@ func TestCompare(t *testing.T) {
 		decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 0), slices.Concat(audio...)...)))
 		require.NoError(t, err)
 
-		decoder.position.Limit = timeline.Place{Offset: timeline.Unknown, Sample: timeline.Unknown}
+		decoder.walk.Position.Limit = timeline.Place{Offset: timeline.Unknown, Sample: timeline.Unknown}
 
 		found, err := decoder.stretches(t.Context())
 		require.NoError(t, err)
 
 		require.GreaterOrEqual(t, len(found.stretches), 4, name)
 
-		decoder.source.AllowWork()
+		decoder.walk.Source.AllowWork()
 
 		shown, err := decoder.compare(t.Context(), &found, &found.stretches[len(found.stretches)-1], &found.stretches[1])
 		require.NoError(t, err)
@@ -232,7 +232,9 @@ func TestSeekRestart(t *testing.T) {
 			for _, sample := range []int{50 * size, 150 * size, 280 * size} {
 				require.NoError(t, decoder.Seek(t.Context(), int64(sample)), name)
 
-				_, samples, err := decodeGroups(decoder, size)
+				samples := make([]int32, 2*size)
+
+				_, err = decoder.Read(samples)
 				require.NoError(t, err, name)
 				assert.Equal(t, made.Samples[2*sample:2*(sample+size)], samples, "%s, sample %d", name, sample)
 			}

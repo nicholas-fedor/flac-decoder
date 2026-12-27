@@ -9,58 +9,16 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/nicholas-fedor/flac-decoder/internal/bits"
-	"github.com/nicholas-fedor/flac-decoder/internal/block"
 	"github.com/nicholas-fedor/flac-decoder/internal/source"
-	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
-	"github.com/nicholas-fedor/flac-decoder/metadata"
+	"github.com/nicholas-fedor/flac-decoder/internal/walk"
 )
 
 // Decoder decodes a FLAC stream into samples.
 //
 // It is not safe for concurrent use.
 type Decoder struct {
-	// end is how the stream ended, or nil while it goes on.
-	end error
-	// source holds the bytes from the next frame onward.
-	source *source.Source
-	// seekTable holds the seek points, or is nil when the stream has none.
-	seekTable []metadata.SeekPoint
-	// parts are the parts of the file up to the limit. There are none until every header has been read, which only
-	// a file whose numbers do not fit together needs.
-	parts []timeline.Part
-	// reader reads the bits of a frame.
-	reader bits.Reader
-	// block holds the samples that Read gives next.
-	block block.Block
-	// spare is the block that a seek decodes into, so that a seek that fails can go back to the other.
-	spare block.Block
-	// position is where the stream goes on after the block, and the part of the file that searches keep to.
-	position timeline.Position
-	// streamInfo describes the stream, or is the zero StreamInfo when the stream does not.
-	streamInfo metadata.StreamInfo
-	// info describes the audio, or is the zero Info before the first frame.
-	info Info
-	// stats counts what decoding has met.
-	stats Stats
-	// first is the offset of the first whole frame, from which seek points count.
-	first int64
-	// current is the offset of the frame decoded last, or where the decoder moved since.
-	current int64
-	// size is the number of bytes that the frame at current takes up in the file, or 0 when the decoder has not
-	// decoded it.
-	size int64
-	// stream is the same offset as current in the FLAC stream itself, which leaves out the other bytes of an Ogg file.
-	stream int64
-	// coded is the number of bytes of that frame in the FLAC stream itself. It is 0 when size is 0.
-	coded int64
-	// largest is the size in bytes of the largest frame decoded.
-	largest int64
-	// waste is the work spent on frames that failed, less what the bytes and the frames since have
-	// made up for.
-	waste int64
-	// resynced reports whether bytes that are not a whole frame were passed over to reach the frame decoded last.
-	resynced bool
+	// walk goes through the frames of the stream.
+	walk walk.Walker
 }
 
 // Info describes the audio of a stream.
@@ -89,7 +47,7 @@ type Stats struct {
 // Errors of opening a stream and of seeking.
 var (
 	// ErrNoStream means that a reader holds no FLAC stream.
-	ErrNoStream = errors.New("no FLAC stream")
+	ErrNoStream = walk.ErrNoStream
 	// ErrNotSeekable means that the decoder is not from [Open].
 	ErrNotSeekable = errors.New("stream cannot seek")
 	// ErrOutOfRange means that a sample to seek to is not in the stream.
@@ -117,27 +75,15 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 
 	decoder := new(Decoder)
 
-	decoder.source = file
-
-	err = decoder.start(ctx)
+	err = decoder.walk.Start(ctx, file)
 	if err != nil {
 		return nil, err
 	}
 
-	found, err := decoder.measure(ctx)
+	err = decoder.measure(ctx)
 	if err != nil {
 		return nil, err
 	}
-
-	err = decoder.rewind(ctx)
-	if err != nil {
-		return nil, err
-	}
-
-	// Another stream can change both while it plays. A seek goes back to what they are now.
-	decoder.position.Keep()
-
-	decoder.parts = found.parts(decoder.position.Scope)
 
 	return decoder, nil
 }
@@ -159,9 +105,7 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 func OpenStream(ctx context.Context, src io.Reader) (*Decoder, error) {
 	decoder := new(Decoder)
 
-	decoder.source = source.New(ctx, src)
-
-	err := decoder.start(ctx)
+	err := decoder.walk.Start(ctx, source.New(ctx, src))
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +120,7 @@ func OpenStream(ctx context.Context, src io.Reader) (*Decoder, error) {
 // Returns:
 //   - Info: the sample rate, the number of channels and the bit depth.
 func (d *Decoder) Info() Info {
-	return d.info
+	return Info(d.walk.Info())
 }
 
 // Len returns the length of the stream that a file starts with.
@@ -190,7 +134,7 @@ func (d *Decoder) Info() Info {
 //   - int64: the number of samples from the start of the stream to its end.
 //   - bool: whether the length is known, which is true for a decoder from [Open].
 func (d *Decoder) Len() (int64, bool) {
-	return d.position.Limit.Sample, d.source.Seekable()
+	return d.walk.Position.Limit.Sample, d.walk.Source.Seekable()
 }
 
 // Position returns the index of the sample that Read gives next.
@@ -202,7 +146,7 @@ func (d *Decoder) Len() (int64, bool) {
 // Returns:
 //   - int64: the index, from 0 for the first sample of the stream.
 func (d *Decoder) Position() int64 {
-	return d.position.Next - d.block.Left()
+	return d.walk.Index()
 }
 
 // Read decodes the next samples into dst.
@@ -230,32 +174,7 @@ func (d *Decoder) Position() int64 {
 //     inside a frame or before the length that STREAMINFO gives. [io.ErrShortBuffer] when dst is too
 //     small for a group, or a read error.
 func (d *Decoder) Read(dst []int32) (int, error) {
-	if len(dst) < d.info.Channels {
-		return 0, io.ErrShortBuffer
-	}
-
-	decoded := 0
-
-	for len(dst)-decoded >= d.info.Channels {
-		if d.block.Left() == 0 {
-			err := d.advance(context.Background(), -1)
-			if err != nil {
-				return decoded, err
-			}
-
-			if d.block.Left() == 0 {
-				break
-			}
-		}
-
-		decoded += d.block.Interleave(dst[decoded:], d.info.Channels)
-	}
-
-	if decoded == 0 {
-		return 0, d.end
-	}
-
-	return decoded, nil
+	return d.walk.Read(dst)
 }
 
 // Seek moves to a sample, so that Read gives it next.
@@ -277,29 +196,15 @@ func (d *Decoder) Read(dst []int32) (int, error) {
 // Returns:
 //   - error: [ErrNotSeekable], [ErrOutOfRange], a read or seek error, or the context's error.
 func (d *Decoder) Seek(ctx context.Context, sample int64) error {
-	if !d.source.Seekable() {
+	if !d.walk.Source.Seekable() {
 		return ErrNotSeekable
 	}
 
-	if sample < 0 || sample > d.position.Limit.Sample {
-		return fmt.Errorf("seek to sample %d of %d: %w", sample, d.position.Limit.Sample, ErrOutOfRange)
+	if sample < 0 || sample > d.walk.Position.Limit.Sample {
+		return fmt.Errorf("seek to sample %d of %d: %w", sample, d.walk.Position.Limit.Sample, ErrOutOfRange)
 	}
 
-	before, end := *d, d.source.End()
-
-	d.block, d.spare = d.spare, d.block
-
-	err := d.find(ctx, sample)
-	if err != nil {
-		// Only the source, the spare block and what is known of the file differ from before.
-		before.spare, before.parts = d.block, d.parts
-
-		*d = before
-
-		d.source.MoveTo(end)
-	}
-
-	return err
+	return d.walk.Try(func() error { return d.find(ctx, sample) })
 }
 
 // Stats returns the counts of what decoding has met since the stream was opened.
@@ -309,5 +214,5 @@ func (d *Decoder) Seek(ctx context.Context, sample int64) error {
 // Returns:
 //   - Stats: the counts.
 func (d *Decoder) Stats() Stats {
-	return d.stats
+	return Stats(d.walk.Stats)
 }

@@ -128,6 +128,25 @@ linters:
           deny:
             - pkg: github.com/nicholas-fedor/flac-decoder
               desc: internal/source imports only frame, metadata, internal/ogg and internal/timeline of the module
+        # The package goes from frame to frame, and does not know which of them belong together. The longer paths win over
+        # the denied one.
+        walk:
+          list-mode: lax
+          files:
+            - "**/internal/walk/*.go"
+            - "!$test"
+          allow:
+            - github.com/nicholas-fedor/flac-decoder/frame$
+            - github.com/nicholas-fedor/flac-decoder/metadata$
+            - github.com/nicholas-fedor/flac-decoder/internal/bits$
+            - github.com/nicholas-fedor/flac-decoder/internal/block$
+            - github.com/nicholas-fedor/flac-decoder/internal/source$
+            - github.com/nicholas-fedor/flac-decoder/internal/timeline$
+          deny:
+            - pkg: github.com/nicholas-fedor/flac-decoder
+              desc: >-
+                internal/walk imports only frame, metadata, internal/bits, internal/block, internal/source and
+                internal/timeline of the module
         # Banned across the house style.
         house:
           list-mode: lax
@@ -3759,6 +3778,7 @@ linters:
         - github.com/nicholas-fedor/flac-decoder/internal/block
         - github.com/nicholas-fedor/flac-decoder/internal/source
         - github.com/nicholas-fedor/flac-decoder/internal/subframe
+        - github.com/nicholas-fedor/flac-decoder/internal/walk
       # An array of strings that specify regular expressions of interfaces to ignore.
       # Default: []
       # ignore-interface-regexps:

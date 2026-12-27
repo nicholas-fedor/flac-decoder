@@ -39,23 +39,23 @@ func (s *survey) parts(stream timeline.Scope) []timeline.Part {
 	}
 
 	limit, step := stream.Limit, stream.Found
-	first := s.stretches[0].first.counted(step)
+	first := s.stretches[0].first.Counted(step)
 	order := s.rank(limit.Offset, step)
 	parts := make([]timeline.Part, 0, len(order)+1)
 
 	for _, at := range order {
 		each, before := &s.stretches[at], first
 		if at > 0 {
-			before = s.stretches[at-1].last.counted(step)
+			before = s.stretches[at-1].last.Counted(step)
 		}
 
 		// The limit also counts the silence for damaged frames after the last whole one.
 		high := limit
 		if each.until < limit.Offset {
-			high = timeline.Place{Offset: each.until, Sample: step.After(each.last.header), Stream: 0}
+			high = timeline.Place{Offset: each.until, Sample: step.After(each.last.Header), Stream: 0}
 		}
 
-		parts = append(parts, timeline.Part{Low: each.first.counted(step), High: high, Before: before})
+		parts = append(parts, timeline.Part{Low: each.first.Counted(step), High: high, Before: before})
 	}
 
 	// The frames that are not told apart can hold any other sample.
@@ -100,7 +100,7 @@ func (s *survey) rank(limit int64, step timeline.Numbering) []int {
 
 		// Either the frames with lower indexes than the first one are foreign, or the first ones are. Foreign frames
 		// take fewer bytes than the stream.
-		if each.first.counted(step).Sample >= told[0].first.counted(step).Sample || sizes[each.origin] >= sizes[0] {
+		if each.first.Counted(step).Sample >= told[0].first.Counted(step).Sample || sizes[each.origin] >= sizes[0] {
 			order = append(order, at)
 		}
 	}

@@ -30,12 +30,12 @@ const frameBytes = 100
 //   - stretch: the stretch.
 func rowOf(offset int64, step timeline.Numbering, headers ...frame.Header) stretch {
 	row := stretch{step: step}
-	row.first = mark{Offset: offset, Sample: headers[0].FirstSample(int(step)), Stream: offset, header: headers[0]}
+	row.first = timeline.Frame{Offset: offset, Sample: headers[0].FirstSample(int(step)), Stream: offset, Header: headers[0]}
 
 	for at, header := range headers {
 		from := offset + int64(at)*frameBytes
 
-		row.add(mark{Offset: from, Stream: from, header: header})
+		row.add(timeline.Frame{Offset: from, Stream: from, Header: header})
 	}
 
 	row.end.Offset += frameBytes
@@ -91,7 +91,7 @@ func TestStretchCount(t *testing.T) {
 	row.count(numbered(85, 80, false))
 
 	assert.Equal(t, timeline.Numbering(80), row.step)
-	assert.Equal(t, int64(84), row.last.header.Number)
+	assert.Equal(t, int64(84), row.last.Header.Number)
 }
 
 // TestStretchGoesOn checks which header is the next one of a stretch.
@@ -213,7 +213,7 @@ func TestStretches(t *testing.T) {
 	decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 0), audio...)))
 	require.NoError(t, err)
 
-	decoder.position.Limit = timeline.Place{Offset: timeline.Unknown, Sample: timeline.Unknown}
+	decoder.walk.Position.Limit = timeline.Place{Offset: timeline.Unknown, Sample: timeline.Unknown}
 
 	found, err := decoder.stretches(t.Context())
 	require.NoError(t, err)
@@ -267,7 +267,7 @@ func TestInspectCrowded(t *testing.T) {
 		assert.Len(t, found.stretches, test.stretches, name)
 		assert.Equal(t, test.compared, found.compared, name)
 		assert.Equal(t, test.crowded, found.crowded, name)
-		assert.Equal(t, decoder.position.Limit.Sample, last.next, name)
+		assert.Equal(t, decoder.walk.Position.Limit.Sample, last.next, name)
 	}
 }
 
@@ -370,10 +370,10 @@ func TestSeekCrowded(t *testing.T) {
 	require.NoError(t, err)
 	requireAt(t, decoder, made, 500*partBlock, "first seek")
 
-	parts := &decoder.parts[0]
+	parts := &decoder.walk.Parts[0]
 
 	for at := range frames {
 		requireAt(t, decoder, made, int64(at*partBlock+3), "later seek")
-		require.Same(t, parts, &decoder.parts[0])
+		require.Same(t, parts, &decoder.walk.Parts[0])
 	}
 }

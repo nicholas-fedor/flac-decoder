@@ -95,6 +95,17 @@ func LongHeader(number uint64) Header {
 	}
 }
 
+// LongStart encodes the start of the frame that [LongHeader] describes. The rest of the frame is missing.
+//
+// Parameters:
+//   - number: the coded number.
+//
+// Returns:
+//   - []byte: the header, and the byte that gives the type of the first channel.
+func LongStart(number uint64) []byte {
+	return append(LongHeader(number).Bytes(), Verbatim<<1)
+}
+
 // Bytes encodes the header.
 //
 // Returns:

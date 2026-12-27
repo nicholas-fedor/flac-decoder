@@ -50,7 +50,8 @@ func (d *Decoder) buries(found *survey) bool {
 	for index := 1; index < len(found.stretches); index++ {
 		each, before := &found.stretches[index], &found.stretches[index-1]
 
-		if each.first.header.Number == 0 && each.origin > 0 && d.source.Joins(before.last.Offset, each.first.Offset) {
+		again := each.first.Header.Number == 0 && each.origin > 0
+		if again && d.walk.Source.Joins(before.last.Offset, each.first.Offset) {
 			return true
 		}
 	}
@@ -85,7 +86,7 @@ func (s *survey) continues(at int, owned []bool) bool {
 			return true
 		case each.next <= last.next:
 		case each.first.Sample <= last.next:
-			return each.first.header.Number > 0
+			return each.first.Header.Number > 0
 		default:
 			return s.replaced(last, later[:index], each, owned)
 		}
@@ -162,7 +163,7 @@ func (s *survey) replaced(last *stretch, others []stretch, next *stretch, owned 
 		}
 	}
 
-	missing := (next.first.Sample - last.next) / last.step.Unit(last.last.header)
+	missing := (next.first.Sample - last.next) / last.step.Unit(last.last.Header)
 
 	return taken <= 2*missing*last.size() && (len(others) == 0 || !others[len(others)-1].marked)
 }
@@ -180,7 +181,7 @@ func (d *Decoder) disproves(found *survey, index int) bool {
 
 	first := found.stretches[from.first].first
 
-	return found.exceeds(from.top) && found.claims(index) && d.source.Joins(d.first, first.Offset)
+	return found.exceeds(from.top) && found.claims(index) && d.walk.Source.Joins(d.walk.First(), first.Offset)
 }
 
 // separate moves the limit to the end of the stream, once STREAMINFO is known to have no right length. It takes the
@@ -208,7 +209,7 @@ func (d *Decoder) separate(ctx context.Context, found *survey) error {
 			// Those that are left are all told apart. They can have other origins without the ones after them.
 			found.stretches, found.traced, found.crowded = found.stretches[:at+1], 0, false
 
-			d.source.AllowWork()
+			d.walk.Source.AllowWork()
 
 			break
 		}
@@ -227,7 +228,7 @@ func (d *Decoder) separate(ctx context.Context, found *survey) error {
 
 	found.cut()
 
-	d.position.Surveyed = !found.crowded && !d.buries(found)
+	d.walk.Position.Surveyed = !found.crowded && !d.buries(found)
 
 	return d.close(ctx, found)
 }

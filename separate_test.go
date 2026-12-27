@@ -208,7 +208,7 @@ func TestLenPastPages(t *testing.T) {
 
 		length, _ := decoder.Len()
 		assert.Equal(t, int64(650*size), length, name)
-		assert.Equal(t, test.total == 650, decoder.position.Total > 0, name)
+		assert.Equal(t, test.total == 650, decoder.walk.Position.Total > 0, name)
 	}
 }
 
@@ -276,7 +276,7 @@ func TestPositionPast(t *testing.T) {
 		decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, test.total*size), slices.Concat(test.audio...)...)))
 		require.NoError(t, err, name)
 
-		require.ErrorIs(t, play(t, decoder).end, test.err, name)
+		require.ErrorIs(t, play(decoder).end, test.err, name)
 		assert.Equal(t, test.want*size, decoder.Position(), name)
 	}
 }

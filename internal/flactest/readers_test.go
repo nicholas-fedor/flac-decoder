@@ -85,3 +85,32 @@ func TestReaderFunc(t *testing.T) {
 	require.Equal(t, io.EOF, err)
 	assert.Equal(t, 3, read)
 }
+
+// TestFailures checks how many reads and seeks it counts, and that another error ends it.
+func TestFailures(t *testing.T) {
+	t.Parallel()
+
+	data := []byte("data")
+
+	reads, seeks, err := Failures(data, func(file io.ReadSeeker) error {
+		_, err := file.Seek(1, io.SeekStart)
+		if err != nil {
+			return err
+		}
+
+		for range 3 {
+			_, err = file.Read(make([]byte, 1))
+			if err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 3, reads)
+	assert.Equal(t, 1, seeks)
+
+	_, _, err = Failures(data, func(io.ReadSeeker) error { return io.EOF })
+	assert.Equal(t, io.EOF, err)
+}

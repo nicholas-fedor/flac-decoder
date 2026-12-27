@@ -159,7 +159,7 @@ func TestLenRepeatEnd(t *testing.T) {
 			require.Equal(t, int64(frames*size), length, "%s, %v", name, repeat)
 			require.NoError(t, decoder.Seek(t.Context(), length))
 
-			got := play(t, decoder)
+			got := play(decoder)
 			require.Equal(t, io.EOF, got.end)
 			assert.True(t, slices.Equal(test.left, got.samples), "%s, %v", name, repeat)
 		}
@@ -278,15 +278,15 @@ func TestInspect(t *testing.T) {
 	decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, 0), slices.Concat(audio...)...)))
 	require.NoError(t, err)
 
-	decoder.position.Found, decoder.position.Proven = 0, false
-	before := decoder.position.Scope
+	decoder.walk.Position.Found, decoder.walk.Position.Proven = 0, false
+	before := decoder.walk.Position.Scope
 
 	found, err := decoder.inspect(t.Context())
 	require.NoError(t, err)
 
 	assert.Len(t, found.stretches, 3)
-	assert.Equal(t, before, decoder.position.Scope)
-	assert.Equal(t, before.Start.Offset, decoder.current)
+	assert.Equal(t, before, decoder.walk.Position.Scope)
+	assert.Equal(t, before.Start.Offset, decoder.walk.Current())
 }
 
 // TestLenTail checks that telling a repeat from another stream does not read again what follows the last frame, which
@@ -328,7 +328,7 @@ func TestLenBrokenPage(t *testing.T) {
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err, name)
-		require.LessOrEqual(t, decoder.position.Limit.Offset, decoder.first, name)
+		require.LessOrEqual(t, decoder.walk.Position.Limit.Offset, decoder.walk.First(), name)
 
 		length, known := decoder.Len()
 		assert.True(t, known, name)

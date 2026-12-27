@@ -12,6 +12,7 @@
 //
 // These types describe the file:
 //   - [Place] is an offset with the index of the sample there.
+//   - [Frame] is a frame header with its place.
 //   - [Scope] is the range that the decoder stays in, mostly the whole stream, with what is known of its length.
 //   - [Part] is a range in which the indexes only go up. A file with repeated or foreign frames can have several.
 //

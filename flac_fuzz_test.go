@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
 // Limits of what the fuzz targets do with one input.
@@ -57,7 +58,7 @@ func FuzzRead(f *testing.F) {
 		info := decoder.Info()
 		require.Positive(t, info.Channels)
 
-		samples, end := readAll(t, decoder, 4096*info.Channels)
+		samples, end := flactest.ReadAll(decoder.Read, 4096*info.Channels)
 		require.True(t, errors.Is(end, io.EOF) || errors.Is(end, io.ErrUnexpectedEOF), "%v", end)
 		assert.Zero(t, len(samples)%info.Channels)
 
@@ -74,7 +75,7 @@ func FuzzRead(f *testing.F) {
 		require.NoError(t, err)
 		assert.Equal(t, info, decoder.Info())
 
-		again, endAgain := readAll(t, decoder, info.Channels)
+		again, endAgain := flactest.ReadAll(decoder.Read, info.Channels)
 		assert.Equal(t, end, endAgain)
 		assert.Equal(t, samples, again)
 	})
@@ -111,8 +112,8 @@ func FuzzSeek(f *testing.F) {
 		require.True(t, known)
 		require.GreaterOrEqual(t, length, int64(0))
 
-		indexes, samples, err := decodeGroups(decoder, maxGroups)
-		require.True(t, err == nil || decoder.end != nil, "%v", err)
+		indexes, samples, err := flactest.ReadGroups(decoder.Read, decoder.Position, decoder.Info().Channels, maxGroups)
+		require.True(t, err == nil || decoder.walk.End() != nil, "%v", err)
 
 		rising := slices.IsSortedFunc(indexes, func(after, before int64) int { return cmp.Compare(after, before+1) })
 		target := int64(place) % (length + 1)
@@ -123,7 +124,7 @@ func FuzzSeek(f *testing.F) {
 		next, _ := slices.BinarySearch(indexes, target)
 
 		// A seek point can lead to a frame inside the audio of another one.
-		if !rising || decoder.seekTable != nil || next == len(indexes) {
+		if !rising || next == len(indexes) || hasSeekTable(data) {
 			return
 		}
 
@@ -132,7 +133,7 @@ func FuzzSeek(f *testing.F) {
 		got := make([]int32, len(want))
 
 		read, err := decoder.Read(got)
-		require.True(t, err == nil || decoder.end != nil, "%v", err)
+		require.True(t, err == nil || decoder.walk.End() != nil, "%v", err)
 		assert.Equal(t, want, got[:read])
 	})
 }
@@ -157,4 +158,22 @@ func fixtures(f *testing.F) [][]byte {
 	}
 
 	return files
+}
+
+// hasSeekTable reports whether the metadata after any marker in a file has a seek table.
+func hasSeekTable(data []byte) bool {
+	for {
+		start := bytes.Index(data, []byte(flactest.Marker))
+		if start < 0 {
+			return false
+		}
+
+		// Damaged metadata can have one too.
+		blocks, _ := metadata.Read(bytes.NewReader(data[start:]), metadata.TypeSeekTable)
+		if blocks.SeekTable != nil {
+			return true
+		}
+
+		data = data[start+1:]
+	}
 }

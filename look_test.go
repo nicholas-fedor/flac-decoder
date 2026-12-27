@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
-	"github.com/nicholas-fedor/flac-decoder/internal/source"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // quietStream returns a stereo stream of 16-bit noise that starts with silence.
@@ -318,9 +318,9 @@ func TestLenDelayedReads(t *testing.T) {
 		file []byte
 		most int
 	}{
-		"growing frames":   {film(func(int, int) int { return 0 }, 0, grown), 200},
-		"a shorter stream": {film(func(int, int) int { return 10_000 }, 0, loud, other), 500},
-		"a shorter video":  {film(shorter, 0, loud), 350},
+		"growing frames":   {flactest.OggVideo(flactest.FixedInfo(partBlock, 0), func(int, int) int { return 0 }, grown), 200},
+		"a shorter stream": {flactest.OggVideo(flactest.FixedInfo(partBlock, 0), func(int, int) int { return 10_000 }, loud, other), 500},
+		"a shorter video":  {flactest.OggVideo(flactest.FixedInfo(partBlock, 0), shorter, loud), 350},
 		"a long video":     {delayed(size, -3, 100, loud), 700},
 	} {
 		assert.Less(t, readsOf(t, test.file, flactest.ReadSize), test.most, name)
@@ -334,11 +334,17 @@ func TestFurther(t *testing.T) {
 	t.Parallel()
 
 	const (
-		// The largest frame has 1 KiB, so 32 of them take 32 KiB.
-		largest, all    = 1 << 10, 1000
+		// all is the number of frames.
+		all             = 1000
 		low, last       = 5_000_000, 10_000_000
 		next, jump, end = low + 300, low + low/4, last + 1
 	)
+
+	// The only frame has 1 KiB, so 32 of that size take 32 KiB.
+	whole := flactest.Noise(1, 1, 1013, 8).Frame(0)
+	require.Len(t, whole, 1<<10)
+
+	page := flactest.OggStream{Segments: 5, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(1013, 0), whole)
 
 	for name, test := range map[string]struct {
 		// paged reports whether the file is an Ogg one.
@@ -360,15 +366,17 @@ func TestFurther(t *testing.T) {
 		"an Ogg search that ends":     {true, 100, 0, next + pageWalk + 2, next + pageWalk/2 + 1},
 		"near the end of that search": {true, 100, 0, next + pageWalk, next},
 	} {
-		decoder := &Decoder{source: source.New(t.Context(), bytes.NewReader(nil))}
+		file := whole
 		if test.paged {
-			decoder.source.Unwrap(nil)
+			file = slices.Concat(page...)
 		}
 
-		decoder.position.Total = test.total * partBlock
-		decoder.largest, decoder.position.Limit.Sample = largest, all*partBlock
+		decoder, err := OpenStream(t.Context(), bytes.NewReader(file))
+		require.NoError(t, err, name)
 
-		at := mark{Offset: low, Sample: test.frame * partBlock, header: numbered(test.frame, partBlock, false)}
+		decoder.walk.Position.Total, decoder.walk.Position.Limit.Sample = test.total*partBlock, all*partBlock
+
+		at := timeline.Frame{Offset: low, Sample: test.frame * partBlock, Header: numbered(test.frame, partBlock, false)}
 
 		assert.Equal(t, test.want, decoder.further(at, next, span{last: last, high: test.high}), name)
 	}

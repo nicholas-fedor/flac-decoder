@@ -138,13 +138,15 @@ func TestSeekAfterRepeat(t *testing.T) {
 	require.NoError(t, err)
 
 	// The decoder then stands on the second copy of frame 3.
-	_, _, err = decodeGroups(decoder, 12*size)
+	_, err = decoder.Read(make([]int32, 2*12*size))
 	require.NoError(t, err)
 	require.Equal(t, int64(4*size), decoder.Position())
 
 	require.NoError(t, decoder.Seek(t.Context(), 5*size))
 
-	_, samples, err := decodeGroups(decoder, size)
+	samples := make([]int32, 2*size)
+
+	_, err = decoder.Read(samples)
 	require.NoError(t, err)
 	assert.Equal(t, made.Samples[2*5*size:2*6*size], samples)
 	assert.Zero(t, decoder.Stats().Silenced)
@@ -173,17 +175,17 @@ func TestSeekUnseen(t *testing.T) {
 
 			decoder, err := Open(t.Context(), bytes.NewReader(file))
 			require.NoError(t, err)
-			require.Empty(t, decoder.parts, "Open has seen them")
+			require.Empty(t, decoder.walk.Parts, "Open has seen them")
 
 			requireAt(t, decoder, made, test.sample, "first seek")
-			require.NotEmpty(t, decoder.parts)
+			require.NotEmpty(t, decoder.walk.Parts)
 
 			first := decoder.Stats()
 
 			known, err := Open(t.Context(), bytes.NewReader(file))
 			require.NoError(t, err)
 
-			known.parts = decoder.parts
+			known.walk.Parts = decoder.walk.Parts
 
 			requireAt(t, known, made, test.sample, "with the parts")
 			assert.Equal(t, known.Stats(), first, "the search counts nothing")
@@ -224,7 +226,7 @@ func TestSeekUnseenFailure(t *testing.T) {
 		err = decoder.Seek(&endingContext{Context: t.Context(), checks: checks}, 21280)
 		require.ErrorIs(t, err, context.Canceled)
 		require.Equal(t, int64(1003), decoder.Position())
-		require.Equal(t, checks == needed-1, len(decoder.parts) > 0, "it keeps what it has found out")
+		require.Equal(t, checks == needed-1, len(decoder.walk.Parts) > 0, "it keeps what it has found out")
 
 		got := make([]int32, 2*300)
 
@@ -246,7 +248,7 @@ func TestSeekUnseenStream(t *testing.T) {
 
 	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(info, slices.Concat(audio...), flactest.FixedInfo(partBlock, 7), other.From(1300))))
 	require.NoError(t, err)
-	require.Empty(t, decoder.parts, "Open has seen them")
+	require.Empty(t, decoder.walk.Parts, "Open has seen them")
 
 	length, _ := decoder.Len()
 	require.Equal(t, int64(3000*partBlock), length, "Open has seen the other stream")
@@ -255,7 +257,7 @@ func TestSeekUnseenStream(t *testing.T) {
 		requireAt(t, decoder, made, number*partBlock+9, "first stream")
 	}
 
-	require.NotEmpty(t, decoder.parts)
+	require.NotEmpty(t, decoder.walk.Parts)
 
 	for _, number := range []int64{1300, 2999, 2000} {
 		requireAt(t, decoder, other, number*partBlock+9, "other stream")
@@ -274,14 +276,14 @@ func TestSeekCutForeign(t *testing.T) {
 
 	length, _ := decoder.Len()
 	require.Equal(t, int64(1200*partBlock), length)
-	require.Empty(t, decoder.parts, "Open has seen them")
+	require.Empty(t, decoder.walk.Parts, "Open has seen them")
 
 	requireAt(t, decoder, made, 250*partBlock, "after them")
-	require.NotEmpty(t, decoder.parts)
-	assert.Equal(t, io.ErrUnexpectedEOF, play(t, decoder).end)
+	require.NotEmpty(t, decoder.walk.Parts)
+	assert.Equal(t, io.ErrUnexpectedEOF, play(decoder).end)
 
 	require.NoError(t, decoder.Seek(t.Context(), 0))
-	assert.Equal(t, io.EOF, play(t, decoder).end)
+	assert.Equal(t, io.EOF, play(decoder).end)
 }
 
 // TestSeekPastGap checks that a seek does not read every header only because Read has passed a gap or a repeat.
@@ -296,7 +298,7 @@ func TestSeekPastGap(t *testing.T) {
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, 0), start...)))
 		require.NoError(t, err)
-		require.Empty(t, decoder.parts, "Open has seen it")
+		require.Empty(t, decoder.walk.Parts, "Open has seen it")
 		require.NoError(t, decoder.Seek(t.Context(), 890*partBlock))
 
 		_, err = decoder.Read(make([]int32, 2*150*partBlock))
@@ -304,7 +306,7 @@ func TestSeekPastGap(t *testing.T) {
 
 		for _, sample := range []int64{decoder.Position() + 9*partBlock, 2500 * partBlock} {
 			requireAt(t, decoder, made, sample, name)
-			assert.Empty(t, decoder.parts, name)
+			assert.Empty(t, decoder.walk.Parts, name)
 		}
 	}
 }
@@ -353,11 +355,11 @@ func TestSeekWhole(t *testing.T) {
 
 		for range 60 {
 			require.NoError(t, decoder.Seek(t.Context(), random.Int64N(length)))
-			require.Empty(t, decoder.parts, name)
+			require.Empty(t, decoder.walk.Parts, name)
 		}
 
 		require.NoError(t, decoder.Seek(t.Context(), length))
-		require.Empty(t, decoder.parts, name)
+		require.Empty(t, decoder.walk.Parts, name)
 	}
 }
 
@@ -389,7 +391,7 @@ func TestSeekManyStretches(t *testing.T) {
 
 	decoder, err = Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, frames*partBlock), slices.Concat(audio...)...)))
 	require.NoError(t, err)
-	require.Empty(t, decoder.parts)
+	require.Empty(t, decoder.walk.Parts)
 	requireAt(t, decoder, made, 601*partBlock, "after the foreign frames")
 	requireAt(t, decoder, made, 550*partBlock, "after one with the same number")
 }

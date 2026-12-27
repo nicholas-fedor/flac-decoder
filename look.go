@@ -55,10 +55,10 @@ const (
 //   - within: the bytes to search.
 //
 // Returns:
-//   - mark: the frame. It is the last one before the end of the search when the numbers only go up.
+//   - timeline.Frame: the frame. It is the last one before the end of the search when the numbers only go up.
 //   - bool: whether the numbers go down after it, or the stream ends there.
 //   - error: an error when the work has come to its limit, a read or seek error, or the context's error.
-func (d *Decoder) climb(ctx context.Context, low mark, within span) (mark, bool, error) {
+func (d *Decoder) climb(ctx context.Context, low timeline.Frame, within span) (timeline.Frame, bool, error) {
 	var falls bool
 
 	for next := low.Offset + 1; next < within.high; {
@@ -76,7 +76,7 @@ func (d *Decoder) climb(ctx context.Context, low mark, within span) (mark, bool,
 		}
 
 		// The search of the jump moves the decoder.
-		after := d.past().Offset
+		after := d.walk.Past().Offset
 
 		if at > next && d.hasty(low, found, within) {
 			jump := span{first: within.first, last: within.last, high: at, density: found.Density(low.Place)}
@@ -105,29 +105,29 @@ func (d *Decoder) climb(ctx context.Context, low mark, within span) (mark, bool,
 //   - timeline.Place: where that last frame ends, and the index of the first sample after it.
 //   - bool: whether another stream starts for certain.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) cross(ctx context.Context, first, low mark) (timeline.Place, bool, error) {
-	d.moveTo(low.Place)
+func (d *Decoder) cross(ctx context.Context, first, low timeline.Frame) (timeline.Place, bool, error) {
+	d.walk.MoveTo(low.Place)
 
-	err := d.nextFrame(ctx, source.NoLimit)
-	end := d.past()
+	err := d.walk.Next(ctx, source.NoLimit)
+	end := d.walk.Past()
 
 	if err != nil {
 		return end, false, err
 	}
 
-	err = d.nextFrame(ctx, source.NoLimit)
+	err = d.walk.Next(ctx, source.NoLimit)
 
 	// The decoder stays before a frame whose number goes back. It takes one whose number goes up.
-	if err != nil || d.block.HasFrame() {
+	if err != nil || d.walk.Block.HasFrame() {
 		return end, false, err
 	}
 
-	end.Sample = d.position.Next
+	end.Sample = d.walk.Position.Next
 
-	err = d.nextFrame(ctx, source.NoLimit)
+	err = d.walk.Next(ctx, source.NoLimit)
 
-	if err != nil || d.end != nil {
-		return end, d.end != nil, err
+	if err != nil || d.walk.End() != nil {
+		return end, d.walk.End() != nil, err
 	}
 
 	starts, err := d.starts(ctx, first, low, end.Sample)
@@ -155,10 +155,10 @@ func (d *Decoder) cross(ctx context.Context, first, low mark) (timeline.Place, b
 //
 // Returns:
 //   - int64: the offset in the file.
-func (d *Decoder) further(low mark, next int64, within span) int64 {
+func (d *Decoder) further(low timeline.Frame, next int64, within span) int64 {
 	if within.high <= within.last {
 		walk := int64(walkSize)
-		if d.source.Paged() {
+		if d.walk.Source.Paged() {
 			walk = pageWalk
 		}
 
@@ -170,15 +170,15 @@ func (d *Decoder) further(low mark, next int64, within span) int64 {
 	}
 
 	near, samples := low.Offset-within.first.Offset, low.Sample-within.first.Sample
-	if !d.position.Complete() {
-		near, samples = min(near, within.last-low.Offset), min(samples, d.position.Limit.Sample-low.Sample)
+	if !d.walk.Position.Complete() {
+		near, samples = min(near, within.last-low.Offset), min(samples, d.walk.Position.Limit.Sample-low.Sample)
 	}
 
-	if near <= walkSize || d.brief(samples, low.header.BlockSize) {
+	if near <= walkSize || d.brief(samples, low.Header.BlockSize) {
 		return next
 	}
 
-	return max(next, min(low.Offset+near/stride, within.last-d.largest))
+	return max(next, min(low.Offset+near/stride, within.last-d.walk.Largest()))
 }
 
 // most returns how many bytes the frames of a stretch of the audio take at the size of the largest one so far.
@@ -190,7 +190,7 @@ func (d *Decoder) further(low mark, next int64, within span) int64 {
 // Returns:
 //   - int64: the number of bytes.
 func (d *Decoder) most(samples int64, size int) int64 {
-	return samples / int64(size) * d.largest
+	return samples / int64(size) * d.walk.Largest()
 }
 
 // brief reports whether a stretch of the audio in an Ogg file is so short that the search checks every frame in it.
@@ -204,7 +204,7 @@ func (d *Decoder) most(samples int64, size int) int64 {
 // Returns:
 //   - bool: whether its frames take at most 32 KiB. It is false in a native file, where the bytes tell it.
 func (d *Decoder) brief(samples int64, size int) bool {
-	return d.source.Paged() && samples > 0 && d.most(samples, size) <= walkSize
+	return d.walk.Source.Paged() && samples > 0 && d.most(samples, size) <= walkSize
 }
 
 // hasty reports whether a jump between two frames of an Ogg file can have led over a place where the numbers go down.
@@ -221,9 +221,9 @@ func (d *Decoder) brief(samples int64, size int) bool {
 //   - bool: whether it can. It is false in a native file, and when the length in STREAMINFO ends with the part. It is
 //     also false where the numbers have gone past those at the end of the part. A jump over that place then leads to a
 //     lower one.
-func (d *Decoder) hasty(low, found mark, within span) bool {
-	left := d.position.Limit.Sample - found.Sample
-	if !d.source.Paged() || d.position.Complete() || left <= 0 {
+func (d *Decoder) hasty(low, found timeline.Frame, within span) bool {
+	left := d.walk.Position.Limit.Sample - found.Sample
+	if !d.walk.Source.Paged() || d.walk.Position.Complete() || left <= 0 {
 		return false
 	}
 
@@ -234,7 +234,7 @@ func (d *Decoder) hasty(low, found mark, within span) bool {
 
 	// Frames of the largest size so far can fill the jump, so it need not hold any others. One more frame makes up
 	// for the headers of the pages.
-	if found.Offset-low.Offset <= d.most(jump, low.header.BlockSize)+d.largest {
+	if found.Offset-low.Offset <= d.most(jump, low.Header.BlockSize)+d.walk.Largest() {
 		return false
 	}
 
@@ -243,7 +243,7 @@ func (d *Decoder) hasty(low, found mark, within span) bool {
 		return false
 	}
 
-	return sparse*density < max(low.Density(within.first), d.position.Limit.Density(found.Place))
+	return sparse*density < max(low.Density(within.first), d.walk.Position.Limit.Density(found.Place))
 }
 
 // look looks at a few frames for the end of the stream.
@@ -260,11 +260,11 @@ func (d *Decoder) hasty(low, found mark, within span) bool {
 //   - timeline.Place: the end of the frame before the last place where the numbers go down.
 //   - bool: whether the limit is the end of the stream. Otherwise only a look at every header can tell.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) look(ctx context.Context, first mark, last int64) (timeline.Place, bool, error) {
+func (d *Decoder) look(ctx context.Context, first timeline.Frame, last int64) (timeline.Place, bool, error) {
 	var end timeline.Place
 
 	// Each move to a frame forgets the waste of the failed frames before it, so the look needs a limit of its own.
-	d.source.AllowWork()
+	d.walk.Source.AllowWork()
 
 	for range maxStarts {
 		low, _, err := d.climb(ctx, first, span{first: first.Place, last: last, high: last + 1, density: 0})
@@ -290,10 +290,10 @@ func (d *Decoder) look(ctx context.Context, first mark, last int64) (timeline.Pl
 			return end, false, err
 		}
 
-		d.position.Limit, last = end, low.Offset
+		d.walk.Position.Limit, last = end, low.Offset
 
 		// No repeat comes before an end that the length in STREAMINFO confirms.
-		if d.position.Complete() {
+		if d.walk.Position.Complete() {
 			return end, true, nil
 		}
 	}
@@ -314,17 +314,17 @@ func (d *Decoder) look(ctx context.Context, first mark, last int64) (timeline.Pl
 // Returns:
 //   - bool: whether it is. Otherwise only a look at every header can tell.
 //   - error: a read or seek error.
-func (d *Decoder) concludes(first mark, last int64) (bool, error) {
-	if d.position.Total == 0 || d.position.Limit.Sample <= d.position.Total {
+func (d *Decoder) concludes(first timeline.Frame, last int64) (bool, error) {
+	if d.walk.Position.Total == 0 || d.walk.Position.Limit.Sample <= d.walk.Position.Total {
 		return true, nil
 	}
 
-	joined, err := d.source.ProveJoined(first.Place, last)
+	joined, err := d.walk.Source.ProveJoined(first.Place, last)
 	if err != nil || !joined {
 		return false, err
 	}
 
-	d.position.Total = 0
+	d.walk.Position.Total = 0
 
 	return true, nil
 }

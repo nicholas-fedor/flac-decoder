@@ -30,7 +30,7 @@ func (d *Decoder) compare(ctx context.Context, found *survey, row, before *stret
 
 	// Two streams can start with the same music, and stretches after such a start can go on with it. The two can have
 	// the same silence anywhere.
-	starts := row.first.header.Number == 0
+	starts := row.first.Header.Number == 0
 	proven := before.origin == 0 && found.within.Confirmed(row.end.Sample)
 	shared := shown == likenessSame && !proven && (starts || found.startsAgain())
 
@@ -70,18 +70,18 @@ func (d *Decoder) compareFirst(ctx context.Context, one, other *stretch) (likene
 		return likenessNone, err
 	}
 
-	shown, err := d.resemble(ctx, early.scope(&d.position.Scope), imprints)
-	if err != nil || shown != likenessNone || d.end != nil || d.here().Sample >= late.next {
+	shown, err := d.resemble(ctx, early.scope(&d.walk.Position.Scope), imprints)
+	if err != nil || shown != likenessNone || d.walk.End() != nil || d.walk.Here().Sample >= late.next {
 		return shown, err
 	}
 
 	// Damage can have taken all of those from the other one. Its next frames can still be in both.
-	imprints, err = d.record(ctx, early, d.here().Sample)
+	imprints, err = d.record(ctx, early, d.walk.Here().Sample)
 	if err != nil {
 		return likenessNone, err
 	}
 
-	shown, err = d.resemble(ctx, late.scope(&d.position.Scope), imprints)
+	shown, err = d.resemble(ctx, late.scope(&d.walk.Position.Scope), imprints)
 
 	// Foreign frames can have joined that one after the damage, so a difference proves nothing.
 	if shown == likenessOther {
@@ -107,7 +107,7 @@ func (d *Decoder) compareFirst(ctx context.Context, one, other *stretch) (likene
 func (d *Decoder) compareLast(ctx context.Context, one, other *stretch) (likeness, error) {
 	first, until := max(one.first.Sample, other.first.Sample), min(one.next, other.next)
 
-	for back := maxCompared * other.step.Unit(other.last.header); !d.source.Work.Spent(); back *= 2 {
+	for back := maxCompared * other.step.Unit(other.last.Header); !d.walk.Source.Work.Spent(); back *= 2 {
 		sample := max(until-back, first)
 
 		imprints, err := d.record(ctx, other, sample)
@@ -115,7 +115,7 @@ func (d *Decoder) compareLast(ctx context.Context, one, other *stretch) (likenes
 			return likenessNone, err
 		}
 
-		shown, err := d.resemble(ctx, one.scope(&d.position.Scope), imprints)
+		shown, err := d.resemble(ctx, one.scope(&d.walk.Position.Scope), imprints)
 		if err != nil || shown != likenessNone || sample == first {
 			return shown, err
 		}
@@ -129,7 +129,7 @@ func (d *Decoder) compareLast(ctx context.Context, one, other *stretch) (likenes
 // Returns:
 //   - imprint: that one.
 func (d *Decoder) imprint() imprint {
-	return imprint{header: d.position.Last, crc: d.block.Checksum(), silent: d.block.Silent()}
+	return imprint{header: d.walk.Position.Last, crc: d.walk.Block.Checksum(), silent: d.walk.Block.Silent()}
 }
 
 // match compares the frames of a stretch with those that earlier ones have with the same numbers.
@@ -162,7 +162,7 @@ func (d *Decoder) match(ctx context.Context, found *survey, at int) ([]likeness,
 			continue
 		case !next.meets(other):
 			continue
-		case found.compared == maxComparisons, d.source.Work.Spent():
+		case found.compared == maxComparisons, d.walk.Source.Work.Spent():
 			found.stretches, found.crowded = found.stretches[:at], true
 
 			return shown, nil
@@ -193,23 +193,23 @@ func (d *Decoder) match(ctx context.Context, found *survey, at int) ([]likeness,
 //   - []imprint: those of the first eight whole frames from there on.
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) record(ctx context.Context, row *stretch, sample int64) ([]imprint, error) {
-	err := d.enter(ctx, row.scope(&d.position.Scope), sample)
+	err := d.walk.Enter(ctx, row.scope(&d.walk.Position.Scope), sample)
 	if err != nil {
 		return nil, err
 	}
 
-	_, err = d.reach(ctx, sample)
+	_, err = d.walk.Reach(ctx, sample)
 
 	imprints := make([]imprint, 0, maxCompared)
 
-	for err == nil && d.end == nil {
+	for err == nil && d.walk.End() == nil {
 		imprints = append(imprints, d.imprint())
 		if len(imprints) == maxCompared {
 			break
 		}
 
 		// No whole frame comes after the limit, and what does come can be long.
-		err = d.nextFrame(ctx, d.position.Limit.Offset)
+		err = d.walk.Next(ctx, d.walk.Position.Limit.Offset)
 	}
 
 	return imprints, err
@@ -257,13 +257,13 @@ func (d *Decoder) resemble(ctx context.Context, within timeline.Scope, imprints 
 		sample := wanted.header.FirstSample(int(within.Found))
 
 		if at == 0 {
-			err := d.enter(ctx, within, sample)
+			err := d.walk.Enter(ctx, within, sample)
 			if err != nil {
 				return shown, err
 			}
 		}
 
-		found, err := d.reach(ctx, sample)
+		found, err := d.walk.Reach(ctx, sample)
 
 		switch {
 		case err != nil:

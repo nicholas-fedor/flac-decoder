@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
-	"github.com/nicholas-fedor/flac-decoder/internal/source"
 )
 
 // TestWorkUnknownSize checks a seek between foreign frames in a file that gives a size far above its own. The limit of
@@ -32,38 +31,8 @@ func TestWorkUnknownSize(t *testing.T) {
 		require.NoError(t, err)
 
 		requireAt(t, decoder, made, 266*partBlock+9, "")
-		assert.False(t, decoder.source.Work.Spent(), "size %d", size)
-		assert.Equal(t, file.Size(), decoder.source.Size(), "size %d", size)
-	}
-}
-
-// TestWorkFailed checks that only the bytes at hand count for a frame that fails. The frame before it is long. Each
-// byte counts once more when the search passes over it, and so do the samples that the header gives.
-func TestWorkFailed(t *testing.T) {
-	t.Parallel()
-
-	const samples = 65535
-
-	// Without STREAMINFO, nothing gives the bit depth of these.
-	bare := flactest.LongHeader(1)
-	bare.BitDepth = 0
-
-	for name, tt := range map[string]struct {
-		failed []byte
-		count  int
-	}{
-		"no bit depth": {bytes.Repeat(bare.Bytes(), 10), 10},
-		"cut":          {append(falseHeader(1), 1, 1, 1), 1},
-	} {
-		file := slices.Concat(flactest.Noise(217, 2, 4000, 16).Frame(0), tt.failed)
-
-		decoder, err := OpenStream(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err)
-
-		before := decoder.source.Work.Done
-
-		require.NoError(t, decoder.nextFrame(t.Context(), source.NoLimit))
-		assert.Equal(t, int64(tt.count*samples+2*len(tt.failed)), decoder.source.Work.Done-before, name)
+		assert.False(t, decoder.walk.Source.Work.Spent(), "size %d", size)
+		assert.Equal(t, file.Size(), decoder.walk.Source.Size(), "size %d", size)
 	}
 }
 
@@ -142,7 +111,7 @@ func TestLenLongVideo(t *testing.T) {
 	const size, repeats = 80, 110
 
 	made := flactest.FixedRecording(216, 2, 300, size).Frames
-	hole := slices.Concat(falseHeader(5), slices.Concat(made[5:7]...))
+	hole := slices.Concat(flactest.LongStart(5), slices.Concat(made[5:7]...))
 	audio := slices.Concat(made[:5], [][]byte{hole}, made[7:20], slices.Repeat(made[5:6], repeats))
 	video := bytes.Repeat(flactest.OggPacket(flactest.OtherSerial, 0, strings.Repeat("o", 65_025)), 70)
 
@@ -199,7 +168,7 @@ func TestLenFalseHeaders(t *testing.T) {
 	hidden := make([][]byte, 0, len(made))
 
 	for number, each := range made {
-		hidden = append(hidden, append(falseHeader(uint64(number)), each...))
+		hidden = append(hidden, append(flactest.LongStart(uint64(number)), each...))
 	}
 
 	// The last false frame needs these bytes. Each of them can be the type of a channel too.
@@ -218,7 +187,7 @@ func TestLenFalseHeaders(t *testing.T) {
 			decoder, err := Open(t.Context(), io.NewSectionReader(bytes.NewReader(file), 0, claimed))
 			require.NoError(t, err)
 
-			assert.Less(t, decoder.source.Work.Done, most, "%s, with a size of %d", name, claimed)
+			assert.Less(t, decoder.walk.Source.Work.Done, most, "%s, with a size of %d", name, claimed)
 		}
 	}
 }
@@ -263,24 +232,18 @@ func TestSeekLongVideo(t *testing.T) {
 	}
 
 	video := bytes.Repeat(flactest.OggPacket(flactest.OtherSerial, 0, strings.Repeat("o", 65_025)), 280)
-	alone := slices.Concat(film(func(int, int) int { return 0 }, 0, audio), video)
+	alone := slices.Concat(flactest.OggVideo(flactest.FixedInfo(partBlock, 0), func(int, int) int { return 0 }, audio), video)
 	next := slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.LaterSerial}.Pages(flactest.FixedInfo(partBlock, 0), audio[:10]...)...)
 
 	for name, file := range map[string][]byte{"alone": alone, "before another stream": slices.Concat(alone, next)} {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err)
-		require.Empty(t, decoder.parts, "Open has not met the foreign frames")
+		require.Empty(t, decoder.walk.Parts, "Open has not met the foreign frames")
 
 		for _, number := range []int64{266, 100, 700, 250} {
 			requireAt(t, decoder, made, number*partBlock+9, name)
 		}
 
-		require.NotEmpty(t, decoder.parts, "a seek has")
+		require.NotEmpty(t, decoder.walk.Parts, "a seek has")
 	}
-}
-
-// falseHeader returns the header of the largest frame there can be, and the byte after it, which gives the type of the
-// first channel. The rest of the frame is missing.
-func falseHeader(number uint64) []byte {
-	return append(flactest.LongHeader(number).Bytes(), flactest.Verbatim<<1)
 }
