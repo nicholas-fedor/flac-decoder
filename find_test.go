@@ -36,14 +36,14 @@ type strays struct {
 }
 
 // parts returns the stream without foreign frames, and the frames of the file.
-func (s strays) parts() (*madeStream, [][]byte) {
-	made, foreign := fixedStream(158, 2, s.frames, partBlock), fixedStream(159, 2, s.from+s.long, s.block)
+func (s strays) parts() (*flactest.Recording, [][]byte) {
+	made, foreign := flactest.FixedRecording(158, 2, s.frames, partBlock), flactest.FixedRecording(159, 2, s.from+s.long, s.block)
 
-	return made, slices.Concat(made.frames[:s.at], foreign.frames[s.from:], made.frames[s.at+s.long:])
+	return made, slices.Concat(made.Frames[:s.at], foreign.Frames[s.from:], made.Frames[s.at+s.long:])
 }
 
 // requireAt checks that a seek leads to a sample of a stream and that Read gives it.
-func requireAt(t *testing.T, decoder *Decoder, made *madeStream, sample int64, message string) {
+func requireAt(t *testing.T, decoder *Decoder, made *flactest.Recording, sample int64, message string) {
 	t.Helper()
 
 	require.NoError(t, decoder.Seek(t.Context(), sample), message)
@@ -53,7 +53,7 @@ func requireAt(t *testing.T, decoder *Decoder, made *madeStream, sample int64, m
 
 	_, err := decoder.Read(got)
 	require.NoError(t, err, message)
-	require.Equal(t, made.samples[2*sample:2*sample+2], got, "%s: sample %d", message, sample)
+	require.Equal(t, made.Samples[2*sample:2*sample+2], got, "%s: sample %d", message, sample)
 }
 
 // TestSeekForeign checks that a seek finds the samples of the stream around foreign frames, whatever numbers and blocks
@@ -84,16 +84,16 @@ func TestSeekForeign(t *testing.T) {
 			made, audio := test.strays.parts()
 
 			for _, total := range []uint64{0, uint64(test.strays.frames * partBlock)} {
-				info := fixedInfo(partBlock, total)
+				info := flactest.FixedInfo(partBlock, total)
 
 				for _, file := range [][]byte{
 					slices.Concat(info, slices.Concat(audio...)),
-					slices.Concat(flactest.OggStream{Segments: 20, Serial: flacSerial}.Pages(info, audio...)...),
+					slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(info, audio...)...),
 				} {
 					decoder, err := Open(t.Context(), bytes.NewReader(file))
 					require.NoError(t, err)
 
-					for sample := int64(0); sample < int64(len(made.samples)/2); sample += 1597 {
+					for sample := int64(0); sample < int64(len(made.Samples)/2); sample += 1597 {
 						if at := int(sample / partBlock); at >= test.strays.at && at < test.strays.at+test.strays.long {
 							continue
 						}
@@ -114,7 +114,7 @@ func TestSeekForeign(t *testing.T) {
 
 					length, _ := decoder.Len()
 					require.NoError(t, decoder.Seek(t.Context(), length))
-					assert.Equal(t, int64(len(made.samples)/2), decoder.Position())
+					assert.Equal(t, int64(len(made.Samples)/2), decoder.Position())
 
 					_, err = decoder.Read(make([]int32, 2))
 					assert.Equal(t, io.EOF, err)
@@ -131,8 +131,8 @@ func TestSeekAfterRepeat(t *testing.T) {
 
 	const size = 500
 
-	made := fixedStream(49, 2, 20, size)
-	file := slices.Concat(made.part(0, 10), made.part(2, 4), made.from(10))
+	made := flactest.FixedRecording(49, 2, 20, size)
+	file := slices.Concat(made.Part(0, 10), made.Part(2, 4), made.From(10))
 
 	decoder, err := Open(t.Context(), bytes.NewReader(file))
 	require.NoError(t, err)
@@ -146,7 +146,7 @@ func TestSeekAfterRepeat(t *testing.T) {
 
 	_, samples, err := decodeGroups(decoder, size)
 	require.NoError(t, err)
-	assert.Equal(t, made.samples[2*5*size:2*6*size], samples)
+	assert.Equal(t, made.Samples[2*5*size:2*6*size], samples)
 	assert.Zero(t, decoder.Stats().Silenced)
 }
 
@@ -169,7 +169,7 @@ func TestSeekUnseen(t *testing.T) {
 			t.Parallel()
 
 			made, audio := test.strays.parts()
-			file := append(fixedInfo(partBlock, test.total), slices.Concat(audio...)...)
+			file := append(flactest.FixedInfo(partBlock, test.total), slices.Concat(audio...)...)
 
 			decoder, err := Open(t.Context(), bytes.NewReader(file))
 			require.NoError(t, err)
@@ -205,7 +205,7 @@ func TestSeekUnseenFailure(t *testing.T) {
 	t.Parallel()
 
 	made, audio := strays{1200, 200, 40, 1040, 80}.parts()
-	file := append(fixedInfo(partBlock, 0), slices.Concat(audio...)...)
+	file := append(flactest.FixedInfo(partBlock, 0), slices.Concat(audio...)...)
 	whole := &endingContext{Context: t.Context(), checks: math.MaxInt}
 
 	decoder, err := Open(t.Context(), bytes.NewReader(file))
@@ -230,7 +230,7 @@ func TestSeekUnseenFailure(t *testing.T) {
 
 		_, err = decoder.Read(got)
 		require.NoError(t, err)
-		require.Equal(t, made.samples[2*1003:2*1303], got)
+		require.Equal(t, made.Samples[2*1003:2*1303], got)
 		requireAt(t, decoder, made, 21280, "next seek")
 	}
 }
@@ -241,10 +241,10 @@ func TestSeekUnseenStream(t *testing.T) {
 	t.Parallel()
 
 	made, audio := strays{1200, 200, 40, 1040, 80}.parts()
-	other := fixedStream(162, 2, 3000, partBlock)
-	info := fixedInfo(partBlock, 0)
+	other := flactest.FixedRecording(162, 2, 3000, partBlock)
+	info := flactest.FixedInfo(partBlock, 0)
 
-	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(info, slices.Concat(audio...), fixedInfo(partBlock, 7), other.from(1300))))
+	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(info, slices.Concat(audio...), flactest.FixedInfo(partBlock, 7), other.From(1300))))
 	require.NoError(t, err)
 	require.Empty(t, decoder.parts, "Open has seen them")
 
@@ -269,7 +269,7 @@ func TestSeekCutForeign(t *testing.T) {
 
 	made, audio := strays{1200, 200, 40, 0, 80}.parts()
 
-	decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(partBlock, 5000*partBlock), slices.Concat(audio...)...)))
+	decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, 5000*partBlock), slices.Concat(audio...)...)))
 	require.NoError(t, err)
 
 	length, _ := decoder.Len()
@@ -288,13 +288,13 @@ func TestSeekCutForeign(t *testing.T) {
 func TestSeekPastGap(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(163, 2, 3000, partBlock)
+	made := flactest.FixedRecording(163, 2, 3000, partBlock)
 
 	for name, start := range map[string][]byte{
-		"a gap":    slices.Concat(made.part(0, 900), made.from(1000)),
-		"a repeat": slices.Concat(made.part(0, 900), made.from(880)),
+		"a gap":    slices.Concat(made.Part(0, 900), made.From(1000)),
+		"a repeat": slices.Concat(made.Part(0, 900), made.From(880)),
 	} {
-		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(partBlock, 0), start...)))
+		decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, 0), start...)))
 		require.NoError(t, err)
 		require.Empty(t, decoder.parts, "Open has seen it")
 		require.NoError(t, decoder.Seek(t.Context(), 890*partBlock))
@@ -314,36 +314,36 @@ func TestSeekPastGap(t *testing.T) {
 func TestSeekWhole(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(160, 2, 1200, partBlock)
+	made := flactest.FixedRecording(160, 2, 1200, partBlock)
 
-	harmed := slices.Clone(made.frames)
+	harmed := slices.Clone(made.Frames)
 	for at := 7; at < len(harmed); at += 30 {
-		harmed[at], harmed[at+1] = damaged(harmed[at]), damaged(harmed[at+1])
+		harmed[at], harmed[at+1] = flactest.Damaged(harmed[at]), flactest.Damaged(harmed[at+1])
 	}
 
 	// The frames that are lost here are far smaller than the one before them or the one after them.
-	quiet := slices.Clone(made.frames)
+	quiet := slices.Clone(made.Frames)
 	for at := 400; at < 600; at++ {
-		quiet[at] = tiny(uint64(at), partBlock)
+		quiet[at] = flactest.Silence(2, partBlock).ConstantFrame(uint64(at))
 		if at < 410 || at >= 590 {
-			quiet[at] = damaged(quiet[at])
+			quiet[at] = flactest.Damaged(quiet[at])
 		}
 	}
 
-	info, mono := fixedInfo(partBlock, 0), fixedStream(166, 1, 610, partBlock).from(600)
+	info, mono := flactest.FixedInfo(partBlock, 0), flactest.FixedRecording(166, 1, 610, partBlock).From(600)
 
 	for name, file := range map[string][]byte{
-		"whole":                       append(slices.Clone(info), made.from(0)...),
+		"whole":                       append(slices.Clone(info), made.From(0)...),
 		"damaged":                     append(slices.Clone(info), slices.Concat(harmed...)...),
 		"damaged where it is quiet":   append(slices.Clone(info), slices.Concat(quiet...)...),
-		"a short last one":            slices.Concat(info, made.from(0), noise(161, 2, 30, 16).frame(1200)),
-		"one frame lacking":           slices.Concat(info, made.part(0, 600), made.from(601)),
-		"variable":                    append(streamInfo(44100, 2, 16), variableStream(true).from(0)...),
-		"variable, wrongly described": append(slices.Clone(info), variableStream(true).from(0)...),
-		"old variable":                append(streamInfo(44100, 2, 16), variableStream(false).from(0)...),
-		"joined midway":               made.from(300),
-		"another stream":              slices.Concat(info, made.from(0), info, fixedStream(162, 2, 1200, partBlock).from(0)),
-		"another format inside":       slices.Concat(info, made.part(0, 600), mono, made.from(610)),
+		"a short last one":            slices.Concat(info, made.From(0), flactest.Noise(161, 2, 30, 16).Frame(1200)),
+		"one frame lacking":           slices.Concat(info, made.Part(0, 600), made.From(601)),
+		"variable":                    append(flactest.VariableInfo(44100, 2, 16), flactest.VariableRecording(true).From(0)...),
+		"variable, wrongly described": append(slices.Clone(info), flactest.VariableRecording(true).From(0)...),
+		"old variable":                append(flactest.VariableInfo(44100, 2, 16), flactest.VariableRecording(false).From(0)...),
+		"joined midway":               made.From(300),
+		"another stream":              slices.Concat(info, made.From(0), info, flactest.FixedRecording(162, 2, 1200, partBlock).From(0)),
+		"another format inside":       slices.Concat(info, made.Part(0, 600), mono, made.From(610)),
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err)
@@ -367,14 +367,14 @@ func TestSeekManyStretches(t *testing.T) {
 
 	const frames = 1200
 
-	made, foreign := fixedStream(158, 2, frames, partBlock), fixedStream(159, 2, 2000, partBlock)
-	audio := slices.Clone(made.frames)
+	made, foreign := flactest.FixedRecording(158, 2, frames, partBlock), flactest.FixedRecording(159, 2, 2000, partBlock)
+	audio := slices.Clone(made.Frames)
 
 	for at := 100; at < frames-50; at += 50 {
-		copy(audio[at:at+4], foreign.frames[1300+at/50:])
+		copy(audio[at:at+4], foreign.Frames[1300+at/50:])
 	}
 
-	decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(partBlock, frames*partBlock), slices.Concat(audio...)...)))
+	decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, frames*partBlock), slices.Concat(audio...)...)))
 	require.NoError(t, err)
 
 	for at := range frames {
@@ -384,10 +384,10 @@ func TestSeekManyStretches(t *testing.T) {
 	}
 
 	// Open jumps over this part of the file. The last stretch that a seek tells apart there is foreign.
-	stray := foreign.frames[550:551]
-	audio = slices.Concat(made.frames[:500], stray, made.frames[500:600], slices.Repeat(stray, 125), made.frames[600:])
+	stray := foreign.Frames[550:551]
+	audio = slices.Concat(made.Frames[:500], stray, made.Frames[500:600], slices.Repeat(stray, 125), made.Frames[600:])
 
-	decoder, err = Open(t.Context(), bytes.NewReader(append(fixedInfo(partBlock, frames*partBlock), slices.Concat(audio...)...)))
+	decoder, err = Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, frames*partBlock), slices.Concat(audio...)...)))
 	require.NoError(t, err)
 	require.Empty(t, decoder.parts)
 	requireAt(t, decoder, made, 601*partBlock, "after the foreign frames")

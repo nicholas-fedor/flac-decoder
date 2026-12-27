@@ -5,6 +5,7 @@ package flactest
 
 import (
 	"encoding/binary"
+	"math"
 	"slices"
 )
 
@@ -82,6 +83,14 @@ const Marker = "fLaC"
 // Placeholder is the sample of a placeholder seek point.
 const Placeholder = 0xffffffffffffffff
 
+// Block sizes in STREAMINFO.
+const (
+	// lowestBlockSize is the lowest one that the format allows.
+	lowestBlockSize = 16
+	// embeddedSize is the one of a stream that holds other data.
+	embeddedSize = 64
+)
+
 // Fields of a block header and of the 64 bits that describe the format in STREAMINFO.
 const (
 	// lastShift is the shift of the last-block flag.
@@ -107,6 +116,77 @@ const (
 	// synchsafeSize is the number of bytes in a synchsafe integer.
 	synchsafeSize = 4
 )
+
+// Embedded builds the start of a stereo stream that holds other data in an application block. A padding block comes
+// after it. The block size is 64 samples, and STREAMINFO has no length.
+//
+// Parameters:
+//   - data: the data.
+//   - padding: the body of the padding block.
+//
+// Returns:
+//   - []byte: the marker and the blocks.
+func Embedded(data, padding []byte) []byte {
+	return FixedInfo(embeddedSize, 0, Block{Type: TypeApplication, Body: append([]byte("test"), data...), Last: false},
+		Block{Type: TypePadding, Body: padding, Last: false})
+}
+
+// FixedInfo builds the start of a 16-bit stereo stream at 44.1 kHz whose frames have the same size.
+//
+// Parameters:
+//   - blockSize: the number of samples in each channel of a frame.
+//   - samples: the number of samples of the stream, or 0 when it is unknown.
+//   - more: the blocks after STREAMINFO.
+//
+// Returns:
+//   - []byte: the marker and the blocks.
+func FixedInfo(blockSize uint16, samples uint64, more ...Block) []byte {
+	info := Block{Type: TypeStreamInfo, Last: false, Body: StreamInfo{
+		Samples: samples, MinFrameSize: 0, MaxFrameSize: 0, SampleRate: usualSampleRate, MinBlockSize: blockSize,
+		MaxBlockSize: blockSize, Channels: stereoChannels - 1, BitDepth: usualBitDepth - 1, MD5: [16]byte{},
+	}.Bytes()}
+
+	return Stream(append([]Block{info}, more...)...)
+}
+
+// SeekTable builds the block that holds a seek table.
+//
+// Parameters:
+//   - points: the seek points.
+//
+// Returns:
+//   - Block: the block.
+func SeekTable(points ...SeekPoint) Block {
+	var body []byte
+
+	for _, point := range points {
+		body = append(body, point.Bytes()...)
+	}
+
+	return Block{Type: TypeSeekTable, Body: body, Last: false}
+}
+
+// VariableInfo builds the start of a stream whose block size can change. STREAMINFO has no length.
+//
+// Parameters:
+//   - sampleRate: the sample rate in Hz.
+//   - channels: the number of channels.
+//   - bitDepth: the number of bits in a sample.
+//   - more: the blocks after STREAMINFO.
+//
+// Returns:
+//   - []byte: the marker and the blocks.
+func VariableInfo(sampleRate uint32, channels, bitDepth int, more ...Block) []byte {
+	fields := StreamInfo{
+		Samples: 0, MinFrameSize: 0, MaxFrameSize: 0, SampleRate: sampleRate, MinBlockSize: lowestBlockSize,
+		MaxBlockSize: math.MaxUint16, Channels: byte(channels - 1), //nolint:gosec // At most 8 channels.
+		BitDepth: byte(bitDepth - 1), MD5: [16]byte{}, //nolint:gosec // At most 32 bits.
+	}
+
+	info := Block{Type: TypeStreamInfo, Last: false, Body: fields.Bytes()}
+
+	return Stream(append([]Block{info}, more...)...)
+}
 
 // Stream builds the start of a stream, from its marker to its last metadata block.
 //

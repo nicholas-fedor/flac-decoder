@@ -78,3 +78,14 @@ func TestOggPacket(t *testing.T) {
 		assert.Equal(t, page.Bytes(), OggPacket(7, OggFirst, packet), "%d bytes", size)
 	}
 }
+
+// TestOggDecoy checks that the page holds a whole frame, which does not start where the packet does.
+func TestOggDecoy(t *testing.T) {
+	t.Parallel()
+
+	page := OggDecoy(OggFirst)
+
+	assert.Equal(t, OggPacket(OtherSerial, OggFirst, string(page[28:])), page)
+	assert.Zero(t, page[28])
+	assert.Zero(t, CRC16(page[29:]))
+}

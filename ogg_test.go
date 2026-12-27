@@ -19,31 +19,16 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
-// Numbers of the streams in the Ogg files of these tests.
-const (
-	// flacSerial is the number of the FLAC stream.
-	flacSerial = 7
-	// otherSerial is the number of a stream of something else.
-	otherSerial = 8
-	// laterSerial is the number of the FLAC stream that starts after the first one.
-	laterSerial = 9
-)
-
-// otherPage returns a page of a stream of something else, which holds a whole frame after its first byte.
-func otherPage(flags byte) []byte {
-	return flactest.OggPacket(otherSerial, flags, "\x00"+string(noise(1, 2, 16, 16).frame(3)))
-}
-
 // TestOgg checks that a stream decodes in Ogg as it does without, whatever the size of the pages, and that seeks
 // lead to the same samples. The seek table that it has is wrong for an Ogg file.
 func TestOgg(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(200, 2, 60, seekBlock)
-	head := seekTable(flactest.SeekPoint{
-		Sample: 30 * seekBlock, Offset: uint64(len(made.part(0, 30))), BlockSize: seekBlock,
-	})
-	native := openBoth(t, append(slices.Clone(head), made.from(0)...))
+	made := flactest.FixedRecording(200, 2, 60, seekBlock)
+	head := flactest.FixedInfo(seekBlock, 0, flactest.SeekTable(flactest.SeekPoint{
+		Sample: 30 * seekBlock, Offset: uint64(len(made.Part(0, 30))), BlockSize: seekBlock,
+	}))
+	native := openBoth(t, append(slices.Clone(head), made.From(0)...))
 	want := []outcome{play(t, native[0]), play(t, native[1])}
 
 	assert.Len(t, native[1].seekTable, 1)
@@ -52,7 +37,7 @@ func TestOgg(t *testing.T) {
 		t.Run(fmt.Sprintf("%d segments", segments), func(t *testing.T) {
 			t.Parallel()
 
-			file := slices.Concat(flactest.OggStream{Segments: segments, Serial: flacSerial}.Pages(head, made.frames...)...)
+			file := slices.Concat(flactest.OggStream{Segments: segments, Serial: flactest.FLACSerial}.Pages(head, made.Frames...)...)
 
 			decoders := openBoth(t, file)
 			for at, decoder := range decoders {
@@ -87,15 +72,15 @@ func TestOgg(t *testing.T) {
 func TestOggDamage(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(201, 2, 30, seekBlock)
-	head := fixedInfo(seekBlock, 30*seekBlock)
-	native := append(slices.Clone(head), made.from(0)...)
+	made := flactest.FixedRecording(201, 2, 30, seekBlock)
+	head := flactest.FixedInfo(seekBlock, 30*seekBlock)
+	native := append(slices.Clone(head), made.From(0)...)
 
 	for _, segments := range []int{1, 4, 60} {
 		t.Run(fmt.Sprintf("%d segments", segments), func(t *testing.T) {
 			t.Parallel()
 
-			pages := flactest.OggStream{Segments: segments, Serial: flacSerial}.Pages(head, made.frames...)
+			pages := flactest.OggStream{Segments: segments, Serial: flactest.FLACSerial}.Pages(head, made.Frames...)
 			places := flactest.OggPlaces(pages)
 			require.Len(t, places, len(native))
 
@@ -132,10 +117,10 @@ func TestOggDamage(t *testing.T) {
 func TestOggDamagedMetadata(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(205, 2, 6, 100)
+	made := flactest.FixedRecording(205, 2, 6, 100)
 	comment := flactest.VorbisComment{Vendor: "vendor", Fields: []string{"TITLE=Noise"}}.Bytes()
-	pages := flactest.OggStream{Segments: 1, Serial: flacSerial}.Pages(fixedInfo(100, 0,
-		flactest.Block{Type: flactest.TypeVorbisComment, Last: true, Body: comment}), made.frames...)
+	pages := flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(100, 0,
+		flactest.Block{Type: flactest.TypeVorbisComment, Last: true, Body: comment}), made.Frames...)
 	whole := slices.Concat(pages...)
 
 	for at := range len(pages[0]) + len(pages[1]) {
@@ -144,7 +129,7 @@ func TestOggDamagedMetadata(t *testing.T) {
 			file[at] ^= change
 
 			for _, decoder := range openBoth(t, file) {
-				assert.True(t, slices.Equal(made.samples, play(t, decoder).samples), "byte %d changed by %#x", at, change)
+				assert.True(t, slices.Equal(made.Samples, play(t, decoder).samples), "byte %d changed by %#x", at, change)
 			}
 		}
 	}
@@ -158,10 +143,10 @@ func TestOggJoined(t *testing.T) {
 
 	const size = 100
 
-	made := fixedStream(206, 2, 12, size)
-	head := fixedInfo(size, 0)
-	native := append(slices.Clone(head), made.from(0)...)
-	pages := flactest.OggStream{Segments: 3, Serial: flacSerial}.Pages(head, made.frames...)
+	made := flactest.FixedRecording(206, 2, 12, size)
+	head := flactest.FixedInfo(size, 0)
+	native := append(slices.Clone(head), made.From(0)...)
+	pages := flactest.OggStream{Segments: 3, Serial: flactest.FLACSerial}.Pages(head, made.Frames...)
 	places := flactest.OggPlaces(pages)
 	whole := slices.Concat(pages...)
 
@@ -199,28 +184,28 @@ func TestOggStreams(t *testing.T) {
 
 	const size = 80
 
-	first, later := fixedStream(202, 2, 40, size), fixedStream(203, 2, 30, size)
-	head := fixedInfo(size, 0)
-	pages := flactest.OggStream{Segments: 3, Serial: flacSerial}.Pages(head, first.frames...)
-	next := flactest.OggStream{Segments: 3, Serial: laterSerial}.Pages(head, later.frames...)
-	other := [][]byte{otherPage(flactest.OggFirst), otherPage(0), otherPage(0)}
-	native := func(made *madeStream) [][]byte { return [][]byte{head, made.from(0)} }
+	first, later := flactest.FixedRecording(202, 2, 40, size), flactest.FixedRecording(203, 2, 30, size)
+	head := flactest.FixedInfo(size, 0)
+	pages := flactest.OggStream{Segments: 3, Serial: flactest.FLACSerial}.Pages(head, first.Frames...)
+	next := flactest.OggStream{Segments: 3, Serial: flactest.LaterSerial}.Pages(head, later.Frames...)
+	other := [][]byte{flactest.OggDecoy(flactest.OggFirst), flactest.OggDecoy(0), flactest.OggDecoy(0)}
+	native := func(made *flactest.Recording) [][]byte { return [][]byte{head, made.From(0)} }
 
 	mixed := append(make([][]byte, 0, 2*len(pages)), other[0], pages[0])
 	for _, page := range pages[1:] {
 		mixed = append(mixed, page, other[1])
 	}
 
-	both := slices.Concat(first.samples, later.samples)
+	both := slices.Concat(first.Samples, later.Samples)
 
 	for name, tt := range map[string]struct {
 		pages [][]byte
 		want  []int32
 	}{
-		"side by side":             {mixed, first.samples},
-		"after a tag":              {append([][]byte{flactest.ID3v2{Body: 50, Footer: false}.Bytes()}, pages...), first.samples},
-		"after another stream":     {slices.Concat(other, pages), first.samples},
-		"before another stream":    {slices.Concat(pages, other), first.samples},
+		"side by side":             {mixed, first.Samples},
+		"after a tag":              {append([][]byte{flactest.ID3v2{Body: 50, Footer: false}.Bytes()}, pages...), first.Samples},
+		"after another stream":     {slices.Concat(other, pages), first.Samples},
+		"before another stream":    {slices.Concat(pages, other), first.Samples},
 		"one after the other":      {slices.Concat(pages, next), both},
 		"mixed, then one after it": {slices.Concat(mixed, next), both},
 		"with another in between":  {slices.Concat(pages, other, next), both},
@@ -231,7 +216,7 @@ func TestOggStreams(t *testing.T) {
 			t.Parallel()
 
 			file := slices.Concat(tt.pages...)
-			length := int64(len(first.samples) / 2)
+			length := int64(len(first.Samples) / 2)
 
 			decoders := openBoth(t, file)
 			for _, decoder := range decoders {
@@ -251,7 +236,7 @@ func TestOggStreams(t *testing.T) {
 		})
 	}
 
-	_, err := Open(t.Context(), bytes.NewReader(append(otherPage(flactest.OggFirst), strings.Repeat("vorbis", 100)...)))
+	_, err := Open(t.Context(), bytes.NewReader(append(flactest.OggDecoy(flactest.OggFirst), strings.Repeat("vorbis", 100)...)))
 	require.ErrorIs(t, err, ErrNoStream)
 }
 
@@ -262,8 +247,8 @@ func TestOggLen(t *testing.T) {
 
 	const size = 80
 
-	head, last := fixedInfo(size, 0), fixedStream(212, 2, 500, size)
-	third := flactest.OggStream{Segments: 3, Serial: otherSerial}.Pages(head, last.frames[300:]...)
+	head, last := flactest.FixedInfo(size, 0), flactest.FixedRecording(212, 2, 500, size)
+	third := flactest.OggStream{Segments: 3, Serial: flactest.OtherSerial}.Pages(head, last.Frames[300:]...)
 
 	for name, tt := range map[string]struct {
 		before  [][]byte
@@ -274,13 +259,13 @@ func TestOggLen(t *testing.T) {
 		"with numbers that go on":        {nil, 2, 3},
 		"with numbers that go down to 5": {nil, 400, 5},
 		"after a link with no frames": {
-			flactest.OggStream{Segments: 3, Serial: otherSerial}.Pages(head, make([]byte, 300)), 40, 0,
+			flactest.OggStream{Segments: 3, Serial: flactest.OtherSerial}.Pages(head, make([]byte, 300)), 40, 0,
 		},
 	} {
-		first := fixedStream(211, 2, tt.frames, size)
+		first := flactest.FixedRecording(211, 2, tt.frames, size)
 		decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(slices.Concat(
-			tt.before, flactest.OggStream{Segments: 3, Serial: flacSerial}.Pages(head, first.frames...),
-			flactest.OggStream{Segments: 3, Serial: laterSerial}.Pages(head, last.frames[tt.missing:]...), third,
+			tt.before, flactest.OggStream{Segments: 3, Serial: flactest.FLACSerial}.Pages(head, first.Frames...),
+			flactest.OggStream{Segments: 3, Serial: flactest.LaterSerial}.Pages(head, last.Frames[tt.missing:]...), third,
 		)...)))
 		require.NoError(t, err, name)
 
@@ -291,8 +276,8 @@ func TestOggLen(t *testing.T) {
 			require.NoError(t, decoder.Seek(t.Context(), sample), name)
 
 			got := play(t, decoder).samples
-			assert.True(t, slices.Equal(first.samples[2*sample:], got[:len(first.samples)-2*int(sample)]), name)
-			assert.True(t, slices.Equal(last.samples[2*300*size:], got[len(got)-2*200*size:]), name)
+			assert.True(t, slices.Equal(first.Samples[2*sample:], got[:len(first.Samples)-2*int(sample)]), name)
+			assert.True(t, slices.Equal(last.Samples[2*300*size:], got[len(got)-2*200*size:]), name)
 		}
 	}
 }
@@ -306,9 +291,9 @@ func TestOggLinkDamage(t *testing.T) {
 	const size = 80
 
 	for _, frames := range []int{3, 400} {
-		first, later := fixedStream(215, 2, frames, size), fixedStream(216, 2, 300, size)
-		pages := flactest.OggStream{Segments: 6, Serial: flacSerial}.Pages(fixedInfo(size, 0), first.frames...)
-		next := flactest.OggStream{Segments: 6, Serial: laterSerial}.Pages(fixedInfo(size, 0), later.frames...)
+		first, later := flactest.FixedRecording(215, 2, frames, size), flactest.FixedRecording(216, 2, 300, size)
+		pages := flactest.OggStream{Segments: 6, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(size, 0), first.Frames...)
+		next := flactest.OggStream{Segments: 6, Serial: flactest.LaterSerial}.Pages(flactest.FixedInfo(size, 0), later.Frames...)
 
 		for damage := range 1 << 6 {
 			if frames == 3 && damage&0b11001 == 0b11001 {
@@ -321,7 +306,7 @@ func TestOggLinkDamage(t *testing.T) {
 
 			for at, decoder := range openBoth(t, slices.Concat(slices.Concat(pages, next)...)) {
 				got := play(t, decoder)
-				assert.True(t, slices.Equal(slices.Concat(first.samples, later.samples), got.samples), "damage %#b", damage)
+				assert.True(t, slices.Equal(slices.Concat(first.Samples, later.Samples), got.samples), "damage %#b", damage)
 				assert.Equal(t, int64(at*frames*size), got.length, "damage %#b", damage)
 			}
 		}
@@ -333,10 +318,10 @@ func TestOggLinkDamage(t *testing.T) {
 func TestOggLinkBoundary(t *testing.T) {
 	t.Parallel()
 
-	first, later := fixedStream(301, 2, 60, 80), fixedStream(302, 2, 60, 80)
-	head := fixedInfo(80, 0, flactest.Block{Type: flactest.TypePadding, Last: true, Body: []byte{0}})
-	pages := slices.Concat(flactest.OggStream{Segments: 6, Serial: flacSerial}.Pages(head, first.frames...)...)
-	next := slices.Concat(flactest.OggStream{Segments: 6, Serial: laterSerial}.Pages(head, later.frames...)...)
+	first, later := flactest.FixedRecording(301, 2, 60, 80), flactest.FixedRecording(302, 2, 60, 80)
+	head := flactest.FixedInfo(80, 0, flactest.Block{Type: flactest.TypePadding, Last: true, Body: []byte{0}})
+	pages := slices.Concat(flactest.OggStream{Segments: 6, Serial: flactest.FLACSerial}.Pages(head, first.Frames...)...)
+	next := slices.Concat(flactest.OggStream{Segments: 6, Serial: flactest.LaterSerial}.Pages(head, later.Frames...)...)
 	file := slices.Concat(pages, next)
 
 	clear(file[len(pages)-20 : len(pages)+20])
@@ -345,7 +330,7 @@ func TestOggLinkBoundary(t *testing.T) {
 		got := play(t, decoder)
 		assert.Equal(t, int64(at*60*80), got.length)
 		assert.Equal(t, int64(2*60-1), got.stats.Frames)
-		assert.True(t, slices.Equal(later.samples, got.samples[len(got.samples)-len(later.samples):]))
+		assert.True(t, slices.Equal(later.Samples, got.samples[len(got.samples)-len(later.Samples):]))
 	}
 }
 
@@ -353,7 +338,7 @@ func TestOggLinkBoundary(t *testing.T) {
 func TestOggLenRepeat(t *testing.T) {
 	t.Parallel()
 
-	pages := flactest.OggStream{Segments: 3, Serial: flacSerial}.Pages(fixedInfo(80, 0), fixedStream(214, 2, 40, 80).frames...)
+	pages := flactest.OggStream{Segments: 3, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(80, 0), flactest.FixedRecording(214, 2, 40, 80).Frames...)
 
 	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(slices.Concat(pages[:9], pages[1:])...)))
 	require.NoError(t, err)
@@ -366,34 +351,34 @@ func TestOggLenRepeat(t *testing.T) {
 func TestOggErrors(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(204, 2, 20, 100)
-	pages := slices.Concat(flactest.OggStream{Segments: 5, Serial: flacSerial}.Pages(fixedInfo(100, 0), made.frames...)...)
+	made := flactest.FixedRecording(204, 2, 20, 100)
+	pages := slices.Concat(flactest.OggStream{Segments: 5, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(100, 0), made.Frames...)...)
 	target := int64(1505)
 
 	for limit := range 40 {
 		for _, seeks := range []bool{false, true} {
-			file := &brittleFile{Reader: bytes.NewReader(pages), reads: math.MaxInt, seeks: math.MaxInt}
+			file := &flactest.BrittleFile{Reader: bytes.NewReader(pages), Reads: math.MaxInt, Seeks: math.MaxInt}
 
 			decoder, err := Open(t.Context(), file)
 			require.NoError(t, err)
 
 			if seeks {
-				file.seeks = limit
+				file.Seeks = limit
 			} else {
-				file.reads = limit
+				file.Reads = limit
 			}
 
 			err = decoder.Seek(t.Context(), target)
 			if err != nil {
-				require.ErrorIs(t, err, errBroken)
+				require.ErrorIs(t, err, flactest.ErrBroken)
 				assert.Zero(t, decoder.Position())
 			}
 
-			file.reads, file.seeks = math.MaxInt, math.MaxInt
+			file.Reads, file.Seeks = math.MaxInt, math.MaxInt
 
 			from := decoder.Position()
 
-			assert.Equal(t, made.samples[2*from:], play(t, decoder).samples)
+			assert.Equal(t, made.Samples[2*from:], play(t, decoder).samples)
 		}
 	}
 }

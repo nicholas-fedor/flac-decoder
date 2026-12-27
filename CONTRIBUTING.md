@@ -74,7 +74,7 @@ The public packages are `flac` at the root, [frame](frame) and [metadata](metada
 | [internal/bits](internal/bits) | Reads numbers and Rice codes from the bits of a frame |
 | [internal/subframe](internal/subframe) | Decodes the subframe of a channel into its samples |
 | [internal/conformance](internal/conformance) | Proves the decoder against the FLAC decoder testbench, with the command that fetches it in `internal/conformance/fetch` |
-| [internal/flactest](internal/flactest) | Builds bitstreams for tests, from its own field definitions |
+| [internal/flactest](internal/flactest) | Builds bitstreams for tests from its own field definitions, and gives readers that fail |
 
 ## Decoder Rules
 

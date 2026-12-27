@@ -16,6 +16,28 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
 )
 
+// quietStream returns a stereo stream of 16-bit noise that starts with silence.
+//
+// Parameters:
+//   - seed: the seed of the noise.
+//   - silent: the number of silent frames.
+//   - frames: the number of all frames.
+//   - size: the number of samples in each channel of a frame.
+//
+// Returns:
+//   - *flactest.Recording: the stream.
+func quietStream(seed uint64, silent, frames, size int) *flactest.Recording {
+	made := flactest.FixedRecording(seed, 2, frames, size)
+
+	clear(made.Samples[:2*silent*size])
+
+	for number := range silent {
+		made.Frames[number] = flactest.Silence(2, size).Frame(uint64(number))
+	}
+
+	return made
+}
+
 // TestLenManyStreams checks a file of many short streams, in which a repeated look at a few frames finds them one by
 // one. Zeros after each frame give the streams a size at which each look finds a later start than the first one.
 func TestLenManyStreams(t *testing.T) {
@@ -23,12 +45,12 @@ func TestLenManyStreams(t *testing.T) {
 
 	const size = 80
 
-	quiet := audio{channels: [][]int64{make([]int64, size)}, layout: 0, bitDepth: 16}
-	file, room := fixedInfo(size, 0), 39200
+	quiet := flactest.Silence(1, size)
+	file, room := flactest.FixedInfo(size, 0), 39200
 
 	for _, frames := range []int{11, 22, 42, 79, 150, 284, 536, 1013, 1913, 2500, 2500, 2500, 2500, 2500, 2500} {
 		for number := range uint64(frames) {
-			made := quiet.header(number).Frame(make([]byte, 3))
+			made := quiet.ConstantFrame(number)
 			file = append(append(file, made...), make([]byte, max(0, room/frames-len(made)))...)
 		}
 
@@ -51,11 +73,11 @@ func TestLenFewStreams(t *testing.T) {
 
 	made := make([][]byte, 0, 3)
 	for seed := range uint64(3) {
-		made = append(made, quietStream(198+seed, 2, frames, size).from(0))
+		made = append(made, quietStream(198+seed, 2, frames, size).From(0))
 	}
 
-	for name, start := range map[string][]byte{"marked": fixedInfo(size, 1), "unmarked": nil} {
-		file := slices.Concat(fixedInfo(size, 0), made[0], start, made[1], start, made[2])
+	for name, start := range map[string][]byte{"marked": flactest.FixedInfo(size, 1), "unmarked": nil} {
+		file := slices.Concat(flactest.FixedInfo(size, 0), made[0], start, made[1], start, made[2])
 
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err, name)
@@ -78,14 +100,14 @@ func TestLenFewStreams(t *testing.T) {
 func jumped(first, from int) []byte {
 	const size, frames = 300, 300
 
-	layout, head := flactest.OggStream{Segments: 8, Serial: flacSerial}, fixedInfo(size, frames*size)
+	layout, head := flactest.OggStream{Segments: 8, Serial: flactest.FLACSerial}, flactest.FixedInfo(size, frames*size)
 
-	pages := layout.Pages(head, fixedStream(321, 2, frames, size).frames...)
+	pages := layout.Pages(head, flactest.FixedRecording(321, 2, frames, size).Frames...)
 	if first > 0 {
 		pages = pages[:first]
 	}
 
-	later := layout.Pages(head, fixedStream(322, 2, frames+200, size).frames[from:]...)
+	later := layout.Pages(head, flactest.FixedRecording(322, 2, frames+200, size).Frames[from:]...)
 
 	return slices.Concat(slices.Concat(pages, later)...)
 }
@@ -126,8 +148,8 @@ func TestLenDamagedLastPage(t *testing.T) {
 
 	const size, frames, readSize = 300, 4000, 1000
 
-	pages := flactest.OggStream{Segments: 40, Serial: flacSerial}.Pages(
-		fixedInfo(size, frames/2*size), fixedStream(323, 2, frames, size).frames...,
+	pages := flactest.OggStream{Segments: 40, Serial: flactest.FLACSerial}.Pages(
+		flactest.FixedInfo(size, frames/2*size), flactest.FixedRecording(323, 2, frames, size).Frames...,
 	)
 	file := slices.Concat(pages...)
 	file = file[:len(file)-1]
@@ -147,19 +169,19 @@ func TestLenManyDamaged(t *testing.T) {
 
 	const size, frames = 4096, 200
 
-	made := fixedStream(305, 2, frames, size).frames
+	made := flactest.FixedRecording(305, 2, frames, size).Frames
 	lost := make([][]byte, 0, 3000)
 
 	for number := range uint64(cap(lost)) {
-		lost = append(lost, damaged(tiny(number%frames, size)))
+		lost = append(lost, flactest.Damaged(flactest.Silence(2, size).ConstantFrame(number%frames)))
 	}
 
 	audio := slices.Concat(made, lost, made[150:151])
-	info := fixedInfo(size, 0)
+	info := flactest.FixedInfo(size, 0)
 
 	for name, file := range map[string][]byte{
 		"native": slices.Concat(info, slices.Concat(audio...)),
-		"ogg":    slices.Concat(flactest.OggStream{Segments: 40, Serial: flacSerial}.Pages(info, audio...)...),
+		"ogg":    slices.Concat(flactest.OggStream{Segments: 40, Serial: flactest.FLACSerial}.Pages(info, audio...)...),
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err, name)
@@ -176,18 +198,18 @@ func TestLenFrameInside(t *testing.T) {
 
 	const size, frames = 256, 200
 
-	made, other := fixedStream(306, 2, frames, size).frames, fixedStream(307, 2, 8, size).from(0)
-	hidden, holder := noise(308, 2, 16, 16).frame(frames+5), silence(size)
+	made, other := flactest.FixedRecording(306, 2, frames, size).Frames, flactest.FixedRecording(307, 2, 8, size).From(0)
+	hidden, holder := flactest.Noise(308, 2, 16, 16).Frame(frames+5), flactest.Silence(2, size)
 
 	// A sample takes two bytes.
 	for at := range (len(hidden) + 1) / 2 {
-		holder.channels[0][at] = int64(int16(binary.BigEndian.Uint16(append(hidden, 0)[2*at:])))
+		holder.Channels[0][at] = int64(int16(binary.BigEndian.Uint16(append(hidden, 0)[2*at:])))
 	}
 
-	made[frames-1] = holder.frame(frames - 1)
+	made[frames-1] = holder.Frame(frames - 1)
 	require.True(t, bytes.Contains(made[frames-1], hidden))
 
-	info := fixedInfo(size, 0)
+	info := flactest.FixedInfo(size, 0)
 
 	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(info, slices.Concat(made...), info, other)))
 	require.NoError(t, err)
@@ -211,17 +233,17 @@ func delayed(size, before, video int, streams ...[][]byte) []byte {
 	var pages [][]byte
 
 	for _, frames := range streams {
-		layout := flactest.OggStream{Segments: 8, Serial: flacSerial}
-		pages = slices.Concat(pages, layout.Pages(fixedInfo(uint16(size), 0), frames...))
+		layout := flactest.OggStream{Segments: 8, Serial: flactest.FLACSerial}
+		pages = slices.Concat(pages, layout.Pages(flactest.FixedInfo(uint16(size), 0), frames...))
 	}
 
 	if before < 0 {
 		before += len(pages)
 	}
 
-	run := bytes.Repeat(flactest.OggPacket(otherSerial, 0, string(make([]byte, 60_000))), video)
+	run := bytes.Repeat(flactest.OggPacket(flactest.OtherSerial, 0, string(make([]byte, 60_000))), video)
 
-	return slices.Concat(otherPage(flactest.OggFirst), slices.Concat(slices.Insert(pages, before, run)...))
+	return slices.Concat(flactest.OggDecoy(flactest.OggFirst), slices.Concat(slices.Insert(pages, before, run)...))
 }
 
 // TestLenDelayed checks that the first look of Open does not jump over the end of the stream where a video takes up
@@ -247,11 +269,11 @@ func TestLenDelayed(t *testing.T) {
 		"fewer for each byte than after":  {1000, 60, 0, 200, false, 2, 20},
 		"numbers that go up":              {80, 115, 205, 210, false, -1, 1},
 	} {
-		made := fixedStream(301, 2, test.frames, test.size).frames
+		made := flactest.FixedRecording(301, 2, test.frames, test.size).Frames
 		streams := [][][]byte{slices.Concat(made, made[min(test.from, test.frames):min(test.to, test.frames)])}
 
 		if !test.own {
-			streams = [][][]byte{made, fixedStream(302, 2, test.to, test.size).frames[test.from:]}
+			streams = [][][]byte{made, flactest.FixedRecording(302, 2, test.to, test.size).Frames[test.from:]}
 		}
 
 		decoder, err := Open(t.Context(), bytes.NewReader(delayed(test.size, test.before, test.video, streams...)))
@@ -266,7 +288,7 @@ func TestLenDelayed(t *testing.T) {
 func TestLenDelayedErrors(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(301, 2, 106, 1000).frames
+	made := flactest.FixedRecording(301, 2, 106, 1000).Frames
 
 	requireReadErrors(t, delayed(1000, -2, 20, slices.Concat(made, made[102:105])))
 }
@@ -277,11 +299,11 @@ func TestLenDelayedReads(t *testing.T) {
 
 	const size, frames = 1000, 1200
 
-	loud, other := fixedStream(303, 2, frames, size).frames, fixedStream(304, 2, frames/2, size).frames
+	loud, other := flactest.FixedRecording(303, 2, frames, size).Frames, flactest.FixedRecording(304, 2, frames/2, size).Frames
 	grown := slices.Clone(loud)
 
 	for number := range uint64(frames / 2) {
-		grown[number] = tiny(number, size)
+		grown[number] = flactest.Silence(2, size).ConstantFrame(number)
 	}
 
 	shorter := func(_, page int) int {

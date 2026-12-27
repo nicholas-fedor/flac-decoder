@@ -17,9 +17,6 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
-// errRead is the error of a reader that fails.
-var errRead = errors.New("read failed")
-
 // pipe is a reader whose Seek method fails, like that of a pipe.
 type pipe struct {
 	// Reader is the source of the bytes.
@@ -264,8 +261,8 @@ func TestReadError(t *testing.T) {
 	stream := slices.Concat(flactest.ID3v2{Body: 3}.Bytes(), flactest.Stream(infoBlock, paddingBlock, tagsBlock))
 
 	for cut := range stream {
-		_, err := Read(io.MultiReader(bytes.NewReader(stream[:cut]), iotest.ErrReader(errRead)))
-		assert.ErrorIs(t, err, errRead, "failed after %d bytes", cut)
+		_, err := Read(io.MultiReader(bytes.NewReader(stream[:cut]), iotest.ErrReader(flactest.ErrBroken)))
+		assert.ErrorIs(t, err, flactest.ErrBroken, "failed after %d bytes", cut)
 	}
 }
 
@@ -373,6 +370,6 @@ func TestReadOgg(t *testing.T) {
 	_, err = Read(bytes.NewReader(append(slices.Clone(other), other...)))
 	require.ErrorIs(t, err, ErrNoMarker)
 
-	_, err = Read(io.MultiReader(bytes.NewReader(other), iotest.ErrReader(errRead)))
-	require.ErrorIs(t, err, errRead)
+	_, err = Read(io.MultiReader(bytes.NewReader(other), iotest.ErrReader(flactest.ErrBroken)))
+	require.ErrorIs(t, err, flactest.ErrBroken)
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
+	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
 // surveyOf returns a survey of stretches whose frames all have 80 samples and 100 bytes.
@@ -105,7 +106,7 @@ func TestOpenParts(t *testing.T) {
 
 	_, audio := strays{600, 300, 10, 900, 80}.parts()
 
-	decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(partBlock, 0), slices.Concat(audio...)...)))
+	decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, 0), slices.Concat(audio...)...)))
 	require.NoError(t, err)
 
 	want := []int64{0, 310 * partBlock, 900 * partBlock}
@@ -160,37 +161,37 @@ func TestPartOf(t *testing.T) {
 func TestSeekMidway(t *testing.T) {
 	t.Parallel()
 
-	made, foreign := fixedStream(164, 2, 600, partBlock), fixedStream(165, 2, 800, partBlock)
+	made, foreign := flactest.FixedRecording(164, 2, 600, partBlock), flactest.FixedRecording(165, 2, 800, partBlock)
 
 	for name, test := range map[string]struct {
 		audio [][]byte
 		// first is the stream that the file starts with.
-		first *madeStream
+		first *flactest.Recording
 		// want tells which frame a seek to the start of another one leads to.
 		want map[int64]int64
 	}{
 		"lower ones inside": {
-			slices.Concat(made.frames[300:350], foreign.frames[:10], made.frames[360:]), made,
+			slices.Concat(made.Frames[300:350], foreign.Frames[:10], made.Frames[360:]), made,
 			map[int64]int64{0: 300, 5: 300, 299: 300, 300: 300, 349: 349, 360: 360, 599: 599},
 		},
 		"lower ones soon after the start": {
-			slices.Concat(made.frames[300:304], foreign.frames[5:15], made.frames[314:]), made,
+			slices.Concat(made.Frames[300:304], foreign.Frames[5:15], made.Frames[314:]), made,
 			map[int64]int64{0: 300, 5: 300, 14: 300, 303: 303, 314: 314, 599: 599},
 		},
 		"larger foreign ones between": {
-			slices.Concat(made.frames[:50], made.frames[200:210], foreign.frames[40:206], made.frames[590:]), made,
+			slices.Concat(made.Frames[:50], made.Frames[200:210], foreign.Frames[40:206], made.Frames[590:]), made,
 			map[int64]int64{0: 0, 49: 49, 200: 200, 205: 205, 209: 209, 599: 599},
 		},
 		"foreign ones first, with numbers of the stream": {
-			slices.Concat(foreign.frames[300:305], made.frames[5:310], made.frames[400:]), foreign,
+			slices.Concat(foreign.Frames[300:305], made.Frames[5:310], made.Frames[400:]), foreign,
 			map[int64]int64{0: 300, 5: 5, 100: 100, 299: 299, 309: 309, 400: 400, 599: 599},
 		},
 		"foreign ones first": {
-			slices.Concat(foreign.frames[700:705], made.frames[5:]), foreign,
+			slices.Concat(foreign.Frames[700:705], made.Frames[5:]), foreign,
 			map[int64]int64{0: 700, 5: 5, 300: 300, 599: 599},
 		},
 	} {
-		file := append(fixedInfo(partBlock, 600*partBlock), slices.Concat(test.audio...)...)
+		file := append(flactest.FixedInfo(partBlock, 600*partBlock), slices.Concat(test.audio...)...)
 
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err)
@@ -210,7 +211,7 @@ func TestSeekMidway(t *testing.T) {
 
 			_, err = decoder.Read(got)
 			require.NoError(t, err)
-			assert.Equal(t, from.samples[2*partBlock*want:2*partBlock*(want+1)], got, "%s: frame %d", name, number)
+			assert.Equal(t, from.Samples[2*partBlock*want:2*partBlock*(want+1)], got, "%s: frame %d", name, number)
 		}
 	}
 }
@@ -222,13 +223,13 @@ func TestSeekUnseenZero(t *testing.T) {
 
 	const frames = 1200
 
-	made, foreign := fixedStream(158, 2, frames, partBlock), fixedStream(159, 2, 1100, partBlock)
-	audio := slices.Clone(made.frames)
+	made, foreign := flactest.FixedRecording(158, 2, frames, partBlock), flactest.FixedRecording(159, 2, 1100, partBlock)
+	audio := slices.Clone(made.Frames)
 
-	copy(audio[200:240], foreign.frames)
-	copy(audio[600:640], foreign.frames[1040:])
+	copy(audio[200:240], foreign.Frames)
+	copy(audio[600:640], foreign.Frames[1040:])
 
-	decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(partBlock, 0), slices.Concat(audio...)...)))
+	decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, 0), slices.Concat(audio...)...)))
 	require.NoError(t, err)
 	require.Empty(t, decoder.parts, "Open has seen them")
 
@@ -247,16 +248,16 @@ func TestSeekUnseenZero(t *testing.T) {
 func TestSeekCounted(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(158, 2, 600, partBlock)
-	audio := slices.Clone(made.frames[:300])
+	made := flactest.FixedRecording(158, 2, 600, partBlock)
+	audio := slices.Clone(made.Frames[:300])
 
 	for number := range uint64(8) {
-		audio = append(audio, noise(9000+number, 2, partBlock, 16).frame((301+number)*partBlock))
+		audio = append(audio, flactest.Noise(9000+number, 2, partBlock, 16).Frame((301+number)*partBlock))
 	}
 
-	audio = append(audio, made.frames[310:]...)
+	audio = append(audio, made.Frames[310:]...)
 
-	decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(partBlock, 0), slices.Concat(audio...)...)))
+	decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, 0), slices.Concat(audio...)...)))
 	require.NoError(t, err)
 
 	for _, number := range []int64{300, 302, 308, 309} {
@@ -273,9 +274,9 @@ func TestSeekCounted(t *testing.T) {
 func TestSeekGapStats(t *testing.T) {
 	t.Parallel()
 
-	made, foreign := fixedStream(158, 2, 600, partBlock), fixedStream(159, 2, 110, partBlock)
+	made, foreign := flactest.FixedRecording(158, 2, 600, partBlock), flactest.FixedRecording(159, 2, 110, partBlock)
 	file := slices.Concat(
-		fixedInfo(partBlock, 0), made.part(0, 300), foreign.from(100), make([]byte, 5000), made.from(330),
+		flactest.FixedInfo(partBlock, 0), made.Part(0, 300), foreign.From(100), make([]byte, 5000), made.From(330),
 	)
 
 	decoder, err := Open(t.Context(), bytes.NewReader(file))
@@ -295,8 +296,8 @@ func TestSeekGapStats(t *testing.T) {
 func TestSeekStartStats(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(158, 2, 600, partBlock)
-	file := slices.Concat(fixedInfo(partBlock, 0), made.part(100, 300), make([]byte, 5000), made.from(330))
+	made := flactest.FixedRecording(158, 2, 600, partBlock)
+	file := slices.Concat(flactest.FixedInfo(partBlock, 0), made.Part(100, 300), make([]byte, 5000), made.From(330))
 
 	decoder, err := Open(t.Context(), bytes.NewReader(file))
 	require.NoError(t, err)
@@ -317,7 +318,7 @@ func TestSeekCrowdedEnd(t *testing.T) {
 
 	const frames = 3000
 
-	made, foreign := fixedStream(158, 2, frames, partBlock), fixedStream(159, 2, frames+600, partBlock)
+	made, foreign := flactest.FixedRecording(158, 2, frames, partBlock), flactest.FixedRecording(159, 2, frames+600, partBlock)
 
 	for name, from := range map[string]func(at int) int{
 		"lower numbers":           func(at int) int { return 10 + at/20 },
@@ -325,13 +326,13 @@ func TestSeekCrowdedEnd(t *testing.T) {
 		"higher ones that go on":  func(at int) int { return frames - 2 + at/5 },
 		"both, the last ones low": func(at int) int { return frames - 2 - at },
 	} {
-		audio := slices.Clone(made.frames)
+		audio := slices.Clone(made.Frames)
 		for at := 100; at < frames-100; at += 20 {
-			copy(audio[at:at+4], foreign.frames[from(at-100):])
+			copy(audio[at:at+4], foreign.Frames[from(at-100):])
 		}
 
 		for _, total := range []uint64{0, frames * partBlock} {
-			file := append(fixedInfo(partBlock, total), slices.Concat(audio...)...)
+			file := append(flactest.FixedInfo(partBlock, total), slices.Concat(audio...)...)
 
 			decoder, err := Open(t.Context(), bytes.NewReader(file))
 			require.NoError(t, err, name)
@@ -352,13 +353,13 @@ func TestSeekCrowdedEnd(t *testing.T) {
 func TestSeekOnlyForeign(t *testing.T) {
 	t.Parallel()
 
-	made, wide := fixedStream(158, 2, 1200, partBlock), fixedStream(159, 2, 310, 2*partBlock)
-	info := fixedInfo(partBlock, 0)
+	made, wide := flactest.FixedRecording(158, 2, 1200, partBlock), flactest.FixedRecording(159, 2, 310, 2*partBlock)
+	info := flactest.FixedInfo(partBlock, 0)
 
 	// The numbers of these count samples, so they are below the index of the first frame.
 	counted := make([][]byte, 0, 3)
 	for number := range uint64(cap(counted)) {
-		counted = append(counted, noise(9000+number, 2, partBlock, 16).frame(440+number*partBlock))
+		counted = append(counted, flactest.Noise(9000+number, 2, partBlock, 16).Frame(440+number*partBlock))
 	}
 
 	for name, test := range map[string]struct {
@@ -366,11 +367,11 @@ func TestSeekOnlyForeign(t *testing.T) {
 		samples []int64
 	}{
 		"numbers that count samples": {
-			slices.Concat(info, made.part(300, 400), slices.Concat(counted...), made.from(700)),
+			slices.Concat(info, made.Part(300, 400), slices.Concat(counted...), made.From(700)),
 			[]int64{35205, 38405, 41605, 48005},
 		},
 		"a longer block before a gap": {
-			slices.Concat(info, made.part(0, 300), wide.from(300), made.from(330)),
+			slices.Concat(info, made.Part(0, 300), wide.From(300), made.From(330)),
 			[]int64{24800, 24850, 24879},
 		},
 	} {

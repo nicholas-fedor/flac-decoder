@@ -38,13 +38,13 @@ func FuzzRead(f *testing.F) {
 		f.Add(data)
 	}
 
-	first, second := noise(1, 2, 20, 16), noise(2, 2, 30, 16)
+	first, second := flactest.Noise(1, 2, 20, 16), flactest.Noise(2, 2, 30, 16)
 
-	f.Add(slices.Concat(streamInfo(44100, 2, 16), first.stored(flactest.LeftSide).frame(0),
-		second.stored(flactest.SideRight).frame(1), first.stored(flactest.MidSide).frame(2)))
-	f.Add(slices.Concat(first.frame(0), []byte("\xff\xf8junk"), second.frame(1)[:50], first.frame(2)))
-	f.Add(slices.Concat(first.frame(0), noise(3, 1, 20, 24).frame(1)))
-	f.Add(slices.Concat(flactest.OggStream{Segments: 1, Serial: flacSerial}.Pages(streamInfo(44100, 2, 16), first.frame(0), second.frame(1))...))
+	f.Add(slices.Concat(flactest.VariableInfo(44100, 2, 16), first.Stored(flactest.LeftSide).Frame(0),
+		second.Stored(flactest.SideRight).Frame(1), first.Stored(flactest.MidSide).Frame(2)))
+	f.Add(slices.Concat(first.Frame(0), []byte("\xff\xf8junk"), second.Frame(1)[:50], first.Frame(2)))
+	f.Add(slices.Concat(first.Frame(0), flactest.Noise(3, 1, 20, 24).Frame(1)))
+	f.Add(slices.Concat(flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}.Pages(flactest.VariableInfo(44100, 2, 16), first.Frame(0), second.Frame(1))...))
 
 	f.Fuzz(func(t *testing.T, stream []byte) {
 		decoder, err := OpenStream(t.Context(), bytes.NewReader(stream))
@@ -89,14 +89,14 @@ func FuzzSeek(f *testing.F) {
 		f.Add(data, uint32(1000))
 	}
 
-	made := fixedStream(50, 2, 8, 20)
-	point := flactest.SeekPoint{Sample: 40, Offset: uint64(2 * len(made.frames[0])), BlockSize: 20}
+	made := flactest.FixedRecording(50, 2, 8, 20)
+	point := flactest.SeekPoint{Sample: 40, Offset: uint64(2 * len(made.Frames[0])), BlockSize: 20}
 
-	f.Add(append(seekTable(point), made.from(0)...), uint32(70))
-	f.Add(slices.Concat(fixedInfo(20, 200), made.frames[0], damaged(made.frames[1]), made.from(4)), uint32(50))
-	f.Add(slices.Concat(streamInfo(44100, 2, 16), made.from(1)[:300]), uint32(30))
+	f.Add(append(flactest.FixedInfo(seekBlock, 0, flactest.SeekTable(point)), made.From(0)...), uint32(70))
+	f.Add(slices.Concat(flactest.FixedInfo(20, 200), made.Frames[0], flactest.Damaged(made.Frames[1]), made.From(4)), uint32(50))
+	f.Add(slices.Concat(flactest.VariableInfo(44100, 2, 16), made.From(1)[:300]), uint32(30))
 	f.Add(slices.Concat(append(
-		flactest.OggStream{Segments: 2, Serial: flacSerial}.Pages(fixedInfo(20, 0), made.frames[:5]...), flactest.OggStream{Segments: 1, Serial: laterSerial}.Pages(fixedInfo(20, 0), made.frames...)...,
+		flactest.OggStream{Segments: 2, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(20, 0), made.Frames[:5]...), flactest.OggStream{Segments: 1, Serial: flactest.LaterSerial}.Pages(flactest.FixedInfo(20, 0), made.Frames...)...,
 	)...), uint32(70))
 
 	f.Fuzz(func(t *testing.T, data []byte, place uint32) {

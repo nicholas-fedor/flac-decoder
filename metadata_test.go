@@ -22,8 +22,8 @@ import (
 func TestSourceHold(t *testing.T) {
 	t.Parallel()
 
-	header, start := noise(1, 2, 100, 16).header(0).Bytes(), streamInfo(44100, 2, 16)
-	page := flactest.OggPacket(flacSerial, flactest.OggFirst, "other")
+	header, start := flactest.Noise(1, 2, 100, 16).Header(0).Bytes(), flactest.VariableInfo(44100, 2, 16)
+	page := flactest.OggPacket(flactest.FLACSerial, flactest.OggFirst, "other")
 
 	for name, tt := range map[string]struct {
 		data []byte
@@ -58,7 +58,7 @@ func TestSourceHold(t *testing.T) {
 func TestSourceHoldLimit(t *testing.T) {
 	t.Parallel()
 
-	whole := noise(1, 2, 4096, 16).frame(0)
+	whole := flactest.Noise(1, 2, 4096, 16).Frame(0)
 	broken := slices.Clone(whole)
 	broken[4] ^= 1
 
@@ -79,19 +79,19 @@ func TestSourceHoldLimit(t *testing.T) {
 func TestSourceHoldChance(t *testing.T) {
 	t.Parallel()
 
-	zeros := readerFunc(func(buffer []byte) (int, error) {
+	zeros := flactest.ReaderFunc(func(buffer []byte) (int, error) {
 		count := min(len(buffer), readSize)
 		clear(buffer[:count])
 
 		return count, nil
 	})
-	whole := noise(1, 2, 100, 16).frame(0)
+	whole := flactest.Noise(1, 2, 100, 16).Frame(0)
 
 	for name, start := range map[string][]byte{
 		"a header": whole[:20],
 		"frames":   bytes.Repeat(whole, 3),
-		"a marker": streamInfo(44100, 2, 16),
-		"a page":   flactest.OggPacket(flacSerial, flactest.OggFirst, "other"),
+		"a marker": flactest.VariableInfo(44100, 2, 16),
+		"a page":   flactest.OggPacket(flactest.FLACSerial, flactest.OggFirst, "other"),
 	} {
 		input := newSource(io.MultiReader(bytes.NewReader(start), zeros))
 		input.markers = 0
@@ -114,9 +114,9 @@ func TestSourceHoldChance(t *testing.T) {
 func TestSourceHoldNothing(t *testing.T) {
 	t.Parallel()
 
-	head := fixedInfo(64, 0, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 10*readSize), Last: true})
+	head := flactest.FixedInfo(64, 0, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 10*readSize), Last: true})
 	tag := flactest.ID3v2{Body: 100, Footer: false}.Bytes()
-	pages := flactest.OggStream{Segments: 2, Serial: flacSerial}.Pages(head)
+	pages := flactest.OggStream{Segments: 2, Serial: flactest.FLACSerial}.Pages(head)
 
 	wrong := flactest.ID3v2{Body: 100 + len(pages[0]), Footer: false}.Bytes()[:len(tag)]
 
@@ -140,17 +140,17 @@ func TestSourceHoldNothing(t *testing.T) {
 func TestOpenLongMetadata(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(24, 2, 3, 64)
+	made := flactest.FixedRecording(24, 2, 3, 64)
 	body := make([]byte, maxFrameSize)
-	copy(body[100:], made.frames[0][:20])
+	copy(body[100:], made.Frames[0][:20])
 
-	head := fixedInfo(64, 0, flactest.Block{Type: flactest.TypePicture, Body: body, Last: false},
+	head := flactest.FixedInfo(64, 0, flactest.Block{Type: flactest.TypePicture, Body: body, Last: false},
 		flactest.Block{Type: flactest.TypePadding, Body: body[200:], Last: true})
 
-	for _, decoder := range openBoth(t, append(head, made.from(0)...)) {
+	for _, decoder := range openBoth(t, append(head, made.From(0)...)) {
 		got, err := readAll(t, decoder, 256)
 		require.Equal(t, io.EOF, err)
-		assert.Equal(t, made.samples, got)
+		assert.Equal(t, made.Samples, got)
 		assert.Zero(t, decoder.Stats().Resyncs)
 	}
 }
@@ -160,12 +160,12 @@ func TestOpenLongMetadata(t *testing.T) {
 func TestOpenLongMetadataPieces(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(34, 2, 20, 64)
-	head := embedded(slices.Concat(made.frames[0], make([]byte, 12<<20)), make([]byte, 8<<20))
+	made := flactest.FixedRecording(34, 2, 20, 64)
+	head := flactest.Embedded(slices.Concat(made.Frames[0], make([]byte, 12<<20)), make([]byte, 8<<20))
 
-	decoder, err := OpenStream(t.Context(), io.MultiReader(bytes.NewReader(head), bytes.NewReader(made.from(0))))
+	decoder, err := OpenStream(t.Context(), io.MultiReader(bytes.NewReader(head), bytes.NewReader(made.From(0))))
 	require.NoError(t, err)
-	assert.Equal(t, made.samples, play(t, decoder).samples)
+	assert.Equal(t, made.Samples, play(t, decoder).samples)
 	assert.Zero(t, decoder.Stats().Resyncs)
 }
 
@@ -174,28 +174,28 @@ func TestOpenLongMetadataPieces(t *testing.T) {
 func TestOpenEmbedded(t *testing.T) {
 	t.Parallel()
 
-	made, other := fixedStream(24, 2, 3, 64), fixedStream(25, 2, 40, 64)
-	native := append(fixedInfo(64, 0), other.from(0)...)
-	wrapped := slices.Concat(flactest.OggStream{Segments: 2, Serial: flacSerial}.Pages(fixedInfo(64, 0), other.frames...)...)
+	made, other := flactest.FixedRecording(24, 2, 3, 64), flactest.FixedRecording(25, 2, 40, 64)
+	native := append(flactest.FixedInfo(64, 0), other.From(0)...)
+	wrapped := slices.Concat(flactest.OggStream{Segments: 2, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(64, 0), other.Frames...)...)
 	rest := make([]byte, maxFrameSize)
 	tag := flactest.ID3v2{Body: len(native) + len(rest), Footer: false}.Bytes()
 
 	copy(tag[10:], native)
 
 	// The bytes after this STREAMINFO read as blocks without an end.
-	cut := append(streamInfo(44100, 2, 16), 0)
+	cut := append(flactest.VariableInfo(44100, 2, 16), 0)
 	cut[4] &^= 0x80
 
 	for name, data := range map[string][]byte{
-		"frames in a block":   embedded(other.from(0), rest),
-		"a stream in a block": embedded(native, rest),
-		"pages in a block":    embedded(wrapped, rest),
-		"a cut stream":        embedded(append(other.from(0), cut...), rest),
-		"a stream in a tag":   append(tag, fixedInfo(64, 0)...),
+		"frames in a block":   flactest.Embedded(other.From(0), rest),
+		"a stream in a block": flactest.Embedded(native, rest),
+		"pages in a block":    flactest.Embedded(wrapped, rest),
+		"a cut stream":        flactest.Embedded(append(other.From(0), cut...), rest),
+		"a stream in a tag":   append(tag, flactest.FixedInfo(64, 0)...),
 	} {
-		for _, decoder := range openBoth(t, append(data, made.from(0)...)) {
+		for _, decoder := range openBoth(t, append(data, made.From(0)...)) {
 			got := play(t, decoder)
-			assert.Equal(t, made.samples, got.samples, name)
+			assert.Equal(t, made.Samples, got.samples, name)
 			assert.Zero(t, got.stats.Resyncs, name)
 		}
 	}
@@ -206,19 +206,18 @@ func TestOpenEmbedded(t *testing.T) {
 func TestOpenLongTag(t *testing.T) {
 	t.Parallel()
 
-	made := bareStream(26, 5, 80)
-	picture := flactest.Block{Type: flactest.TypePicture, Body: make([]byte, maxFrameSize), Last: false}.Bytes()
-	padding := flactest.Block{Type: flactest.TypePadding, Body: picture[4:], Last: true}.Bytes()
-	info := streamInfo(768000, 2, 15)
-	info[4] &^= 0x80
+	made := flactest.BareRecording(26, 5, 80)
+	body := make([]byte, maxFrameSize)
+	head := flactest.VariableInfo(768000, 2, 15, flactest.Block{Type: flactest.TypePicture, Body: body, Last: false},
+		flactest.Block{Type: flactest.TypePadding, Body: body, Last: true})
 
 	for _, size := range []int{100, maxFrameSize + 500, 3 * maxFrameSize} {
-		for _, held := range [][]byte{nil, noise(1, 2, 100, 16).frame(0)[:20]} {
+		for _, held := range [][]byte{nil, flactest.Noise(1, 2, 100, 16).Frame(0)[:20]} {
 			tag := flactest.ID3v2{Body: size, Footer: false}.Bytes()[:110]
 			copy(tag[50:], held)
 
-			for _, decoder := range openBoth(t, slices.Concat(tag, info, picture, padding, made.from(0))) {
-				assert.Equal(t, made.samples, play(t, decoder).samples, "%+v", size)
+			for _, decoder := range openBoth(t, slices.Concat(tag, head, made.From(0))) {
+				assert.Equal(t, made.Samples, play(t, decoder).samples, "%+v", size)
 			}
 		}
 	}
@@ -229,16 +228,16 @@ func TestOpenLongTag(t *testing.T) {
 func TestSourceHoldsAudio(t *testing.T) {
 	t.Parallel()
 
-	made := noise(1, 2, 100, 16)
-	whole, header := made.frame(0), made.header(0).Bytes()
-	page := flactest.OggPacket(flacSerial, flactest.OggFirst, "other")
+	made := flactest.Noise(1, 2, 100, 16)
+	whole, header := made.Frame(0), made.Header(0).Bytes()
+	page := flactest.OggPacket(flactest.FLACSerial, flactest.OggFirst, "other")
 	input := newSource(bytes.NewReader(nil))
 
 	assert.True(t, input.holdsAudio(append(slices.Clone(whole), header...)))
-	assert.True(t, input.holdsAudio(slices.Concat([]byte("other"), header, damaged(whole), whole, header)))
+	assert.True(t, input.holdsAudio(slices.Concat([]byte("other"), header, flactest.Damaged(whole), whole, header)))
 	assert.True(t, input.holdsAudio(append([]byte("other"), page...)))
 	assert.False(t, input.holdsAudio(whole))
-	assert.False(t, input.holdsAudio(append(damaged(whole), header...)))
+	assert.False(t, input.holdsAudio(append(flactest.Damaged(whole), header...)))
 
 	input.Unwrap(nil)
 	assert.False(t, input.holdsAudio(page))
@@ -252,7 +251,7 @@ func TestSourceHoldsStart(t *testing.T) {
 
 	const latest = 100
 
-	start := fixedInfo(64, 0, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 300), Last: true})
+	start := flactest.FixedInfo(64, 0, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 300), Last: true})
 
 	for name, tt := range map[string]struct {
 		data []byte
@@ -262,7 +261,7 @@ func TestSourceHoldsStart(t *testing.T) {
 		"metadata after other bytes": {append(pattern(500), start[:200]...), true},
 		"metadata that ends late":    {append(slices.Clone(start), pattern(latest-1)...), true},
 		"metadata that ends early":   {append(slices.Clone(start), pattern(latest)...), false},
-		"no metadata after a marker": {append([]byte("fLaC"), pattern(500)...), false},
+		"no metadata after a marker": {append([]byte(flactest.Marker), pattern(500)...), false},
 		"no marker":                  {pattern(500), false},
 	} {
 		input := newSource(bytes.NewReader(nil))
@@ -280,9 +279,9 @@ func TestSourceHoldsStart(t *testing.T) {
 func TestOpenHiddenPage(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(32, 2, 60, 1000)
-	head := fixedInfo(1000, 0, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 30), Last: true})
-	file := slices.Concat(flactest.OggStream{Segments: 255, Serial: flacSerial}.Pages(head, made.frames...)...)
+	made := flactest.FixedRecording(32, 2, 60, 1000)
+	head := flactest.FixedInfo(1000, 0, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 30), Last: true})
+	file := slices.Concat(flactest.OggStream{Segments: 255, Serial: flactest.FLACSerial}.Pages(head, made.Frames...)...)
 
 	file[0] ^= 1
 
@@ -291,7 +290,7 @@ func TestOpenHiddenPage(t *testing.T) {
 	decoder, err := OpenStream(t.Context(), stream)
 	require.NoError(t, err)
 	assert.Greater(t, stream.Len(), len(file)/2)
-	assert.Equal(t, made.samples, play(t, decoder).samples)
+	assert.Equal(t, made.Samples, play(t, decoder).samples)
 }
 
 // TestOpenLongPages checks an Ogg file whose metadata holds whole frames, more of them 14 MiB later and then a picture of
@@ -299,17 +298,17 @@ func TestOpenHiddenPage(t *testing.T) {
 func TestOpenLongPages(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(29, 2, 4, 64)
-	other := fixedStream(30, 2, 3, 64).from(0)
+	made := flactest.FixedRecording(29, 2, 4, 64)
+	other := flactest.FixedRecording(30, 2, 3, 64).From(0)
 	body := slices.Concat([]byte("test"), other, make([]byte, 14<<20), other)
 
-	head := fixedInfo(64, 0, flactest.Block{Type: flactest.TypeApplication, Body: body, Last: false},
+	head := flactest.FixedInfo(64, 0, flactest.Block{Type: flactest.TypeApplication, Body: body, Last: false},
 		flactest.Block{Type: flactest.TypePicture, Body: make([]byte, maxFrameSize), Last: true})
 
-	pages := flactest.OggStream{Segments: 255, Serial: flacSerial}.Pages(head, made.frames...)
+	pages := flactest.OggStream{Segments: 255, Serial: flactest.FLACSerial}.Pages(head, made.Frames...)
 
 	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(pages...)))
 	require.NoError(t, err)
-	assert.Equal(t, made.samples, play(t, decoder).samples)
+	assert.Equal(t, made.Samples, play(t, decoder).samples)
 	assert.Zero(t, decoder.Stats().Resyncs)
 }

@@ -18,40 +18,6 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
-// errBroken is what the readers of these tests fail with.
-var errBroken = errors.New("broken")
-
-// steps is a reader that gives each of its steps in turn, and io.EOF after the last one.
-type steps []step
-
-// step is what one read gives.
-type step struct {
-	// err is the error.
-	err error
-	// data holds the bytes, at most as many as the read has room for.
-	data []byte
-}
-
-// readerFunc is a function that reads.
-type readerFunc func(buffer []byte) (int, error)
-
-// Read gives the next step.
-func (s *steps) Read(buffer []byte) (int, error) {
-	if len(*s) == 0 {
-		return 0, io.EOF
-	}
-
-	next := (*s)[0]
-	*s = (*s)[1:]
-
-	return copy(buffer, next.data), next.err
-}
-
-// Read calls the function.
-func (f readerFunc) Read(buffer []byte) (int, error) {
-	return f(buffer)
-}
-
 // pattern returns bytes that show where they are from.
 func pattern(size int) []byte {
 	data := make([]byte, size)
@@ -100,18 +66,24 @@ func TestSourceMore(t *testing.T) {
 func TestSourceErrors(t *testing.T) {
 	t.Parallel()
 
-	input := newSource(&steps{{errBroken, []byte("ab")}, {nil, nil}, {nil, []byte("c")}, {errBroken, nil}, {io.EOF, []byte("d")}})
+	input := newSource(&flactest.Steps{
+		{Err: flactest.ErrBroken, Data: []byte("ab")},
+		{Err: nil, Data: nil},
+		{Err: nil, Data: []byte("c")},
+		{Err: flactest.ErrBroken, Data: nil},
+		{Err: io.EOF, Data: []byte("d")},
+	})
 
 	require.NoError(t, input.fill(unknown))
 	assert.Equal(t, "ab", input.buffer.String())
 
 	err := input.fill(unknown)
-	require.ErrorIs(t, err, errBroken)
+	require.ErrorIs(t, err, flactest.ErrBroken)
 	require.ErrorIs(t, err, errRead)
 
 	require.NoError(t, input.fill(unknown))
 	assert.Equal(t, "abc", input.buffer.String())
-	require.ErrorIs(t, input.fill(unknown), errBroken)
+	require.ErrorIs(t, input.fill(unknown), flactest.ErrBroken)
 
 	require.NoError(t, input.fill(unknown))
 	require.Equal(t, io.EOF, input.fill(unknown))
@@ -123,7 +95,7 @@ func TestSourceErrors(t *testing.T) {
 func TestSourceNoProgress(t *testing.T) {
 	t.Parallel()
 
-	input := newSource(readerFunc(func([]byte) (int, error) { return 0, nil }))
+	input := newSource(flactest.ReaderFunc(func([]byte) (int, error) { return 0, nil }))
 
 	require.ErrorIs(t, input.fill(unknown), io.ErrNoProgress)
 }
@@ -132,7 +104,7 @@ func TestSourceNoProgress(t *testing.T) {
 func TestSourceLimit(t *testing.T) {
 	t.Parallel()
 
-	input := newSource(readerFunc(func(buffer []byte) (int, error) { return len(buffer), nil }))
+	input := newSource(flactest.ReaderFunc(func(buffer []byte) (int, error) { return len(buffer), nil }))
 
 	var err error
 	for err == nil {
@@ -150,7 +122,7 @@ func TestSourceRelease(t *testing.T) {
 	t.Parallel()
 
 	data := pattern(256)
-	input := newSource(readerFunc(func(buffer []byte) (int, error) { return copy(buffer, data), nil }))
+	input := newSource(flactest.ReaderFunc(func(buffer []byte) (int, error) { return copy(buffer, data), nil }))
 
 	input.buffer.Grow(maxKept + 1)
 
@@ -226,8 +198,8 @@ func TestSourceFile(t *testing.T) {
 func TestSourceOgg(t *testing.T) {
 	t.Parallel()
 
-	head := fixedInfo(16, 0, flactest.Block{Type: flactest.TypePadding, Last: true, Body: pattern(700)})
-	pages := flactest.OggStream{Segments: 1, Serial: flacSerial}.Pages(head)
+	head := flactest.FixedInfo(16, 0, flactest.Block{Type: flactest.TypePadding, Last: true, Body: pattern(700)})
+	pages := flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}.Pages(head)
 	places := flactest.OggPlaces(pages)
 	file := slices.Concat(pages...)
 
@@ -269,9 +241,9 @@ func TestSourceOgg(t *testing.T) {
 func TestSourceExhausted(t *testing.T) {
 	t.Parallel()
 
-	info := fixedInfo(16, 0)
-	head := flactest.OggStream{Segments: 1, Serial: flacSerial}.Pages(info)[0]
-	silent, marked := flactest.OggPacket(flacSerial, 0, "\x00\x00"), flactest.OggPacket(flacSerial, 0, string(info))
+	info := flactest.FixedInfo(16, 0)
+	head := flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}.Pages(info)[0]
+	silent, marked := flactest.OggPacket(flactest.FLACSerial, 0, "\x00\x00"), flactest.OggPacket(flactest.FLACSerial, 0, string(info))
 
 	for name, test := range map[string]struct {
 		// pages are the pages after the first one, and until is the limit from there on.
@@ -280,7 +252,7 @@ func TestSourceExhausted(t *testing.T) {
 		err   error
 		want  bool
 	}{
-		"a video":              {flactest.OggPacket(otherSerial, 0, "video"), 1, io.EOF, true},
+		"a video":              {flactest.OggPacket(flactest.OtherSerial, 0, "video"), 1, io.EOF, true},
 		"the end":              {silent, len(silent) + 1, io.EOF, false},
 		"the end at once":      {nil, 1, io.EOF, false},
 		"a marker":             {marked, len(marked) - 1, errMarker, false},
@@ -303,8 +275,8 @@ func TestSourceExhausted(t *testing.T) {
 func TestSourceWork(t *testing.T) {
 	t.Parallel()
 
-	video := flactest.OggPacket(otherSerial, 0, "video")
-	pages := flactest.OggStream{Segments: 1, Serial: flacSerial}.Pages(fixedInfo(16, 0), pattern(300), pattern(200))
+	video := flactest.OggPacket(flactest.OtherSerial, 0, "video")
+	pages := flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(16, 0), pattern(300), pattern(200))
 	pages = slices.Insert(pages, 2, video, video)
 	audio := slices.Concat(pages[:len(pages)-1]...)
 	data := slices.Concat(audio, video)
@@ -343,8 +315,8 @@ func TestSourceRuns(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	pages := bytes.Repeat(flactest.OggPacket(flacSerial, 0, "f"), maxRuns+100)
-	input := newSource(io.MultiReader(bytes.NewReader(flactest.OggPacket(flacSerial, 0, "\xff\xf8")), bytes.NewReader(pages)))
+	pages := bytes.Repeat(flactest.OggPacket(flactest.FLACSerial, 0, "f"), maxRuns+100)
+	input := newSource(io.MultiReader(bytes.NewReader(flactest.OggPacket(flactest.FLACSerial, 0, "\xff\xf8")), bytes.NewReader(pages)))
 	input.Unwrap(nil)
 
 	var err error

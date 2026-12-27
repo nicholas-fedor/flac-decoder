@@ -43,7 +43,7 @@ func TestWorkUnknownSize(t *testing.T) {
 	t.Parallel()
 
 	made, audio := strays{1500, 200, 40, 1040, partBlock}.parts()
-	file := bytes.NewReader(slices.Concat(fixedInfo(partBlock, 0), slices.Concat(audio...)))
+	file := bytes.NewReader(slices.Concat(flactest.FixedInfo(partBlock, 0), slices.Concat(audio...)))
 
 	for _, size := range []int64{file.Size(), 1 << 40, 1 << 61, math.MaxInt64} {
 		decoder, err := Open(t.Context(), io.NewSectionReader(file, 0, size))
@@ -63,7 +63,7 @@ func TestWorkFailed(t *testing.T) {
 	const samples = 65535
 
 	// Without STREAMINFO, nothing gives the bit depth of these.
-	bare := longHeader(1)
+	bare := flactest.LongHeader(1)
 	bare.BitDepth = 0
 
 	for name, tt := range map[string]struct {
@@ -73,7 +73,7 @@ func TestWorkFailed(t *testing.T) {
 		"no bit depth": {bytes.Repeat(bare.Bytes(), 10), 10},
 		"cut":          {append(falseHeader(1), 1, 1, 1), 1},
 	} {
-		file := slices.Concat(noise(217, 2, 4000, 16).frame(0), tt.failed)
+		file := slices.Concat(flactest.Noise(217, 2, 4000, 16).Frame(0), tt.failed)
 
 		decoder, err := OpenStream(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err)
@@ -93,11 +93,11 @@ func TestLenLongGap(t *testing.T) {
 
 	const size, repeats = 80, 110
 
-	made := fixedStream(216, 2, 300, size).frames
+	made := flactest.FixedRecording(216, 2, 300, size).Frames
 	gap := make([]byte, 4<<20)
 
 	// The pages of another Ogg stream are no bytes of the first one, but Open reads them too.
-	others := flactest.OggStream{Segments: 255, Serial: otherSerial}.Pages(fixedInfo(size, 0), slices.Repeat([][]byte{gap[:60000]}, 70)...)
+	others := flactest.OggStream{Segments: 255, Serial: flactest.OtherSerial}.Pages(flactest.FixedInfo(size, 0), slices.Repeat([][]byte{gap[:60000]}, 70)...)
 	starts := make([][]byte, 0, repeats*(20+repeats))
 
 	for at := range repeats {
@@ -111,10 +111,10 @@ func TestLenLongGap(t *testing.T) {
 		"starts, far": {made[8:16], slices.Concat(made[200:210], slices.Repeat(slices.Concat(made[:1], made[16:24]), repeats))},
 	} {
 		for _, total := range []uint64{0, 800} {
-			info := fixedInfo(size, total*size)
+			info := flactest.FixedInfo(size, total*size)
 
 			// Each frame has a page of its own.
-			pages := flactest.OggStream{Segments: 2, Serial: flacSerial}.Pages(info, slices.Concat(audio.before, audio.after)...)
+			pages := flactest.OggStream{Segments: 2, Serial: flactest.FLACSerial}.Pages(info, slices.Concat(audio.before, audio.after)...)
 
 			for kind, file := range map[string][]byte{
 				"native": slices.Concat(info, slices.Concat(audio.before...), gap, slices.Concat(audio.after...)),
@@ -138,15 +138,15 @@ func TestLenManySamples(t *testing.T) {
 
 	for number := range uint64(frames) {
 		// Each channel is silent.
-		audio = append(audio, longHeader(number).Frame(make([]byte, 8*3)))
+		audio = append(audio, flactest.LongHeader(number).Frame(make([]byte, 8*3)))
 	}
 
 	again := slices.Clone(audio)
 	for at := maxCompared; at < frames; at++ {
-		again[at] = damaged(again[at])
+		again[at] = flactest.Damaged(again[at])
 	}
 
-	file := slices.Concat(streamInfo(44100, 8, 16), slices.Concat(audio...), bytes.Repeat(slices.Concat(again...), starts))
+	file := slices.Concat(flactest.VariableInfo(44100, 8, 16), slices.Concat(audio...), bytes.Repeat(slices.Concat(again...), starts))
 
 	assert.Less(t, readsOf(t, file, readSize), 100)
 }
@@ -159,19 +159,19 @@ func TestLenLongVideo(t *testing.T) {
 
 	const size, repeats = 80, 110
 
-	made := fixedStream(216, 2, 300, size).frames
+	made := flactest.FixedRecording(216, 2, 300, size).Frames
 	hole := slices.Concat(falseHeader(5), slices.Concat(made[5:7]...))
 	audio := slices.Concat(made[:5], [][]byte{hole}, made[7:20], slices.Repeat(made[5:6], repeats))
-	video := bytes.Repeat(flactest.OggPacket(otherSerial, 0, strings.Repeat("o", 65_025)), 70)
+	video := bytes.Repeat(flactest.OggPacket(flactest.OtherSerial, 0, strings.Repeat("o", 65_025)), 70)
 
 	for _, total := range []uint64{0, 900} {
-		pages := flactest.OggStream{Segments: 2, Serial: flacSerial}.Pages(fixedInfo(size, total*size), audio...)
+		pages := flactest.OggStream{Segments: 2, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(size, total*size), audio...)
 		// The last page is missing, so nothing shows that the stream has ended before the video.
 		pages = pages[:len(pages)-1]
 
 		for _, at := range []int{60, len(pages)} {
 			file := slices.Concat(
-				otherPage(flactest.OggFirst), slices.Concat(pages[:at]...), video, slices.Concat(pages[at:]...),
+				flactest.OggDecoy(flactest.OggFirst), slices.Concat(pages[:at]...), video, slices.Concat(pages[at:]...),
 			)
 
 			assert.Less(t, readsOf(t, file, readSize), 24*len(file)/readSize, "page %d, with a length of %d", at, total)
@@ -186,7 +186,7 @@ func TestLenLongFrame(t *testing.T) {
 
 	const size, repeats, channel = 80, 110, 65535 * 2
 
-	made := fixedStream(216, 2, 300, size).frames
+	made := flactest.FixedRecording(216, 2, 300, size).Frames
 	inside := slices.Concat(
 		make([]byte, len(made[5])+len(made[6])), slices.Concat(made[7:20]...), bytes.Repeat(made[5], repeats),
 	)
@@ -198,7 +198,7 @@ func TestLenLongFrame(t *testing.T) {
 	for _, total := range []uint64{0, 900} {
 		// The two bytes at the end are a wrong CRC.
 		file := slices.Concat(
-			fixedInfo(size, total*size), slices.Concat(made[:5]...), longHeader(5).Bytes(), first, others, []byte("no"),
+			flactest.FixedInfo(size, total*size), slices.Concat(made[:5]...), flactest.LongHeader(5).Bytes(), first, others, []byte("no"),
 		)
 
 		assert.Less(t, readsOf(t, file, readSize), 50*len(file)/readSize, "with a length of %d", total)
@@ -213,7 +213,7 @@ func TestLenFalseHeaders(t *testing.T) {
 
 	const size, frames = 16, 1400
 
-	made := fixedStream(5, 1, 2*frames, size).frames
+	made := flactest.FixedRecording(5, 1, 2*frames, size).Frames
 	hidden := make([][]byte, 0, len(made))
 
 	for number, each := range made {
@@ -227,7 +227,7 @@ func TestLenFalseHeaders(t *testing.T) {
 		"at the ends":        hidden,
 		"where they go down": slices.Concat(made[:frames], hidden[frames:], made),
 	} {
-		file := slices.Concat(fixedInfo(size, 0), slices.Concat(audio...), rest)
+		file := slices.Concat(flactest.FixedInfo(size, 0), slices.Concat(audio...), rest)
 
 		// The look and the searches after it can each reach the limit once. The rest is for the work that has none.
 		most := 4 * int64(4*len(file)+16<<20)
@@ -248,23 +248,23 @@ func TestLenLooseBytes(t *testing.T) {
 
 	const size, frames = 80, 6000
 
-	quiet := audio{channels: [][]int64{make([]int64, size)}, layout: 0, bitDepth: 16}
+	quiet := flactest.Silence(1, size)
 	loose := make([][]byte, 0, frames)
 
 	for number := range uint64(frames) {
 		// The frames are as short as they can be, so many of them lie near the ends of the file.
-		header := quiet.header(number)
+		header := quiet.Header(number)
 
 		header.BlockSize, header.Stored = flactest.BlockSize8, []byte{size - 1}
 
 		loose = append(loose, append(header.Frame(make([]byte, 3)), 'o'))
 	}
 
-	info := streamInfo(44100, 1, 16)
+	info := flactest.VariableInfo(44100, 1, 16)
 
 	for name, file := range map[string][]byte{
 		"native": slices.Concat(info, slices.Concat(loose...)),
-		"ogg":    slices.Concat(flactest.OggStream{Segments: 20, Serial: flacSerial}.Pages(info, loose...)...),
+		"ogg":    slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(info, loose...)...),
 	} {
 		assert.Less(t, readsOf(t, file, readSize), 100, name)
 	}
@@ -280,9 +280,9 @@ func TestSeekLongVideo(t *testing.T) {
 		audio = audio[:len(audio)-1]
 	}
 
-	video := bytes.Repeat(flactest.OggPacket(otherSerial, 0, strings.Repeat("o", 65_025)), 280)
+	video := bytes.Repeat(flactest.OggPacket(flactest.OtherSerial, 0, strings.Repeat("o", 65_025)), 280)
 	alone := slices.Concat(film(func(int, int) int { return 0 }, 0, audio), video)
-	next := slices.Concat(flactest.OggStream{Segments: 20, Serial: laterSerial}.Pages(fixedInfo(partBlock, 0), audio[:10]...)...)
+	next := slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.LaterSerial}.Pages(flactest.FixedInfo(partBlock, 0), audio[:10]...)...)
 
 	for name, file := range map[string][]byte{"alone": alone, "before another stream": slices.Concat(alone, next)} {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
@@ -297,16 +297,8 @@ func TestSeekLongVideo(t *testing.T) {
 	}
 }
 
-// longHeader returns the header of a frame of 65,535 samples in 8 channels, the most that a frame can hold.
-func longHeader(number uint64) flactest.Header {
-	return flactest.Header{
-		Stored: []byte{0xff, 0xfe}, Number: number, BlockSize: flactest.BlockSize16, SampleRate: flactest.SampleRate44100,
-		Channels: 7, BitDepth: flactest.BitDepth16, Variable: false,
-	}
-}
-
-// falseHeader returns such a header with the byte after it, which gives the type of the first channel. The rest of the
-// frame is missing.
+// falseHeader returns the header of the largest frame there can be, and the byte after it, which gives the type of the
+// first channel. The rest of the frame is missing.
 func falseHeader(number uint64) []byte {
-	return append(longHeader(number).Bytes(), flactest.Verbatim<<1)
+	return append(flactest.LongHeader(number).Bytes(), flactest.Verbatim<<1)
 }

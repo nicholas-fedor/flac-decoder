@@ -33,13 +33,13 @@ const (
 func TestSeek(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(40, 2, seekFrames, seekBlock)
+	made := flactest.FixedRecording(40, 2, seekFrames, seekBlock)
 
 	var points, backward []flactest.SeekPoint
 
-	offset, harmed := uint64(0), slices.Clone(made.frames)
+	offset, harmed := uint64(0), slices.Clone(made.Frames)
 
-	for at, whole := range made.frames {
+	for at, whole := range made.Frames {
 		if at%50 == 0 {
 			sample := uint64(at * seekBlock)
 			points = append(points, flactest.SeekPoint{Sample: sample, Offset: offset, BlockSize: seekBlock})
@@ -47,30 +47,30 @@ func TestSeek(t *testing.T) {
 		}
 
 		if at%60 < 3 || at > seekFrames-3 {
-			harmed[at] = damaged(whole)
+			harmed[at] = flactest.Damaged(whole)
 		}
 
 		offset += uint64(len(whole))
 	}
 
 	outside := flactest.SeekPoint{Sample: 9, Offset: math.MaxInt64, BlockSize: 1}
-	info := fixedInfo(seekBlock, 0)
+	info := flactest.FixedInfo(seekBlock, 0)
 	junk := make([]byte, 150000)
 
 	for name, file := range map[string][]byte{
-		"no seek table":          append(slices.Clone(info), made.from(0)...),
-		"seek table":             append(seekTable(points...), made.from(0)...),
-		"seek table of zeros":    append(seekTable(make([]flactest.SeekPoint, 20)...), made.from(0)...),
-		"seek table backward":    append(seekTable(backward...), made.from(0)...),
-		"point outside the file": append(seekTable(outside), made.from(0)...),
-		"variable block size":    append(streamInfo(44100, 2, 16), variableStream(true).from(0)...),
-		"old variable":           append(streamInfo(44100, 2, 16), variableStream(false).from(0)...),
+		"no seek table":          append(slices.Clone(info), made.From(0)...),
+		"seek table":             append(flactest.FixedInfo(seekBlock, 0, flactest.SeekTable(points...)), made.From(0)...),
+		"seek table of zeros":    append(flactest.FixedInfo(seekBlock, 0, flactest.SeekTable(make([]flactest.SeekPoint, 20)...)), made.From(0)...),
+		"seek table backward":    append(flactest.FixedInfo(seekBlock, 0, flactest.SeekTable(backward...)), made.From(0)...),
+		"point outside the file": append(flactest.FixedInfo(seekBlock, 0, flactest.SeekTable(outside)), made.From(0)...),
+		"variable block size":    append(flactest.VariableInfo(44100, 2, 16), flactest.VariableRecording(true).From(0)...),
+		"old variable":           append(flactest.VariableInfo(44100, 2, 16), flactest.VariableRecording(false).From(0)...),
 		"damaged frames":         append(slices.Clone(info), slices.Concat(harmed...)...),
-		"long gap":               slices.Concat(info, made.part(0, 100), made.from(180)),
-		"joined midway":          made.from(60),
-		"junk":                   slices.Concat(made.from(0)[:200000], junk, made.from(0)[200000:], junk),
-		"one frame":              made.frames[0],
-		"change of format":       append(made.from(0), fixedStream(41, 1, 600, seekBlock).from(0)...),
+		"long gap":               slices.Concat(info, made.Part(0, 100), made.From(180)),
+		"joined midway":          made.From(60),
+		"junk":                   slices.Concat(made.From(0)[:200000], junk, made.From(0)[200000:], junk),
+		"one frame":              made.Frames[0],
+		"change of format":       append(made.From(0), flactest.FixedRecording(41, 1, 600, seekBlock).From(0)...),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -127,10 +127,10 @@ func TestSeek(t *testing.T) {
 func TestSeekStats(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(42, 2, seekFrames, seekBlock)
-	made.frames[200] = damaged(made.frames[200])
+	made := flactest.FixedRecording(42, 2, seekFrames, seekBlock)
+	made.Frames[200] = flactest.Damaged(made.Frames[200])
 
-	decoder, err := Open(t.Context(), bytes.NewReader(made.from(0)))
+	decoder, err := Open(t.Context(), bytes.NewReader(made.From(0)))
 	require.NoError(t, err)
 	assert.Equal(t, Stats{Frames: 1, Resyncs: 0, Silenced: 0}, decoder.Stats())
 
@@ -147,7 +147,7 @@ func TestSeekStats(t *testing.T) {
 	assert.Equal(t, Stats{Frames: 13, Resyncs: 1, Silenced: 400}, decoder.Stats())
 
 	// Nothing before the first sample is left out.
-	decoder, err = Open(t.Context(), bytes.NewReader(append(make([]byte, 99), made.from(0)...)))
+	decoder, err = Open(t.Context(), bytes.NewReader(append(make([]byte, 99), made.From(0)...)))
 	require.NoError(t, err)
 	assert.Equal(t, Stats{Frames: 1, Resyncs: 1, Silenced: 0}, decoder.Stats())
 }
@@ -156,13 +156,13 @@ func TestSeekStats(t *testing.T) {
 func TestSeekErrors(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(43, 2, 3, 80)
+	made := flactest.FixedRecording(43, 2, 3, 80)
 
-	decoder, err := OpenStream(t.Context(), bytes.NewReader(made.from(0)))
+	decoder, err := OpenStream(t.Context(), bytes.NewReader(made.From(0)))
 	require.NoError(t, err)
 	require.Equal(t, ErrNotSeekable, decoder.Seek(t.Context(), 0))
 
-	decoder, err = Open(t.Context(), bytes.NewReader(made.from(0)))
+	decoder, err = Open(t.Context(), bytes.NewReader(made.From(0)))
 	require.NoError(t, err)
 
 	for _, sample := range []int64{-1, 241, math.MaxInt64} {
@@ -171,7 +171,7 @@ func TestSeekErrors(t *testing.T) {
 
 	got, err := readAll(t, decoder, 64)
 	require.Equal(t, io.EOF, err)
-	assert.Equal(t, made.samples, got)
+	assert.Equal(t, made.Samples, got)
 }
 
 // TestSeekFailure checks that a seek that fails leaves the decoder where it was, within a frame, in
@@ -179,16 +179,16 @@ func TestSeekErrors(t *testing.T) {
 func TestSeekFailure(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(44, 2, seekFrames, seekBlock)
-	made.frames[20] = damaged(made.frames[20])
+	made := flactest.FixedRecording(44, 2, seekFrames, seekBlock)
+	made.Frames[20] = flactest.Damaged(made.Frames[20])
 
-	want := slices.Clone(made.samples)
+	want := slices.Clone(made.Samples)
 	clear(want[2*20*500 : 2*21*500])
 
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	file := &brittleFile{Reader: bytes.NewReader(made.from(0)), reads: math.MaxInt, seeks: math.MaxInt}
+	file := &flactest.BrittleFile{Reader: bytes.NewReader(made.From(0)), Reads: math.MaxInt, Seeks: math.MaxInt}
 
 	decoder, err := Open(t.Context(), file)
 	require.NoError(t, err)
@@ -197,12 +197,12 @@ func TestSeekFailure(t *testing.T) {
 		for name, fail := range map[string]func() error{
 			"canceled": func() error { return decoder.Seek(canceled, 100000) },
 			"read": func() error {
-				file.reads = 0
+				file.Reads = 0
 
 				return decoder.Seek(t.Context(), 100000)
 			},
 			"seek": func() error {
-				file.seeks = 0
+				file.Seeks = 0
 
 				return decoder.Seek(t.Context(), 100000)
 			},
@@ -215,12 +215,12 @@ func TestSeekFailure(t *testing.T) {
 			if name == "canceled" {
 				require.ErrorIs(t, err, context.Canceled)
 			} else {
-				require.ErrorIs(t, err, errBroken)
+				require.ErrorIs(t, err, flactest.ErrBroken)
 			}
 
 			assert.Equal(t, stand, decoder.Position(), name)
 
-			file.reads, file.seeks = math.MaxInt, math.MaxInt
+			file.Reads, file.Seeks = math.MaxInt, math.MaxInt
 
 			got := make([]int32, 2*1100)
 			read, err := decoder.Read(got)
@@ -243,16 +243,16 @@ func TestSeekFailureInSilence(t *testing.T) {
 
 	const stand = 90
 
-	made, short := fixedStream(46, 2, 3, 80), noise(47, 2, 16, 16)
-	first, second := made.frames[0], damaged(made.frames[1])
-	header := short.header(2080)
+	made, short := flactest.FixedRecording(46, 2, 3, 80), flactest.Noise(47, 2, 16, 16)
+	first, second := made.Frames[0], flactest.Damaged(made.Frames[1])
+	header := short.Header(2080)
 	header.Variable = true
 
 	for name, frames := range map[string][]byte{
-		"missing frame":                      slices.Concat(first, made.frames[2]),
+		"missing frame":                      slices.Concat(first, made.Frames[2]),
 		"damaged end":                        slices.Concat(first, second),
-		"damaged frame before other formats": slices.Concat(first, second, noise(48, 1, 80, 16).frame(2)),
-		"long gap before a short block":      slices.Concat(first, header.Frame(short.subframes())),
+		"damaged frame before other formats": slices.Concat(first, second, flactest.Noise(48, 1, 80, 16).Frame(2)),
+		"long gap before a short block":      slices.Concat(first, header.Frame(short.Subframes())),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -263,7 +263,7 @@ func TestSeekFailureInSilence(t *testing.T) {
 			var stats [2]Stats
 
 			for failures := range stats {
-				decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(80, 0), frames...)))
+				decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(80, 0), frames...)))
 				require.NoError(t, err)
 				require.NoError(t, decoder.Seek(t.Context(), stand))
 
@@ -289,16 +289,16 @@ func TestSeekFailureInSilence(t *testing.T) {
 func TestSeekFailures(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(45, 2, seekFrames, seekBlock)
+	made := flactest.FixedRecording(45, 2, seekFrames, seekBlock)
 
 	for reads := 0; ; reads++ {
-		file := &brittleFile{Reader: bytes.NewReader(made.from(0)), reads: math.MaxInt, seeks: math.MaxInt}
+		file := &flactest.BrittleFile{Reader: bytes.NewReader(made.From(0)), Reads: math.MaxInt, Seeks: math.MaxInt}
 
 		decoder, err := Open(t.Context(), file)
 		require.NoError(t, err)
 		require.NoError(t, decoder.Seek(t.Context(), 7))
 
-		file.reads = reads
+		file.Reads = reads
 
 		err = decoder.Seek(t.Context(), 100000)
 		if err == nil {
@@ -307,14 +307,14 @@ func TestSeekFailures(t *testing.T) {
 			break
 		}
 
-		require.ErrorIs(t, decoder.Seek(t.Context(), 100000), errBroken)
+		require.ErrorIs(t, decoder.Seek(t.Context(), 100000), flactest.ErrBroken)
 
-		file.reads = math.MaxInt
+		file.Reads = math.MaxInt
 		got := make([]int32, 2*1100)
 
 		_, err = decoder.Read(got)
 		require.NoError(t, err)
-		assert.Equal(t, made.samples[2*7:2*1107], got, "%d reads", reads)
+		assert.Equal(t, made.Samples[2*7:2*1107], got, "%d reads", reads)
 	}
 }
 
@@ -323,9 +323,9 @@ func TestHere(t *testing.T) {
 	t.Parallel()
 
 	none := place{offset: unknown, sample: unknown}
-	audio := fixedStream(42, 2, seekFrames, seekBlock).from(0)
+	audio := flactest.FixedRecording(42, 2, seekFrames, seekBlock).From(0)
 
-	for _, file := range [][]byte{audio, slices.Concat(audio, noise(41, 1, seekBlock, 16).frame(seekFrames))} {
+	for _, file := range [][]byte{audio, slices.Concat(audio, flactest.Noise(41, 1, seekBlock, 16).Frame(seekFrames))} {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err)
 		require.NoError(t, decoder.Seek(t.Context(), 7*seekBlock+1))
@@ -342,29 +342,29 @@ func TestHere(t *testing.T) {
 func TestSeekOn(t *testing.T) {
 	t.Parallel()
 
-	first, second := fixedStream(42, 2, 20, seekBlock), fixedStream(43, 2, 20, seekBlock)
-	file := &brittleFile{Reader: bytes.NewReader(append(first.from(0), second.from(0)...)), reads: 99, seeks: 99}
+	first, second := flactest.FixedRecording(42, 2, 20, seekBlock), flactest.FixedRecording(43, 2, 20, seekBlock)
+	file := &flactest.BrittleFile{Reader: bytes.NewReader(append(first.From(0), second.From(0)...)), Reads: 99, Seeks: 99}
 
 	decoder, err := Open(t.Context(), file)
 	require.NoError(t, err)
 	require.NoError(t, decoder.Seek(t.Context(), 5*seekBlock))
 
-	file.seeks = 0
+	file.Seeks = 0
 
 	require.NoError(t, decoder.Seek(t.Context(), 8*seekBlock-1))
 
 	_, samples, err := decodeGroups(decoder, 1)
 	require.NoError(t, err)
-	assert.Equal(t, first.samples[2*(8*seekBlock-1):2*8*seekBlock], samples)
+	assert.Equal(t, first.Samples[2*(8*seekBlock-1):2*8*seekBlock], samples)
 
-	file.seeks = 99
+	file.Seeks = 99
 
 	require.NoError(t, decoder.Seek(t.Context(), 20*seekBlock-1))
 	require.NoError(t, decoder.Seek(t.Context(), 20*seekBlock))
 
 	_, samples, err = decodeGroups(decoder, 1)
 	require.NoError(t, err)
-	assert.Equal(t, second.samples[:2], samples)
+	assert.Equal(t, second.Samples[:2], samples)
 }
 
 // TestSeekWrongNumbers checks that seeks end in a file whose numbers do not go up.
@@ -381,7 +381,7 @@ func TestSeekWrongNumbers(t *testing.T) {
 
 			file := make([]byte, 0, 2*2*seekFrames*(seekBlock+10))
 			for at := range uint64(seekFrames) {
-				file = append(file, noise(at, 2, seekBlock, 16).frame(number(at))...)
+				file = append(file, flactest.Noise(at, 2, seekBlock, 16).Frame(number(at))...)
 			}
 
 			decoder, err := Open(t.Context(), bytes.NewReader(file))

@@ -21,25 +21,25 @@ import (
 func TestFormatChange(t *testing.T) {
 	t.Parallel()
 
-	first := noise(8, 2, 50, 16)
+	first := flactest.Noise(8, 2, 50, 16)
 
 	for name, other := range map[string][]byte{
-		"channels":  noise(9, 1, 50, 16).frame(1),
-		"bit depth": noise(9, 2, 50, 24).frame(1),
+		"channels":  flactest.Noise(9, 1, 50, 16).Frame(1),
+		"bit depth": flactest.Noise(9, 2, 50, 24).Frame(1),
 		"sample rate": flactest.Header{
 			Stored: []byte{49, 48}, Number: 1, BlockSize: flactest.BlockSize8, SampleRate: flactest.SampleRateKilohertz,
 			Channels: flactest.Stereo, BitDepth: flactest.BitDepth16, Variable: false,
-		}.Frame(noise(9, 2, 50, 16).subframes()),
+		}.Frame(flactest.Noise(9, 2, 50, 16).Subframes()),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			decoder, err := OpenStream(t.Context(), bytes.NewReader(slices.Concat(first.frame(0), other, first.frame(2))))
+			decoder, err := OpenStream(t.Context(), bytes.NewReader(slices.Concat(first.Frame(0), other, first.Frame(2))))
 			require.NoError(t, err)
 
 			got, err := readAll(t, decoder, 64)
 			require.Equal(t, io.EOF, err)
-			assert.Equal(t, first.interleaved(), got)
+			assert.Equal(t, first.Interleaved(), got)
 
 			_, err = decoder.Read(make([]int32, 2))
 			assert.Equal(t, io.EOF, err)
@@ -54,16 +54,16 @@ func TestFormatChange(t *testing.T) {
 func TestDamage(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(10, 2, 4, 80)
-	made.frames[1][100] ^= 1
+	made := flactest.FixedRecording(10, 2, 4, 80)
+	made.Frames[1][100] ^= 1
 
-	stream := slices.Concat(made.frames[0], []byte("\xffjunk"), made.from(1), []byte("\xffTAG\xff"))
+	stream := slices.Concat(made.Frames[0], []byte("\xffjunk"), made.From(1), []byte("\xffTAG\xff"))
 
 	for _, decoder := range openBoth(t, stream) {
 		got, err := readAll(t, decoder, 64)
 		require.Equal(t, io.EOF, err)
 
-		want := slices.Clone(made.samples)
+		want := slices.Clone(made.Samples)
 		clear(want[2*80 : 2*160])
 		assert.Equal(t, want, got)
 		assert.Equal(t, Stats{Frames: 3, Resyncs: 1, Silenced: 80}, decoder.Stats())
@@ -75,12 +75,12 @@ func TestDamage(t *testing.T) {
 func TestCutStream(t *testing.T) {
 	t.Parallel()
 
-	first, second := noise(13, 2, 80, 16), noise(14, 2, 80, 16)
-	whole, last := first.frame(0), second.frame(1)
+	first, second := flactest.Noise(13, 2, 80, 16), flactest.Noise(14, 2, 80, 16)
+	whole, last := first.Frame(0), second.Frame(1)
 
 	for kept := syncSize; kept < len(last); kept++ {
-		want := first.interleaved()
-		if kept >= len(second.header(1).Bytes()) {
+		want := first.Interleaved()
+		if kept >= len(second.Header(1).Bytes()) {
 			want = append(want, make([]int32, 2*80)...)
 		}
 
@@ -101,13 +101,13 @@ func TestCutStream(t *testing.T) {
 func TestCutBetweenFrames(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(29, 2, 3, 80)
+	made := flactest.FixedRecording(29, 2, 3, 80)
 
 	for total, want := range map[uint64]error{0: io.EOF, 200: io.EOF, 240: io.EOF, 241: io.ErrUnexpectedEOF} {
-		for _, decoder := range openBoth(t, append(fixedInfo(80, total), made.from(0)...)) {
+		for _, decoder := range openBoth(t, append(flactest.FixedInfo(80, total), made.From(0)...)) {
 			got, err := readAll(t, decoder, 64)
 			require.Equal(t, want, err, "%d samples in STREAMINFO", total)
-			assert.Equal(t, made.samples, got)
+			assert.Equal(t, made.Samples, got)
 			assert.Equal(t, int64(240), decoder.Position())
 		}
 	}
@@ -117,9 +117,9 @@ func TestCutBetweenFrames(t *testing.T) {
 func TestDamagedEnd(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(30, 2, 6, 80)
-	made.frames[4][50] ^= 1
-	made.frames[5][50] ^= 1
+	made := flactest.FixedRecording(30, 2, 6, 80)
+	made.Frames[4][50] ^= 1
+	made.Frames[5][50] ^= 1
 
 	tests := []struct {
 		name            string
@@ -128,21 +128,21 @@ func TestDamagedEnd(t *testing.T) {
 		silent, resyncs int
 	}{
 		{"end of the stream", nil, io.EOF, 2, 0},
-		{"a damaged frame of another format", damaged(noise(31, 1, 80, 16).frame(6)), io.EOF, 2, 0},
-		{"a damaged frame far ahead", damaged(noise(31, 2, 80, 16).frame(200)), io.EOF, 2, 0},
-		{"a damaged frame from before", damaged(noise(31, 2, 80, 16).frame(2)), io.EOF, 2, 0},
-		{"a whole frame of another format", noise(31, 1, 80, 16).frame(6), io.EOF, 2, 1},
-		{"a cut frame", noise(31, 2, 80, 16).frame(6)[:100], io.ErrUnexpectedEOF, 3, 0},
-		{"a cut frame of another format", noise(31, 1, 80, 16).frame(6)[:100], io.ErrUnexpectedEOF, 2, 0},
+		{"a damaged frame of another format", flactest.Damaged(flactest.Noise(31, 1, 80, 16).Frame(6)), io.EOF, 2, 0},
+		{"a damaged frame far ahead", flactest.Damaged(flactest.Noise(31, 2, 80, 16).Frame(200)), io.EOF, 2, 0},
+		{"a damaged frame from before", flactest.Damaged(flactest.Noise(31, 2, 80, 16).Frame(2)), io.EOF, 2, 0},
+		{"a whole frame of another format", flactest.Noise(31, 1, 80, 16).Frame(6), io.EOF, 2, 1},
+		{"a cut frame", flactest.Noise(31, 2, 80, 16).Frame(6)[:100], io.ErrUnexpectedEOF, 3, 0},
+		{"a cut frame of another format", flactest.Noise(31, 1, 80, 16).Frame(6)[:100], io.ErrUnexpectedEOF, 2, 0},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			want := append(slices.Clone(made.samples[:2*4*80]), make([]int32, 2*80*tt.silent)...)
+			want := append(slices.Clone(made.Samples[:2*4*80]), make([]int32, 2*80*tt.silent)...)
 
-			for _, decoder := range openBoth(t, slices.Concat(fixedInfo(80, 0), made.from(0), tt.after)) {
+			for _, decoder := range openBoth(t, slices.Concat(flactest.FixedInfo(80, 0), made.From(0), tt.after)) {
 				got, err := readAll(t, decoder, 100)
 				require.Equal(t, tt.want, err)
 				assert.Equal(t, want, got)
@@ -162,12 +162,12 @@ func TestDamagedEndLimit(t *testing.T) {
 		longest = maxSilentSeconds * 44100
 	)
 
-	made := fixedStream(36, 1, 7, size)
+	made := flactest.FixedRecording(36, 1, 7, size)
 	for at := 2; at < 6; at++ {
-		made.frames[at] = damaged(made.frames[at])
+		made.Frames[at] = flactest.Damaged(made.Frames[at])
 	}
 
-	for whole, frames := range [][][]byte{made.frames[:6], made.frames} {
+	for whole, frames := range [][][]byte{made.Frames[:6], made.Frames} {
 		for _, decoder := range openBoth(t, slices.Concat(frames...)) {
 			_, err := readAll(t, decoder, 5000)
 			require.Equal(t, io.EOF, err)
@@ -182,7 +182,7 @@ func TestDamagedEndLimit(t *testing.T) {
 func TestOnlyDamage(t *testing.T) {
 	t.Parallel()
 
-	for _, decoder := range openBoth(t, append(fixedInfo(80, 0), damaged(noise(37, 2, 80, 16).frame(3))...)) {
+	for _, decoder := range openBoth(t, append(flactest.FixedInfo(80, 0), flactest.Damaged(flactest.Noise(37, 2, 80, 16).Frame(3))...)) {
 		got, err := readAll(t, decoder, 64)
 		require.Equal(t, io.EOF, err)
 		assert.Empty(t, got)
@@ -194,21 +194,25 @@ func TestOnlyDamage(t *testing.T) {
 func TestReadErrorInDamage(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(38, 2, 5, 80)
-	made.frames[2], made.frames[4] = damaged(made.frames[2]), damaged(made.frames[4])
+	made := flactest.FixedRecording(38, 2, 5, 80)
+	made.Frames[2], made.Frames[4] = flactest.Damaged(made.Frames[2]), flactest.Damaged(made.Frames[4])
 
-	want := slices.Clone(made.samples)
+	want := slices.Clone(made.Samples)
 	clear(want[2*2*80 : 2*3*80])
 	clear(want[2*4*80:])
 
-	stream := slices.Concat(made.frames[0], []byte("junk"), made.from(1))
+	stream := slices.Concat(made.Frames[0], []byte("junk"), made.From(1))
 
-	for at := len(made.frames[0]); at <= len(stream); at++ {
-		decoder, err := OpenStream(t.Context(), &steps{{nil, stream[:at]}, {errBroken, nil}, {nil, stream[at:]}})
+	for at := len(made.Frames[0]); at <= len(stream); at++ {
+		decoder, err := OpenStream(t.Context(), &flactest.Steps{
+			{Err: nil, Data: stream[:at]},
+			{Err: flactest.ErrBroken, Data: nil},
+			{Err: nil, Data: stream[at:]},
+		})
 		require.NoError(t, err)
 
 		got, err := readAll(t, decoder, 64)
-		require.ErrorIs(t, err, errBroken)
+		require.ErrorIs(t, err, flactest.ErrBroken)
 
 		rest, err := readAll(t, decoder, 64)
 		require.Equal(t, io.EOF, err)
@@ -222,10 +226,10 @@ func TestReadErrorInDamage(t *testing.T) {
 func TestDroppedStream(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(39, 2, 2, 80)
+	made := flactest.FixedRecording(39, 2, 2, 80)
 
 	for _, kept := range []int{0, 1, 5, 100} {
-		stream := append(slices.Clone(made.frames[0]), made.frames[1][:kept]...)
+		stream := append(slices.Clone(made.Frames[0]), made.Frames[1][:kept]...)
 
 		decoder, err := OpenStream(t.Context(), io.MultiReader(bytes.NewReader(stream), iotest.ErrReader(io.ErrUnexpectedEOF)))
 		require.NoError(t, err)
@@ -257,10 +261,10 @@ func TestGap(t *testing.T) {
 	}{
 		{"frame numbers", nil, 1, false, 3, 3},
 		{"sample numbers", nil, 80, true, 3, 3},
-		{"old sample numbers", streamInfo(44100, 2, 16), 80, false, 3, 3},
-		{"old sample numbers that STREAMINFO denies", fixedInfo(80, 0), 80, false, 3, 3},
-		{"frame numbers that STREAMINFO denies", streamInfo(44100, 2, 16), 1, false, 3, 3},
-		{"wrong block size in STREAMINFO", fixedInfo(4096, 0), 1, false, 3, 3},
+		{"old sample numbers", flactest.VariableInfo(44100, 2, 16), 80, false, 3, 3},
+		{"old sample numbers that STREAMINFO denies", flactest.FixedInfo(80, 0), 80, false, 3, 3},
+		{"frame numbers that STREAMINFO denies", flactest.VariableInfo(44100, 2, 16), 1, false, 3, 3},
+		{"wrong block size in STREAMINFO", flactest.FixedInfo(4096, 0), 1, false, 3, 3},
 		{"longest silence", nil, 1, false, 50, 50},
 		{"longer gap", nil, 1, false, 51, 50},
 	}
@@ -274,13 +278,13 @@ func TestGap(t *testing.T) {
 			var samples []int32
 
 			for at := range uint64(frames) {
-				made := noise(at, 2, 80, 16)
-				samples = append(samples, made.interleaved()...)
+				made := flactest.Noise(at, 2, 80, 16)
+				samples = append(samples, made.Interleaved()...)
 
 				if at < before || at >= before+uint64(tt.gone) {
-					header := made.header(at * tt.step)
+					header := made.Header(at * tt.step)
 					header.Variable = tt.variable
-					stream = append(stream, header.Frame(made.subframes())...)
+					stream = append(stream, header.Frame(made.Subframes())...)
 				}
 			}
 
@@ -302,12 +306,12 @@ func TestGap(t *testing.T) {
 func TestEarlyGap(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(49, 2, 20, 16)
+	made := flactest.FixedRecording(49, 2, 20, 16)
 
-	for at, decoder := range openBoth(t, slices.Concat(fixedInfo(16, 0), made.frames[0], made.from(16))) {
+	for at, decoder := range openBoth(t, slices.Concat(flactest.FixedInfo(16, 0), made.Frames[0], made.From(16))) {
 		got, err := readAll(t, decoder, 64)
 		require.Equal(t, io.EOF, err)
-		assert.Equal(t, slices.Concat(made.samples[:2*16], make([]int32, 2*15*16*at), made.samples[2*16*16:]), got)
+		assert.Equal(t, slices.Concat(made.Samples[:2*16], make([]int32, 2*15*16*at), made.Samples[2*16*16:]), got)
 		assert.Equal(t, int64(20*16), decoder.Position())
 	}
 }
@@ -318,16 +322,16 @@ func TestEarlyGap(t *testing.T) {
 func TestRestart(t *testing.T) {
 	t.Parallel()
 
-	first, second := fixedStream(32, 2, 5, 80), fixedStream(33, 2, 4, 30)
-	first.frames[2], second.frames[2] = damaged(first.frames[2]), damaged(second.frames[2])
-	first.frames[4] = damaged(first.frames[4])
+	first, second := flactest.FixedRecording(32, 2, 5, 80), flactest.FixedRecording(33, 2, 4, 30)
+	first.Frames[2], second.Frames[2] = flactest.Damaged(first.Frames[2]), flactest.Damaged(second.Frames[2])
+	first.Frames[4] = flactest.Damaged(first.Frames[4])
 
-	want := append(slices.Clone(first.samples), second.samples...)
+	want := append(slices.Clone(first.Samples), second.Samples...)
 	clear(want[2*2*80 : 2*3*80])
 	clear(want[2*4*80 : 2*5*80])
 	clear(want[2*(5*80+2*30) : 2*(5*80+3*30)])
 
-	for _, decoder := range openBoth(t, slices.Concat(fixedInfo(80, 5*80), first.from(0), second.from(0))) {
+	for _, decoder := range openBoth(t, slices.Concat(flactest.FixedInfo(80, 5*80), first.From(0), second.From(0))) {
 		got, err := readAll(t, decoder, 64)
 		require.Equal(t, io.EOF, err)
 		assert.Equal(t, want, got)
@@ -355,23 +359,23 @@ func TestRestart(t *testing.T) {
 func TestWaste(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(34, 2, 100, 80)
-	crafted := damaged(longHeader(0).Frame(make([]byte, 8*3)))
+	made := flactest.FixedRecording(34, 2, 100, 80)
+	crafted := flactest.Damaged(flactest.LongHeader(0).Frame(make([]byte, 8*3)))
 
 	for count, kept := range map[int]int{20: 100, 20000: 50} {
-		for _, decoder := range openBoth(t, slices.Concat(made.frames[0], bytes.Repeat(crafted, count), made.from(1))) {
+		for _, decoder := range openBoth(t, slices.Concat(made.Frames[0], bytes.Repeat(crafted, count), made.From(1))) {
 			got, err := readAll(t, decoder, 64)
 			require.Equal(t, io.EOF, err)
 			require.GreaterOrEqual(t, len(got), 2*80*kept, "%d frames that fail", count)
-			assert.Equal(t, made.samples[len(made.samples)-2*80*kept:], got[len(got)-2*80*kept:], "%d frames that fail", count)
+			assert.Equal(t, made.Samples[len(made.Samples)-2*80*kept:], got[len(got)-2*80*kept:], "%d frames that fail", count)
 		}
 	}
 
 	// The first read passes over every whole frame here. A search still finds one, and its number counts frames.
-	head := append(fixedInfo(80, 0), bytes.Repeat(crafted, 40)...)
-	other := noise(174, 1, 160, 16).frame(3)
+	head := append(flactest.FixedInfo(80, 0), bytes.Repeat(crafted, 40)...)
+	other := flactest.Noise(174, 1, 160, 16).Frame(3)
 
-	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(head, other, made.from(50))))
+	decoder, err := Open(t.Context(), bytes.NewReader(slices.Concat(head, other, made.From(50))))
 	require.NoError(t, err)
 	require.Zero(t, decoder.Stats().Frames)
 

@@ -57,7 +57,7 @@ func runFixtures(b *testing.B, run func(b *testing.B, data []byte)) {
 
 // longFile builds the audio of a file of 28 minutes whose quiet and loud parts take very different numbers of
 // bytes, and a seek point for every 10 seconds of it.
-func longFile() ([]byte, []byte) {
+func longFile() ([]byte, []flactest.SeekPoint) {
 	const (
 		size   = 4096
 		frames = 18000
@@ -67,7 +67,7 @@ func longFile() ([]byte, []byte) {
 
 	var (
 		bodies [2][]byte
-		points []byte
+		points []flactest.SeekPoint
 	)
 
 	// A channel of zeros takes 2 bits a sample in the quiet parts and 16 in the loud ones.
@@ -87,8 +87,7 @@ func longFile() ([]byte, []byte) {
 		}
 
 		if number%apart == 0 {
-			point := flactest.SeekPoint{Sample: number * size, Offset: uint64(len(audio)), BlockSize: size}
-			points = append(points, point.Bytes()...)
+			points = append(points, flactest.SeekPoint{Sample: number * size, Offset: uint64(len(audio)), BlockSize: size})
 		}
 
 		// One part in six is loud.
@@ -208,7 +207,7 @@ func BenchmarkOpenCrafted(b *testing.B) {
 // file they read. The file comes without a seek table and with one.
 func BenchmarkSeek(b *testing.B) {
 	audio, points := longFile()
-	table := flactest.Stream(flactest.Block{Type: flactest.TypeSeekTable, Last: true, Body: points})
+	table := flactest.Stream(flactest.SeekTable(points...))
 
 	tests := []struct {
 		name string

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
+	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
 // frameBytes is the size of each frame in the stretches that rowOf makes.
@@ -195,18 +196,20 @@ func TestStretches(t *testing.T) {
 
 	const size = 80
 
-	made := fixedStream(181, 2, 60, size)
-	part := made.part
+	made := flactest.FixedRecording(181, 2, 60, size)
+	part := made.Part
 
 	// lost returns a frame of which nothing is left, and the damaged one after it.
-	lost := func(at int) []byte { return append(make([]byte, len(made.frames[at])), damaged(made.frames[at+1])...) }
+	lost := func(at int) []byte {
+		return append(make([]byte, len(made.Frames[at])), flactest.Damaged(made.Frames[at+1])...)
+	}
 
 	// Two foreign frames, whose numbers count samples.
-	counted := append(noise(182, 2, size, 16).frame(900*size), noise(183, 2, size, 16).frame(901*size)...)
+	counted := append(flactest.Noise(182, 2, size, 16).Frame(900*size), flactest.Noise(183, 2, size, 16).Frame(901*size)...)
 
 	audio := slices.Concat(part(0, 20), lost(20), part(5, 10), lost(10), part(30, 31), counted, part(30, 31), part(2, 4))
 
-	decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, 0), audio...)))
+	decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 0), audio...)))
 	require.NoError(t, err)
 
 	decoder.position.limit = place{offset: unknown, sample: unknown}
@@ -228,8 +231,8 @@ func TestStretches(t *testing.T) {
 func TestInspectCrowded(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(176, 2, 600, 80).frames
-	samples := [][]byte{noise(1, 2, 80, 16).frame(9000), noise(2, 2, 80, 16).frame(9080), noise(3, 2, 80, 16).frame(9160)}
+	made := flactest.FixedRecording(176, 2, 600, 80).Frames
+	samples := [][]byte{flactest.Noise(1, 2, 80, 16).Frame(9000), flactest.Noise(2, 2, 80, 16).Frame(9080), flactest.Noise(3, 2, 80, 16).Frame(9160)}
 
 	// Each of these frames is a stretch, and the foreign ones after them have the numbers of them all.
 	apart := make([][]byte, 0, 130)
@@ -237,7 +240,7 @@ func TestInspectCrowded(t *testing.T) {
 		apart = append(apart, made[4*at])
 	}
 
-	across := slices.Concat(apart, fixedStream(178, 2, 600, 80).frames[1:])
+	across := slices.Concat(apart, flactest.FixedRecording(178, 2, 600, 80).Frames[1:])
 
 	for name, test := range map[string]struct {
 		audio     [][]byte
@@ -250,7 +253,7 @@ func TestInspectCrowded(t *testing.T) {
 		"many":          {slices.Concat(made[:300], slices.Repeat(made[5:6], 130), made[200:]), 121, 120, true},
 		"many with one": {across, 130, 120, true},
 	} {
-		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(80, 0), slices.Concat(test.audio...)...)))
+		decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(80, 0), slices.Concat(test.audio...)...)))
 		require.NoError(t, err, name)
 
 		found, err := decoder.inspect(t.Context())
@@ -273,7 +276,7 @@ func TestLenStretches(t *testing.T) {
 
 	const frames, size = 600, 80
 
-	made := fixedStream(176, 2, frames, size).frames
+	made := flactest.FixedRecording(176, 2, frames, size).Frames
 	repeat, zeros := made[10:20], make([]byte, len(made[0]))
 
 	// holes is the stream with 20 damaged frames.
@@ -282,14 +285,14 @@ func TestLenStretches(t *testing.T) {
 		holes[at] = zeros
 	}
 
-	small := [][]byte{tiny(100, size)}
+	small := [][]byte{flactest.Silence(2, size).ConstantFrame(100)}
 
 	// These frames have one channel.
-	mono := fixedStream(189, 1, 410, size).frames[400:]
+	mono := flactest.FixedRecording(189, 1, 410, size).Frames[400:]
 
 	// A copy of the start of the stream comes before another stream, which lacks its first frames.
-	late := fixedStream(196, 2, 800, size).frames[700:]
-	marked := slices.Concat([][]byte{fixedInfo(size, 0)}, made[400:], [][]byte{fixedInfo(size, 1)}, late)
+	late := flactest.FixedRecording(196, 2, 800, size).Frames[700:]
+	marked := slices.Concat([][]byte{flactest.FixedInfo(size, 0)}, made[400:], [][]byte{flactest.FixedInfo(size, 1)}, late)
 
 	for name, test := range map[string]struct {
 		audio [][]byte
@@ -300,7 +303,7 @@ func TestLenStretches(t *testing.T) {
 		"another marker after a copy":    {slices.Concat(made[:300], made[100:400], marked), frames},
 		"another format":                 {slices.Concat(made[:300], made[200:400], mono, made[410:]), 400},
 	} {
-		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, 0), slices.Concat(test.audio...)...)))
+		decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 0), slices.Concat(test.audio...)...)))
 		require.NoError(t, err, name)
 
 		length, _ := decoder.Len()
@@ -315,7 +318,7 @@ func TestLenCrowded(t *testing.T) {
 
 	const frames, size = 900, 80
 
-	made := fixedStream(176, 2, frames, size).frames
+	made := flactest.FixedRecording(176, 2, frames, size).Frames
 	repeat := made[10:20]
 
 	// again returns the start of the stream with a frame of it again so many times. Each needs a comparison.
@@ -331,11 +334,11 @@ func TestLenCrowded(t *testing.T) {
 		"the last stretch is the highest":       {slices.Concat(thin(made, 255), made[800:], repeat), frames},
 		"the highest comes after the last":      {slices.Concat(thin(made, 256), made[800:], repeat), 766},
 		"after it, up to the end":               {slices.Concat(thin(made, 256), made[800:]), frames},
-		"another stream after the last":         {slices.Concat(thin(made, 280), made[850:], fixedStream(179, 2, 1200, size).frames), frames},
+		"another stream after the last":         {slices.Concat(thin(made, 280), made[850:], flactest.FixedRecording(179, 2, 1200, size).Frames), frames},
 	} {
 		// A length that no frame ends at changes nothing.
 		for _, total := range []uint64{0, 1500 * size} {
-			decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, total), slices.Concat(test.audio...)...)))
+			decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, total), slices.Concat(test.audio...)...)))
 			require.NoError(t, err, name)
 
 			length, _ := decoder.Len()
@@ -351,14 +354,14 @@ func TestSeekCrowded(t *testing.T) {
 
 	const frames, lacking = 1200, 900
 
-	made := fixedStream(164, 2, frames, partBlock)
-	audio := fixedInfo(partBlock, 0)
+	made := flactest.FixedRecording(164, 2, frames, partBlock)
+	audio := flactest.FixedInfo(partBlock, 0)
 
-	for at, each := range made.frames {
+	for at, each := range made.Frames {
 		if at >= lacking || at%3 == 0 {
 			audio = append(audio, each...)
 		} else {
-			clear(made.samples[2*at*partBlock : 2*(at+1)*partBlock])
+			clear(made.Samples[2*at*partBlock : 2*(at+1)*partBlock])
 		}
 	}
 

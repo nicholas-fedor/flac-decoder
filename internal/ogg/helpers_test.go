@@ -19,9 +19,6 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
-// errBroken is what the readers of these tests fail with.
-var errBroken = errors.New("broken")
-
 // Numbers of the streams in the tests.
 const (
 	// flacSerial is the number of the FLAC stream.
@@ -62,7 +59,7 @@ type flakyReader struct {
 func (f *flakyReader) Read(buffer []byte) (int, error) {
 	f.failed = !f.failed
 	if f.failed {
-		return 0, errBroken
+		return 0, flactest.ErrBroken
 	}
 
 	return f.Reader.Read(buffer)
@@ -175,7 +172,7 @@ func collect(t *testing.T, data []byte, read func() (Part, error)) []int64 {
 		part, err := read()
 
 		switch {
-		case errors.Is(err, errBroken):
+		case errors.Is(err, flactest.ErrBroken):
 			continue
 		case err != nil:
 			require.Equal(t, io.EOF, err)

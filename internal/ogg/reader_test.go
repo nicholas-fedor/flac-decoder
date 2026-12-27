@@ -284,8 +284,8 @@ func TestReaderErrors(t *testing.T) {
 	got := collect(t, made.data, reader.Metadata)
 	assert.Equal(t, made.given, append(got, collect(t, made.data, reader.all)...))
 
-	_, err := startReader(iotest.ErrReader(errBroken)).Read(make([]byte, 1))
-	require.ErrorIs(t, err, errBroken)
+	_, err := startReader(iotest.ErrReader(flactest.ErrBroken)).Read(make([]byte, 1))
+	require.ErrorIs(t, err, flactest.ErrBroken)
 }
 
 // TestReaderMetadata checks where the metadata ends, and that it leaves out bytes between the pages.

@@ -31,19 +31,19 @@ func film(video func(stream, page int) int, total uint64, streams ...[][]byte) [
 	var file []byte
 
 	for stream, frames := range streams {
-		pages := flactest.OggStream{Segments: 8, Serial: flacSerial}.Pages(fixedInfo(partBlock, total*partBlock), frames...)
+		pages := flactest.OggStream{Segments: 8, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(partBlock, total*partBlock), frames...)
 
 		if stream < len(streams)-1 {
 			pages = pages[:len(pages)-1]
 		}
 
-		file = slices.Concat(file, otherPage(flactest.OggFirst), pages[0])
+		file = slices.Concat(file, flactest.OggDecoy(flactest.OggFirst), pages[0])
 
 		for page, audio := range pages[1:] {
 			file = append(file, audio...)
 
 			if size := video(stream, page); size > 0 {
-				file = append(file, flactest.OggPacket(otherSerial, 0, string(make([]byte, size)))...)
+				file = append(file, flactest.OggPacket(flactest.OtherSerial, 0, string(make([]byte, size)))...)
 			}
 		}
 	}
@@ -58,8 +58,8 @@ func TestVideo(t *testing.T) {
 
 	const frames = 100
 
-	made, other := fixedStream(301, 2, frames, partBlock), fixedStream(302, 2, 200, partBlock).frames
-	lost := [][]byte{make([]byte, len(made.frames[0]))}
+	made, other := flactest.FixedRecording(301, 2, frames, partBlock), flactest.FixedRecording(302, 2, 200, partBlock).Frames
+	lost := [][]byte{make([]byte, len(made.Frames[0]))}
 
 	// burst puts a large page of the video after one page with audio of each stream.
 	burst := func(at int) func(stream, page int) int {
@@ -85,10 +85,10 @@ func TestVideo(t *testing.T) {
 		total   uint64
 		want    int
 	}{
-		"another stream of that length": {[][][]byte{made.frames[:60], other[:frames]}, frames, 56},
-		"foreign frames":                {[][][]byte{slices.Concat(made.frames[:48], other[120:128], made.frames[56:])}, 0, frames},
+		"another stream of that length": {[][][]byte{made.Frames[:60], other[:frames]}, frames, 56},
+		"foreign frames":                {[][][]byte{slices.Concat(made.Frames[:48], other[120:128], made.Frames[56:])}, 0, frames},
 		"foreign frames after damage": {
-			[][][]byte{slices.Concat(made.frames[:47], lost, other[120:128], made.frames[56:])}, frames, frames,
+			[][][]byte{slices.Concat(made.Frames[:47], lost, other[120:128], made.Frames[56:])}, frames, frames,
 		},
 	} {
 		for beside, video := range videos {
@@ -123,8 +123,8 @@ func TestPlaceSince(t *testing.T) {
 	t.Parallel()
 
 	// Most of these frames go on in a second page, after one of the video.
-	made := fixedStream(303, 2, 40, 300)
-	file := film(func(int, int) int { return 3000 }, 0, made.frames)
+	made := flactest.FixedRecording(303, 2, 40, 300)
+	file := film(func(int, int) int { return 3000 }, 0, made.Frames)
 
 	decoder, err := Open(t.Context(), bytes.NewReader(file))
 	require.NoError(t, err)
@@ -138,9 +138,9 @@ func TestPlaceSince(t *testing.T) {
 	for number := 2; number < 40; number++ {
 		require.NoError(t, decoder.nextFrame(t.Context(), unknown))
 
-		size := int64(len(made.part(0, number)))
+		size := int64(len(made.Part(0, number)))
 		assert.Equal(t, size, decoder.here().since(first), "%+v", number)
-		assert.Equal(t, size+int64(len(made.frames[number])), decoder.past().since(first), "%+v", number)
+		assert.Equal(t, size+int64(len(made.Frames[number])), decoder.past().since(first), "%+v", number)
 	}
 
 	decoder.moveTo(second)
@@ -148,7 +148,7 @@ func TestPlaceSince(t *testing.T) {
 	require.NoError(t, decoder.nextFrame(t.Context(), unknown))
 	assert.Equal(t, second, decoder.here())
 	assert.False(t, decoder.resynced)
-	assert.Equal(t, int64(len(made.frames[0])+len(made.frames[1])), decoder.past().since(first))
+	assert.Equal(t, int64(len(made.Frames[0])+len(made.Frames[1])), decoder.past().since(first))
 }
 
 // TestVideoGap checks that the bytes of a video count neither for the frames that are missing between two others nor for
@@ -157,7 +157,7 @@ func TestVideoGap(t *testing.T) {
 	t.Parallel()
 
 	// Each frame takes up five segments, so most of them go on in a second page.
-	made := fixedStream(304, 2, 60, 300).frames
+	made := flactest.FixedRecording(304, 2, 60, 300).Frames
 	lost := slices.Repeat([][]byte{make([]byte, len(made[0]))}, 4)
 
 	for name, test := range map[string]struct {
@@ -184,7 +184,7 @@ func TestVideoGap(t *testing.T) {
 func TestInspectVideo(t *testing.T) {
 	t.Parallel()
 
-	made, other := fixedStream(305, 2, 100, partBlock).frames, fixedStream(306, 2, 200, partBlock).frames
+	made, other := flactest.FixedRecording(305, 2, 100, partBlock).Frames, flactest.FixedRecording(306, 2, 200, partBlock).Frames
 	file := film(func(int, int) int { return 3000 }, 0, slices.Concat(made[:50], other[120:127], made[50:]))
 
 	decoder, err := Open(t.Context(), bytes.NewReader(file))
@@ -222,14 +222,14 @@ func TestVideoAfterEnd(t *testing.T) {
 		"fewer than four times":     {800, 30, 30},
 		"a little fewer than those": {800, 26, 26},
 	} {
-		made, other := fixedStream(307, 2, 99, test.size).frames, fixedStream(308, 2, test.before, test.size).frames
-		last := noise(309, 2, test.size, 16)
+		made, other := flactest.FixedRecording(307, 2, 99, test.size).Frames, flactest.FixedRecording(308, 2, test.before, test.size).Frames
+		last := flactest.Noise(309, 2, test.size, 16)
 
 		for at := range len(start) / 2 {
-			last.channels[1][400+at] = int64(int16(binary.BigEndian.Uint16(start[2*at:])))
+			last.Channels[1][400+at] = int64(int16(binary.BigEndian.Uint16(start[2*at:])))
 		}
 
-		frames, total := slices.Concat(made[1:], [][]byte{last.frame(99)}, rest), uint64(100*test.size/partBlock)
+		frames, total := slices.Concat(made[1:], [][]byte{last.Frame(99)}, rest), uint64(100*test.size/partBlock)
 
 		for _, video := range []int{0, 3000, 60_000} {
 			decoder, err := Open(t.Context(), bytes.NewReader(film(func(int, int) int { return video }, total, other, frames)))
@@ -245,7 +245,7 @@ func TestVideoAfterEnd(t *testing.T) {
 func TestVideoErrors(t *testing.T) {
 	t.Parallel()
 
-	made, other := fixedStream(311, 2, 40, 300).frames, fixedStream(312, 2, 12, 300).frames
+	made, other := flactest.FixedRecording(311, 2, 40, 300).Frames, flactest.FixedRecording(312, 2, 12, 300).Frames
 	data := film(func(int, int) int { return 3000 }, 40*300/partBlock, other, made[1:])
 
 	requireReadErrors(t, data)
@@ -255,8 +255,8 @@ func TestVideoErrors(t *testing.T) {
 func TestSourceStreamAt(t *testing.T) {
 	t.Parallel()
 
-	made := fixedStream(310, 2, 40, 300)
-	file := film(func(int, int) int { return 3000 }, 0, made.frames)
+	made := flactest.FixedRecording(310, 2, 40, 300)
+	file := film(func(int, int) int { return 3000 }, 0, made.Frames)
 
 	decoder, err := Open(t.Context(), bytes.NewReader(file))
 	require.NoError(t, err)

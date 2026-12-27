@@ -33,6 +33,16 @@ type OggStream struct {
 	Serial uint32
 }
 
+// Numbers of the streams in an Ogg file.
+const (
+	// FLACSerial is the number of the FLAC stream.
+	FLACSerial = 7
+	// OtherSerial is the number of another stream, which most often holds something else.
+	OtherSerial = 8
+	// LaterSerial is the number of a FLAC stream that starts after the first one.
+	LaterSerial = 9
+)
+
 // Flags of an Ogg page.
 const (
 	// OggContinued marks a page that starts inside a packet.
@@ -73,6 +83,17 @@ func OggPacket(serial uint32, flags byte, packet string) []byte {
 	page.Flags = flags
 
 	return page.Bytes()
+}
+
+// OggDecoy encodes a page of a stream of something else, which holds a whole frame after its first byte.
+//
+// Parameters:
+//   - flags: the flags of the page.
+//
+// Returns:
+//   - []byte: the page.
+func OggDecoy(flags byte) []byte {
+	return OggPacket(OtherSerial, flags, "\x00"+string(Noise(1, 2, 16, 16).Frame(3))) //nolint:mnd // Any frame will do.
 }
 
 // OggPlaces finds the bytes of a FLAC stream in its pages.

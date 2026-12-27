@@ -81,6 +81,20 @@ const (
 	continuationBits = 6
 )
 
+// LongHeader returns the header of a frame of 65,535 samples in 8 channels, the most that a frame can hold.
+//
+// Parameters:
+//   - number: the coded number.
+//
+// Returns:
+//   - Header: the header, at 44.1 kHz with 16 bits per sample.
+func LongHeader(number uint64) Header {
+	return Header{
+		Stored: []byte{0xff, 0xfe}, Number: number, BlockSize: BlockSize16, SampleRate: SampleRate44100,
+		Channels: LeftSide - 1, BitDepth: BitDepth16, Variable: false,
+	}
+}
+
 // Bytes encodes the header.
 //
 // Returns:

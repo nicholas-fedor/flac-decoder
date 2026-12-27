@@ -36,6 +36,36 @@ func TestStreamInfoBytes(t *testing.T) {
 	assert.Equal(t, want, info.Bytes())
 }
 
+// TestInfo checks the blocks of each start of a stream, and what STREAMINFO says in it.
+func TestInfo(t *testing.T) {
+	t.Parallel()
+
+	fixed := StreamInfo{SampleRate: 44100, MinBlockSize: 64, MaxBlockSize: 64, Channels: 1, BitDepth: 15}
+	long, variable := fixed, StreamInfo{SampleRate: 96000, MinBlockSize: 16, MaxBlockSize: 65535, Channels: 5, BitDepth: 23}
+	long.Samples = 900
+
+	point := SeekPoint{Sample: 1, Offset: 2, BlockSize: 3}
+	padding := Block{Type: TypePadding, Body: []byte{7}}
+
+	for name, test := range map[string]struct {
+		got  []byte
+		want []Block
+	}{
+		"fixed block size":    {FixedInfo(64, 900, padding), []Block{{Body: long.Bytes()}, padding}},
+		"variable block size": {VariableInfo(96000, 6, 24, padding), []Block{{Body: variable.Bytes()}, padding}},
+		"seek table": {
+			FixedInfo(64, 0, SeekTable(point, point)),
+			[]Block{{Body: fixed.Bytes()}, {Type: TypeSeekTable, Body: append(point.Bytes(), point.Bytes()...)}},
+		},
+		"embedded data": {
+			Embedded([]byte("data"), []byte{7}),
+			[]Block{{Body: fixed.Bytes()}, {Type: TypeApplication, Body: []byte("testdata")}, padding},
+		},
+	} {
+		assert.Equal(t, Stream(test.want...), test.got, name)
+	}
+}
+
 // TestSeekPointBytes checks where each field lands in a seek point.
 func TestSeekPointBytes(t *testing.T) {
 	t.Parallel()

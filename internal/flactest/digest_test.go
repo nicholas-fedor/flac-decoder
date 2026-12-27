@@ -5,7 +5,6 @@ package flactest
 
 import (
 	"crypto/md5"
-	"errors"
 	"io"
 	"testing"
 
@@ -13,15 +12,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// errBroken is what the reads of these tests fail with.
-var errBroken = errors.New("broken")
-
 // TestDigest checks the MD5 and the number of samples of two reads, whether the second one ends the
 // audio or fails.
 func TestDigest(t *testing.T) {
 	t.Parallel()
 
-	for end, want := range map[error]error{io.EOF: nil, errBroken: errBroken} {
+	for end, want := range map[error]error{io.EOF: nil, ErrBroken: ErrBroken} {
 		reads := 0
 
 		sum, groups, err := Digest(func(dst []int32) (int, error) {

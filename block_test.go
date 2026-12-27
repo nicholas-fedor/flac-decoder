@@ -52,16 +52,16 @@ func TestStereo(t *testing.T) {
 			t.Run(fmt.Sprintf("layout %d at %d bits", layout, bitDepth), func(t *testing.T) {
 				t.Parallel()
 
-				made := noise(uint64(bitDepth), 2, 500, bitDepth).stored(layout)
+				made := flactest.Noise(uint64(bitDepth), 2, 500, bitDepth).Stored(layout)
 				limit := int64(1) << (bitDepth - 1)
 
 				// The widest differences.
-				copy(made.channels[0], []int64{limit - 1, -limit, limit - 1, -limit})
-				copy(made.channels[1], []int64{-limit, limit - 1, limit - 1, -limit})
+				copy(made.Channels[0], []int64{limit - 1, -limit, limit - 1, -limit})
+				copy(made.Channels[1], []int64{-limit, limit - 1, limit - 1, -limit})
 
-				decoded, err := decodeBlock(t, made.frame(0), bitDepth)
+				decoded, err := decodeBlock(t, made.Frame(0), bitDepth)
 				require.NoError(t, err)
-				assert.Equal(t, made.channels, decoded.channels)
+				assert.Equal(t, made.Channels, decoded.channels)
 			})
 		}
 	}
@@ -86,9 +86,9 @@ func TestRange(t *testing.T) {
 			t.Parallel()
 
 			// The right channel is stored as it is, and the left one as a difference of 9 bits.
-			made := audio{channels: [][]int64{{tt.left}, {tt.right}}, layout: flactest.SideRight, bitDepth: 8}
+			made := flactest.Samples{Channels: [][]int64{{tt.left}, {tt.right}}, Layout: flactest.SideRight, BitDepth: 8}
 
-			_, err := decodeBlock(t, made.frame(0), 8)
+			_, err := decodeBlock(t, made.Frame(0), 8)
 			require.ErrorIs(t, err, tt.want)
 		})
 	}
@@ -122,7 +122,7 @@ func TestFits(t *testing.T) {
 func TestDecodeErrors(t *testing.T) {
 	t.Parallel()
 
-	whole := noise(1, 2, 20, 16).frame(0)
+	whole := flactest.Noise(1, 2, 20, 16).Frame(0)
 
 	_, err := decodeBlock(t, whole[:len(whole)-10], 16)
 	require.ErrorIs(t, err, io.EOF)
@@ -138,9 +138,9 @@ func TestDecodeErrors(t *testing.T) {
 func TestInterleave(t *testing.T) {
 	t.Parallel()
 
-	made := noise(3, 3, 10, 16)
+	made := flactest.Noise(3, 3, 10, 16)
 
-	decoded, err := decodeBlock(t, made.frame(0), 16)
+	decoded, err := decodeBlock(t, made.Frame(0), 16)
 	require.NoError(t, err)
 
 	got := make([]int32, 0, 30)
@@ -150,55 +150,9 @@ func TestInterleave(t *testing.T) {
 		got = append(got, dst[:decoded.interleave(dst, 3)]...)
 	}
 
-	assert.Equal(t, made.interleaved(), got)
+	assert.Equal(t, made.Interleaved(), got)
 	assert.Zero(t, decoded.left())
 	assert.Zero(t, decoded.interleave(make([]int32, 3), 3))
-}
-
-// quietStream returns a stereo stream of 16-bit noise that starts with silence.
-//
-// Parameters:
-//   - seed: the seed of the noise.
-//   - silent: the number of silent frames.
-//   - frames: the number of all frames.
-//   - size: the number of samples in each channel of a frame.
-//
-// Returns:
-//   - *madeStream: the stream.
-func quietStream(seed uint64, silent, frames, size int) *madeStream {
-	made := fixedStream(seed, 2, frames, size)
-
-	clear(made.samples[:2*silent*size])
-
-	for number := range silent {
-		made.frames[number] = silence(size).frame(uint64(number))
-	}
-
-	return made
-}
-
-// silence returns stereo audio of zeros.
-//
-// Parameters:
-//   - size: the number of samples in each channel.
-//
-// Returns:
-//   - audio: the audio.
-func silence(size int) audio {
-	return audio{channels: [][]int64{make([]int64, size), make([]int64, size)}, layout: 1, bitDepth: 16}
-}
-
-// tiny returns a frame of silence with constant subframes. The two take six bytes, so it is far smaller than other
-// frames.
-//
-// Parameters:
-//   - number: the number of the frame.
-//   - size: the number of samples in each of the two channels.
-//
-// Returns:
-//   - []byte: the frame.
-func tiny(number uint64, size int) []byte {
-	return silence(size).header(number).Frame(make([]byte, 6))
 }
 
 // TestSilent checks that only a block with one value in every channel is silent.
@@ -223,7 +177,7 @@ func TestSilent(t *testing.T) {
 func TestDrop(t *testing.T) {
 	t.Parallel()
 
-	decoded, err := decodeBlock(t, noise(4, 2, 10, 16).frame(0), 16)
+	decoded, err := decodeBlock(t, flactest.Noise(4, 2, 10, 16).Frame(0), 16)
 	require.NoError(t, err)
 	assert.Equal(t, int64(10), decoded.left())
 

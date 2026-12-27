@@ -42,6 +42,13 @@ func TestHeaderBytes(t *testing.T) {
 	}
 }
 
+// TestLongHeader checks the block size and the channels of the header.
+func TestLongHeader(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, []byte{0xff, 0xf8, 0x79, 0x78, 0x05, 0xff, 0xfe}, LongHeader(5).Bytes()[:7])
+}
+
 // TestFrame checks that a frame holds its header, its audio and a CRC-16 of both.
 func TestFrame(t *testing.T) {
 	t.Parallel()

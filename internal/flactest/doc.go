@@ -3,8 +3,10 @@
 
 // Package flactest builds FLAC bitstreams for tests.
 //
-// It builds frame headers, subframes, frames, metadata blocks and Ogg pages. It encodes from its own field
-// definitions, so the decoder is not checked against itself.
+// It builds frame headers, subframes, frames, metadata blocks and Ogg pages. [Noise] and [Silence] make the samples of
+// a frame, and a [Recording] holds the frames of a stream. The package encodes from its own field definitions, so the
+// decoder is not checked against itself.
 //
-// [Source] gives the bytes of a frame a few at a time. [Digest] takes the MD5 of decoded samples.
+// [Source] gives the bytes of a frame a few at a time. [BrittleFile], [HiccupFile] and [Steps] are readers that can
+// fail. [Digest] takes the MD5 of decoded samples.
 package flactest
