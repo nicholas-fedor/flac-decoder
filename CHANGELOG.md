@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Leave bots out of the new contributors by @nicholas-fedor
 - Group the release notes by commit type by @nicholas-fedor
 - Check pull requests in place of pushes to main by @nicholas-fedor
 - Add the measured speed by @nicholas-fedor
@@ -78,8 +79,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### New Contributors
 
 - @nicholas-fedor made their first contribution
-- @github-actions[bot] made their first contribution in [#4](https://github.com/nicholas-fedor/flac-decoder/pull/4)
-- @renovate[bot] made their first contribution
 
 ## Compare Releases
 
