@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // Sizes of the files that the tests seek in.
@@ -322,14 +323,14 @@ func TestSeekFailures(t *testing.T) {
 func TestHere(t *testing.T) {
 	t.Parallel()
 
-	none := place{offset: unknown, sample: unknown}
+	none := timeline.Nowhere()
 	audio := flactest.FixedRecording(42, 2, seekFrames, seekBlock).From(0)
 
 	for _, file := range [][]byte{audio, slices.Concat(audio, flactest.Noise(41, 1, seekBlock, 16).Frame(seekFrames))} {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err)
 		require.NoError(t, decoder.Seek(t.Context(), 7*seekBlock+1))
-		assert.Equal(t, place{offset: decoder.current, sample: 7 * seekBlock, stream: decoder.stream}, decoder.here())
+		assert.Equal(t, timeline.Place{Offset: decoder.current, Sample: 7 * seekBlock, Stream: decoder.stream}, decoder.here())
 
 		_, _, err = decodeGroups(decoder, math.MaxInt)
 		require.Equal(t, io.EOF, err)

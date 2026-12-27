@@ -15,6 +15,7 @@ import (
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // surveyOf returns a survey of stretches whose frames all have 80 samples and 100 bytes.
@@ -27,7 +28,7 @@ import (
 //   - *survey: the survey.
 func surveyOf(origins []int, ranges ...[2]int64) *survey {
 	found := &survey{traced: len(origins), origins: []origin{{}}}
-	found.within.start.sample = ranges[0][0] * partBlock
+	found.within.Start.Sample = ranges[0][0] * partBlock
 
 	var offset int64
 
@@ -38,7 +39,7 @@ func surveyOf(origins []int, ranges ...[2]int64) *survey {
 		}
 
 		row := rowOf(offset, 80, headers...)
-		offset = row.end.offset
+		offset = row.end.Offset
 
 		found.stretches = append(found.stretches, row)
 	}
@@ -80,12 +81,12 @@ func TestSurveyParts(t *testing.T) {
 	} {
 		found := surveyOf(test.origins, test.ranges...)
 		got := make([][2]int64, 0, len(test.want))
-		stream := scope{limit: place{offset: test.limit * frameBytes, sample: 100 * partBlock}, found: partBlock}
+		stream := timeline.Scope{Limit: timeline.Place{Offset: test.limit * frameBytes, Sample: 100 * partBlock}, Found: partBlock}
 
 		for _, each := range found.parts(stream) {
-			require.Zero(t, each.low.offset%frameBytes, name)
+			require.Zero(t, each.Low.Offset%frameBytes, name)
 
-			got = append(got, [2]int64{each.low.offset / frameBytes, each.high.offset / frameBytes})
+			got = append(got, [2]int64{each.Low.Offset / frameBytes, each.High.Offset / frameBytes})
 		}
 
 		assert.Equal(t, test.want, got, name)
@@ -113,47 +114,33 @@ func TestOpenParts(t *testing.T) {
 	got := make([]int64, 0, len(want))
 
 	for _, each := range decoder.parts {
-		got = append(got, each.low.sample)
+		got = append(got, each.Low.Sample)
 	}
 
 	assert.Equal(t, want, got)
-	assert.Equal(t, int64(0), decoder.position.last.Number, "the decoder stands at the start")
+	assert.Equal(t, int64(0), decoder.position.Last.Number, "the decoder stands at the start")
 }
 
-// TestPartOf checks which part a sample is searched in.
-func TestPartOf(t *testing.T) {
+// TestPartPlaces checks the indexes at both ends of each part, and the last frame before it. The end of the stream comes
+// with its own index, and the first part starts with the audio.
+func TestPartPlaces(t *testing.T) {
 	t.Parallel()
 
+	start, limit := timeline.Place{Offset: -42, Sample: 0}, timeline.Place{Offset: 12500, Sample: 100 * partBlock}
 	found := surveyOf([]int{0, 1, 0}, [2]int64{0, 50}, [2]int64{90, 120}, [2]int64{55, 100})
 
-	decoder := new(Decoder)
-	decoder.position.scope = scope{start: place{offset: -42, sample: 0}, limit: place{offset: 12500, sample: 100 * partBlock}, found: partBlock}
-
-	whole := part{low: decoder.position.start, high: decoder.position.limit, before: decoder.position.start}
-	assert.Equal(t, whole, decoder.partOf(10*partBlock), "the whole file, while there are no parts")
-
-	decoder.parts = found.parts(decoder.position.scope)
-
-	first := part{low: decoder.position.start, high: place{offset: 5000, sample: 50 * partBlock}, before: decoder.position.start}
-	foreign := part{low: place{offset: 5000, sample: 90 * partBlock, stream: 5000}, high: place{offset: 8000, sample: 120 * partBlock}, before: place{offset: 4900, sample: 49 * partBlock, stream: 4900}}
-	last := part{low: place{offset: 8000, sample: 55 * partBlock, stream: 8000}, high: decoder.position.limit, before: place{offset: 7900, sample: 119 * partBlock, stream: 7900}}
-
-	for name, test := range map[string]struct {
-		number int64
-		want   part
-	}{
-		"the start":            {0, first},
-		"a frame of the first": {49, first},
-		"a gap":                {50, last},
-		"a frame of the last":  {55, last},
-		"one that comes twice": {95, last},
-		"the end":              {100, last},
-	} {
-		assert.Equal(t, test.want, decoder.partOf(test.number*partBlock), name)
-	}
-
-	decoder.position.limit.sample, decoder.parts[1].high.sample = 130*partBlock, 100*partBlock
-	assert.Equal(t, foreign, decoder.partOf(110*partBlock), "one that only foreign frames have")
+	assert.Equal(t, []timeline.Part{
+		{Low: start, High: timeline.Place{Offset: 5000, Sample: 50 * partBlock}, Before: start},
+		{
+			Low: timeline.Place{Offset: 8000, Sample: 55 * partBlock, Stream: 8000}, High: limit,
+			Before: timeline.Place{Offset: 7900, Sample: 119 * partBlock, Stream: 7900},
+		},
+		{
+			Low:    timeline.Place{Offset: 5000, Sample: 90 * partBlock, Stream: 5000},
+			High:   timeline.Place{Offset: 8000, Sample: 120 * partBlock},
+			Before: timeline.Place{Offset: 4900, Sample: 49 * partBlock, Stream: 4900},
+		},
+	}, found.parts(timeline.Scope{Start: start, Limit: limit, Found: partBlock}))
 }
 
 // TestSeekMidway checks where seeks lead in streams that start midway, and in those with foreign frames before the first

@@ -89,6 +89,18 @@ linters:
           deny:
             - pkg: github.com/nicholas-fedor/flac-decoder
               desc: metadata imports only internal/ogg of the module, so a package that imports it links no decoder
+        # The package works from frame headers and STREAMINFO alone. The longer paths win over the denied one.
+        timeline:
+          list-mode: lax
+          files:
+            - "**/internal/timeline/*.go"
+            - "!$test"
+          allow:
+            - github.com/nicholas-fedor/flac-decoder/frame$
+            - github.com/nicholas-fedor/flac-decoder/metadata$
+          deny:
+            - pkg: github.com/nicholas-fedor/flac-decoder
+              desc: internal/timeline imports only frame and metadata of the module
         # Banned across the house style.
         house:
           list-mode: lax

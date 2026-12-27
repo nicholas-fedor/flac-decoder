@@ -361,10 +361,10 @@ func TestFurther(t *testing.T) {
 	} {
 		var decoder Decoder
 
-		decoder.source.pages, decoder.position.total = test.pages, test.total*partBlock
-		decoder.largest, decoder.position.limit.sample = largest, all*partBlock
+		decoder.source.pages, decoder.position.Total = test.pages, test.total*partBlock
+		decoder.largest, decoder.position.Limit.Sample = largest, all*partBlock
 
-		at := mark{offset: low, sample: test.frame * partBlock, header: numbered(test.frame, partBlock, false)}
+		at := mark{Offset: low, Sample: test.frame * partBlock, header: numbered(test.frame, partBlock, false)}
 
 		assert.Equal(t, test.want, decoder.further(at, next, span{last: last, high: test.high}), name)
 	}

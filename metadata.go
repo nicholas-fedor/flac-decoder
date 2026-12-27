@@ -10,6 +10,7 @@ import (
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
 	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
@@ -20,7 +21,7 @@ const latestShare = 4
 // FoundMarker ends the search for the marker that starts the stream. [metadata.Read] calls it when it has read the
 // marker.
 func (s *source) FoundMarker() {
-	s.markers = unknown
+	s.markers = timeline.Unknown
 }
 
 // Read gives the next bytes of the metadata.
@@ -62,7 +63,7 @@ func (s *source) Seek(offset int64, whence int) (int64, error) {
 		return 0, errors.ErrUnsupported
 	}
 
-	s.moveTo(place{offset: s.offset + int64(s.ahead) + offset, sample: unknown, stream: 0})
+	s.moveTo(timeline.Place{Offset: s.offset + int64(s.ahead) + offset, Sample: timeline.Unknown, Stream: 0})
 
 	return s.offset, nil
 }
@@ -96,7 +97,7 @@ func (s *source) fillMetadata() error {
 	}
 
 	if s.pages == nil {
-		return s.fill(unknown)
+		return s.fill(timeline.Unknown)
 	}
 
 	return s.add(s.pages.Metadata())
@@ -156,7 +157,7 @@ func (s *source) holdsAudio(window []byte) bool {
 //   - bool: whether they do.
 func (s *source) holdsStart(latest int) bool {
 	at, found := metadata.FindMarker(s.buffer.Bytes())
-	if s.markers == unknown || !found {
+	if s.markers == timeline.Unknown || !found {
 		return false
 	}
 
@@ -179,7 +180,7 @@ func (s *source) startsFrame() (bool, error) {
 			return err == nil, nil
 		}
 
-		err = s.fill(unknown)
+		err = s.fill(timeline.Unknown)
 		if errors.Is(err, io.EOF) {
 			return false, nil
 		}

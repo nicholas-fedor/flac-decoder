@@ -5,31 +5,12 @@ package flac
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"sort"
+
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
-
-// part is a part of the file in which the indexes only go up, as far as is known.
-type part struct {
-	// low is the start of the first frame, or of the audio.
-	low place
-	// high is an offset after the last frame, and an index that none of the frames reaches.
-	high place
-	// before is the last frame before the part, or the start of the audio. The silence for the samples that the
-	// stream lacks before the part shows only from there.
-	before place
-}
-
-// holds reports whether a frame starts in the part.
-//
-// Parameters:
-//   - at: where the frame starts.
-//
-// Returns:
-//   - bool: whether it does.
-func (p *part) holds(at place) bool {
-	return p.low.offset <= at.offset && at.offset < p.high.offset
-}
 
 // hides reports whether frames that are not told apart come before an offset.
 //
@@ -51,16 +32,16 @@ func (s *survey) hides(limit int64) bool {
 //     the first ones, whatever those of a stretch count.
 //
 // Returns:
-//   - []part: the parts. The first one starts with the audio. An empty survey has none.
-func (s *survey) parts(stream scope) []part {
+//   - []timeline.Part: the parts. The first one starts with the audio. An empty survey has none.
+func (s *survey) parts(stream timeline.Scope) []timeline.Part {
 	if len(s.stretches) == 0 {
 		return nil
 	}
 
-	limit, step := stream.limit, stream.found
+	limit, step := stream.Limit, stream.Found
 	first := s.stretches[0].first.counted(step)
-	order := s.rank(limit.offset, step)
-	parts := make([]part, 0, len(order)+1)
+	order := s.rank(limit.Offset, step)
+	parts := make([]timeline.Part, 0, len(order)+1)
 
 	for _, at := range order {
 		each, before := &s.stretches[at], first
@@ -70,20 +51,20 @@ func (s *survey) parts(stream scope) []part {
 
 		// The limit also counts the silence for damaged frames after the last whole one.
 		high := limit
-		if each.until < limit.offset {
-			high = place{offset: each.until, sample: step.after(each.last.header), stream: 0}
+		if each.until < limit.Offset {
+			high = timeline.Place{Offset: each.until, Sample: step.After(each.last.header), Stream: 0}
 		}
 
-		parts = append(parts, part{low: each.first.counted(step), high: high, before: before})
+		parts = append(parts, timeline.Part{Low: each.first.counted(step), High: high, Before: before})
 	}
 
 	// The frames that are not told apart can hold any other sample.
-	if s.hides(limit.offset) {
-		parts = append(parts, part{low: first, high: limit, before: first})
+	if s.hides(limit.Offset) {
+		parts = append(parts, timeline.Part{Low: first, High: limit, Before: first})
 	}
 
 	// The audio can start before the first frame, with silence.
-	parts[0].low, parts[0].before = stream.start, stream.start
+	parts[0].Low, parts[0].Before = stream.Start, stream.Start
 
 	return parts
 }
@@ -97,8 +78,8 @@ func (s *survey) parts(stream scope) []part {
 //
 // Returns:
 //   - []int: the indexes of the stretches.
-func (s *survey) rank(limit int64, step numbering) []int {
-	count := sort.Search(len(s.stretches), func(at int) bool { return s.stretches[at].first.offset >= limit })
+func (s *survey) rank(limit int64, step timeline.Numbering) []int {
+	count := sort.Search(len(s.stretches), func(at int) bool { return s.stretches[at].first.Offset >= limit })
 	last, told := s.stretches[count-1].origin, s.stretches[:count]
 
 	// Beyond the limits of a survey, the last stretch holds all that is not told apart.
@@ -119,7 +100,7 @@ func (s *survey) rank(limit int64, step numbering) []int {
 
 		// Either the frames with lower indexes than the first one are foreign, or the first ones are. Foreign frames
 		// take fewer bytes than the stream.
-		if each.first.counted(step).sample >= told[0].first.counted(step).sample || sizes[each.origin] >= sizes[0] {
+		if each.first.counted(step).Sample >= told[0].first.counted(step).Sample || sizes[each.origin] >= sizes[0] {
 			order = append(order, at)
 		}
 	}
@@ -132,36 +113,11 @@ func (s *survey) rank(limit int64, step numbering) []int {
 	}
 
 	// The stream starts with the first origin and ends with the last one.
-	sizes[0], sizes[last] = unknown, unknown
+	sizes[0], sizes[last] = math.MaxInt64, math.MaxInt64
 
 	slices.SortStableFunc(order, func(one, other int) int {
 		return cmp.Compare(sizes[told[other].origin], sizes[told[one].origin])
 	})
 
 	return order
-}
-
-// partOf returns the part of the file to search for a sample.
-//
-// Parameters:
-//   - sample: the index of the sample.
-//
-// Returns:
-//   - part: the first part that can hold the sample. When there is none, it is the one with the next higher index, or
-//     the whole file for an index below that of the start of the audio.
-func (d *Decoder) partOf(sample int64) part {
-	chosen, next := d.position.whole(), int64(unknown)
-
-	for _, each := range d.parts {
-		// The end of the stream belongs to the part before it.
-		if each.low.sample <= sample && (sample < each.high.sample || each.high == d.position.limit) {
-			return each
-		}
-
-		if d.position.start.sample <= sample && sample < each.low.sample && each.low.sample < next {
-			chosen, next = each, each.low.sample
-		}
-	}
-
-	return chosen
 }

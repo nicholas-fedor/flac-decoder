@@ -3,7 +3,11 @@
 
 package flac
 
-import "context"
+import (
+	"context"
+
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
+)
 
 // close moves the limit to the end of the stream that a survey shows. The decoder then stands at the start of the
 // audio.
@@ -19,21 +23,21 @@ func (d *Decoder) close(ctx context.Context, found *survey) error {
 
 	// A stretch that goes up to the limit can hold frames that are not told apart. Only the stretch knows its offset in
 	// the FLAC stream.
-	if row.end.offset != d.position.limit.offset || row.end.sample != d.position.limit.sample {
-		var end place
+	if row.end.Offset != d.position.Limit.Offset || row.end.Sample != d.position.Limit.Sample {
+		var end timeline.Place
 
 		before := d.position
 
-		err := d.enter(ctx, row.scope(), row.last.sample)
+		err := d.enter(ctx, row.scope(&d.position.Scope), row.last.Sample)
 
 		for err == nil && d.end == nil {
-			end.offset = d.past().offset
+			end.Offset = d.past().Offset
 
 			err = d.nextFrame(ctx, row.until)
 		}
 
 		// The silence for damaged frames after the last whole one belongs to the stream.
-		end.sample = d.position.next
+		end.Sample = d.position.Next
 
 		d.leave(before)
 
@@ -42,8 +46,8 @@ func (d *Decoder) close(ctx context.Context, found *survey) error {
 		}
 
 		// The limit also counts the silence for damaged frames that start after it.
-		if end.offset != before.limit.offset {
-			d.position.limit, found.within.limit = end, end
+		if end.Offset != before.Limit.Offset {
+			d.position.Limit, found.within.Limit = end, end
 		}
 	}
 
@@ -92,14 +96,14 @@ func (d *Decoder) trim(ctx context.Context, first mark, last int64) (survey, err
 	var found survey
 
 	end, certain, err := d.look(ctx, first, last)
-	if err != nil || certain || d.position.limit.offset <= first.offset {
+	if err != nil || certain || d.position.Limit.Offset <= first.Offset {
 		// The first frame can go on in a page of another stream, which the search leaves out. No frame is left then.
 		return found, err
 	}
 
 	// All headers together show whether a marker starts another stream. A few of them do not when the file ends at
 	// the length in STREAMINFO.
-	if d.position.total > 0 {
+	if d.position.Total > 0 {
 		d.source.markers = d.first
 	}
 
@@ -108,9 +112,9 @@ func (d *Decoder) trim(ctx context.Context, first mark, last int64) (survey, err
 		return found, err
 	}
 
-	if d.position.total > 0 {
-		found.within.limit = found.latest(end)
-		d.position.limit = found.within.limit
+	if d.position.Total > 0 {
+		found.within.Limit = found.latest(end)
+		d.position.Limit = found.within.Limit
 
 		found.cut()
 
@@ -120,7 +124,7 @@ func (d *Decoder) trim(ctx context.Context, first mark, last int64) (survey, err
 			return found, err
 		}
 
-		d.position.total = 0
+		d.position.Total = 0
 
 		// The search starts again without that length when the headers do not tell all frames apart.
 		if found.crowded {

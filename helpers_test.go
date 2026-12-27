@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/nicholas-fedor/flac-decoder/frame"
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
 
@@ -107,5 +108,13 @@ func readAll(t *testing.T, decoder *Decoder, size int) ([]int32, error) {
 		}
 
 		require.Positive(t, read)
+	}
+}
+
+// numbered returns the header of a frame.
+func numbered(number int64, blockSize int, variable bool) frame.Header {
+	return frame.Header{
+		Number: number, SampleRate: 44100, BlockSize: blockSize, Channels: 2, BitDepth: 16, Size: 8,
+		Decorrelation: frame.Independent, Variable: variable,
 	}
 }

@@ -282,6 +282,8 @@ A stream that was cut ends with `io.ErrUnexpectedEOF` in place of `io.EOF`. Eith
 
 `Position`, `Len` and `Seek` count samples from the start of the stream, and a sample of every channel counts as one. The coded numbers of the frames decide the count. The decoder does not add up what it has decoded, so damage never moves a later sample. A stream that is joined midway starts at the index its first frame gives.
 
+`internal/timeline` works out the positions from the frame headers. It reads no bytes, so the rules here and those for [gaps](#gaps) can be tested without a stream.
+
 A coded number counts either samples or frames. A header that marks a variable block size counts samples. Any other header can count either, since old streams with a variable block size do not mark it. The first frames settle it:
 
 - A number that grows by less than the block size of the frame before it counts frames, each as long as that one.

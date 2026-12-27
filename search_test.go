@@ -16,6 +16,7 @@ import (
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // TestFindHeader checks the search for a header across reads of one byte, up to a header that the
@@ -28,7 +29,7 @@ func TestFindHeader(t *testing.T) {
 	stream := slices.Concat([]byte{0xff, 0xf8, 0x00}, head[:size], []byte{0xff, 0xf8, 0x79})
 	input := newSource(iotest.OneByteReader(bytes.NewReader(stream)))
 
-	header, err := input.findHeader(t.Context(), unknown)
+	header, err := input.findHeader(t.Context(), timeline.Unknown)
 	require.NoError(t, err)
 	assert.Equal(t, int64(5), header.Number)
 	assert.Equal(t, size, header.Size)
@@ -36,7 +37,7 @@ func TestFindHeader(t *testing.T) {
 
 	input.pass(1)
 
-	_, err = input.findHeader(t.Context(), unknown)
+	_, err = input.findHeader(t.Context(), timeline.Unknown)
 	require.Equal(t, io.ErrUnexpectedEOF, err)
 	assert.Equal(t, []byte{0xff, 0xf8, 0x79}, input.buffer.Bytes())
 }
@@ -61,7 +62,7 @@ func TestFindHeaderUntil(t *testing.T) {
 func TestFindHeaderErrors(t *testing.T) {
 	t.Parallel()
 
-	_, err := newSource(iotest.ErrReader(flactest.ErrBroken)).findHeader(t.Context(), unknown)
+	_, err := newSource(iotest.ErrReader(flactest.ErrBroken)).findHeader(t.Context(), timeline.Unknown)
 	require.ErrorIs(t, err, flactest.ErrBroken)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -72,7 +73,7 @@ func TestFindHeaderErrors(t *testing.T) {
 		return len(buffer), nil
 	}))
 
-	_, err = input.findHeader(ctx, unknown)
+	_, err = input.findHeader(ctx, timeline.Unknown)
 	require.ErrorIs(t, err, context.Canceled)
 }
 
@@ -105,11 +106,11 @@ func TestHeaderAfter(t *testing.T) {
 	size := len(made.Frames[0])
 	input := newSource(iotest.OneByteReader(bytes.NewReader(made.From(0))))
 
-	_, err := input.findHeader(t.Context(), unknown)
+	_, err := input.findHeader(t.Context(), timeline.Unknown)
 	require.NoError(t, err)
 
 	for number := 1; number < 3; number++ {
-		header, at, failure := input.headerAfter((number-1)*size+1, unknown)
+		header, at, failure := input.headerAfter((number-1)*size+1, timeline.Unknown)
 		require.NoError(t, failure)
 		assert.Equal(t, int64(number), header.Number)
 		assert.Equal(t, number*size, at)
@@ -119,7 +120,7 @@ func TestHeaderAfter(t *testing.T) {
 	_, _, err = input.headerAfter(1, int64(size))
 	require.Equal(t, io.EOF, err, "a header that starts too late")
 
-	_, _, err = input.headerAfter(2*size+1, unknown)
+	_, _, err = input.headerAfter(2*size+1, timeline.Unknown)
 	require.Equal(t, io.EOF, err)
 	assert.Equal(t, made.From(0), input.buffer.Bytes())
 
@@ -133,7 +134,7 @@ func TestHeaderAfter(t *testing.T) {
 		_, err = input.More()
 		require.NoError(t, err)
 
-		_, at, failure := input.headerAfter(1, unknown)
+		_, at, failure := input.headerAfter(1, timeline.Unknown)
 		require.ErrorIs(t, failure, errMarker)
 		assert.Equal(t, len(made.Frames[0]), at)
 	}
@@ -167,8 +168,8 @@ func TestHeaderAfterVideo(t *testing.T) {
 		input := newSource(file)
 		input.input.file = file
 		input.Unwrap(nil)
-		input.moveTo(place{offset: int64(start)})
-		require.NoError(t, input.fill(unknown), name)
+		input.moveTo(timeline.Place{Offset: int64(start)})
+		require.NoError(t, input.fill(timeline.Unknown), name)
 
 		held := bytes.Clone(input.buffer.Bytes())
 
@@ -264,10 +265,10 @@ func TestLookFrom(t *testing.T) {
 		skipped int
 		next    landmark
 	}{
-		0:       {2, landmarkMarker},
-		100:     {2, landmarkMarker},
-		101:     {10, landmarkNone},
-		unknown: {10, landmarkNone},
+		0:                {2, landmarkMarker},
+		100:              {2, landmarkMarker},
+		101:              {10, landmarkNone},
+		timeline.Unknown: {10, landmarkNone},
 	} {
 		input := newSource(nil)
 		input.offset, input.markers = 100, from

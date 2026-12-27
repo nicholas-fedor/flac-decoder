@@ -50,7 +50,7 @@ const (
 // Returns:
 //   - bool: whether it can.
 func (s *stretch) meets(other *stretch) bool {
-	return s.first.sample < other.next && other.first.sample < s.next
+	return s.first.Sample < other.next && other.first.Sample < s.next
 }
 
 // covered reports whether a comparison with an earlier stretch shows nothing new. Another stretch of the same origin
@@ -66,7 +66,7 @@ func (s *stretch) meets(other *stretch) bool {
 //   - bool: whether one does.
 func (s *survey) covered(at, before int) bool {
 	next, other := &s.stretches[at], &s.stretches[before]
-	from, to := max(next.first.sample, other.first.sample), min(next.next, other.next)
+	from, to := max(next.first.Sample, other.first.Sample), min(next.next, other.next)
 
 	for index := range at {
 		each := &s.stretches[index]
@@ -74,7 +74,7 @@ func (s *survey) covered(at, before int) bool {
 			continue
 		}
 
-		low, high := max(next.first.sample, each.first.sample), min(next.next, each.next)
+		low, high := max(next.first.Sample, each.first.Sample), min(next.next, each.next)
 		if low <= from && to <= high && (index < before || low < from || to < high) {
 			return true
 		}

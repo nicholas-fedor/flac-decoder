@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // TestFormatChange checks that a stream ends before the first frame of another format.
@@ -159,7 +160,7 @@ func TestDamagedEndLimit(t *testing.T) {
 
 	const (
 		size    = 60000
-		longest = maxSilentSeconds * 44100
+		longest = 5 * 44100
 	)
 
 	made := flactest.FixedRecording(36, 1, 7, size)
@@ -379,11 +380,11 @@ func TestWaste(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, decoder.Stats().Frames)
 
-	_, err = decoder.probe(t.Context(), int64(len(head)), unknown)
+	_, err = decoder.probe(t.Context(), int64(len(head)), timeline.Unknown)
 	require.NoError(t, err)
 	require.Equal(t, io.EOF, decoder.end, "a frame of another format")
 
-	found, err := decoder.probe(t.Context(), int64(len(head)+len(other)), unknown)
+	found, err := decoder.probe(t.Context(), int64(len(head)+len(other)), timeline.Unknown)
 	require.NoError(t, err)
-	assert.Equal(t, int64(50*80), found.sample)
+	assert.Equal(t, int64(50*80), found.Sample)
 }

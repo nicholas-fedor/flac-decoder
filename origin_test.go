@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // TestLenForeign checks that frames of other data inside a stream do not change its length, whether their numbers are
@@ -239,7 +240,7 @@ func TestSurveyAdd(t *testing.T) {
 		found := surveyOf(nil, [2]int64{0, 50})
 		found.traced, found.stretches[0].marked = test.traced, test.marked
 
-		assert.True(t, found.add(new(rowOf(found.stretches[0].end.offset, 80, numbered(test.number, 80, false)))), name)
+		assert.True(t, found.add(new(rowOf(found.stretches[0].end.Offset, 80, numbered(test.number, 80, false)))), name)
 		assert.Len(t, found.stretches, test.want, name)
 	}
 
@@ -273,10 +274,10 @@ func TestSurveyAddAfter(t *testing.T) {
 		found := surveyOf([]int{0}, [2]int64{0, 50})
 		whole := found.stretches[0]
 
-		found.stretches[0].add(mark{offset: whole.end.offset, stream: whole.end.stream, header: numbered(55, test.last, false)})
+		found.stretches[0].add(mark{Offset: whole.end.Offset, Stream: whole.end.Stream, header: numbered(55, test.last, false)})
 		found.stretches[0].marked = test.marked
 
-		require.True(t, found.add(new(rowOf(whole.end.offset+frameBytes, size, numbered(test.number, test.block, false)))), name)
+		require.True(t, found.add(new(rowOf(whole.end.Offset+frameBytes, size, numbered(test.number, test.block, false)))), name)
 
 		first, next := &found.stretches[0], &found.stretches[1]
 		assert.Equal(t, test.want, next.first.header.Number, name)
@@ -284,8 +285,8 @@ func TestSurveyAddAfter(t *testing.T) {
 
 		// Without that block, the first stretch is what it was before.
 		if test.want == 55 {
-			assert.Equal(t, place{offset: first.until, sample: first.next, stream: first.until}, first.end, name)
-			assert.Equal(t, []any{whole.last, whole.next, whole.until}, []any{first.last, first.next, next.first.offset}, name)
+			assert.Equal(t, timeline.Place{Offset: first.until, Sample: first.next, Stream: first.until}, first.end, name)
+			assert.Equal(t, []any{whole.last, whole.next, whole.until}, []any{first.last, first.next, next.first.Offset}, name)
 		}
 	}
 }
@@ -328,11 +329,11 @@ func TestSurveyCut(t *testing.T) {
 		"past the length":             {60, 60, false, true},
 	} {
 		found := surveyOf([]int{0, 1}, [2]int64{0, 50}, [2]int64{40, 100})
-		found.within.total, found.origins[1].foreign = test.total*partBlock, test.foreign
+		found.within.Total, found.origins[1].foreign = test.total*partBlock, test.foreign
 
-		limit, last := place{offset: 900 * frameBytes, sample: test.limit * partBlock, stream: 900 * frameBytes}, &found.stretches[1]
+		limit, last := timeline.Place{Offset: 900 * frameBytes, Sample: test.limit * partBlock, Stream: 900 * frameBytes}, &found.stretches[1]
 
-		found.crowded, found.within.limit = true, limit
+		found.crowded, found.within.Limit = true, limit
 		found.cut()
 
 		// The stream itself goes on after foreign frames and those past the length.
@@ -341,15 +342,15 @@ func TestSurveyCut(t *testing.T) {
 	}
 
 	// The last block can be shorter than its number counts.
-	found, limit := surveyOf([]int{0}, [2]int64{0, 50}), place{offset: 60 * frameBytes, sample: 50*partBlock - 50, stream: 60 * frameBytes}
-	found.stretches[0].end.sample -= 50
-	found.crowded, found.within.limit = true, limit
+	found, limit := surveyOf([]int{0}, [2]int64{0, 50}), timeline.Place{Offset: 60 * frameBytes, Sample: 50*partBlock - 50, Stream: 60 * frameBytes}
+	found.stretches[0].end.Sample -= 50
+	found.crowded, found.within.Limit = true, limit
 
 	found.cut()
 	assert.Equal(t, limit, found.stretches[0].end, "a short last block")
 
-	limit.sample, found.within.total = 40*partBlock, 40*partBlock
-	found.within.limit = limit
+	limit.Sample, found.within.Total = 40*partBlock, 40*partBlock
+	found.within.Limit = limit
 
 	found.cut()
 	assert.Equal(t, limit, found.stretches[0].end, "the first origin goes past the length")

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
@@ -38,7 +39,7 @@ func (d *Decoder) readMetadata() error {
 	}
 
 	d.streamInfo, d.seekTable = blocks.StreamInfo, blocks.SeekTable
-	d.position.total = d.streamInfo.Samples
+	d.position.Total = d.streamInfo.Samples
 
 	// The offsets in a seek table are those of a native stream.
 	if d.source.pages != nil {
@@ -50,7 +51,7 @@ func (d *Decoder) readMetadata() error {
 		return err
 	}
 
-	d.position.start.offset = start
+	d.position.Start.Offset = start
 	follows = follows && damage == nil
 
 	// Only a stream keeps the bytes for the search. A file reads them again, since the metadata can have left out
@@ -60,7 +61,7 @@ func (d *Decoder) readMetadata() error {
 	}
 
 	if follows {
-		d.position.start.offset = d.source.offset
+		d.position.Start.Offset = d.source.offset
 	}
 
 	return damage
@@ -80,13 +81,13 @@ func (d *Decoder) rewind(ctx context.Context) error {
 	var none Stats
 
 	d.stats = none
-	d.position.start.sample = unknown
+	d.position.Start.Sample = timeline.Unknown
 
 	if d.streamInfo.Channels > 0 {
-		d.position.start.sample = 0
+		d.position.Start.Sample = 0
 	}
 
-	d.moveTo(d.position.start)
+	d.moveTo(d.position.Start)
 
 	err := d.advance(ctx, -1)
 
@@ -100,7 +101,7 @@ func (d *Decoder) rewind(ctx context.Context) error {
 		d.block.silence, d.stats.Silenced = 0, 0
 	}
 
-	d.position.start.sample = d.Position()
+	d.position.Start.Sample = d.Position()
 
 	return nil
 }
@@ -128,7 +129,7 @@ func (d *Decoder) start(ctx context.Context) error {
 		err = d.rewind(ctx)
 	}
 
-	d.source.markers = unknown
+	d.source.markers = timeline.Unknown
 
 	switch {
 	case err != nil || d.block.left() > 0:

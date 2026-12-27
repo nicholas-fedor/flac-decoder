@@ -42,7 +42,7 @@ func (p *places) add(offset int64, size int) {
 	}
 
 	// Moving only as many runs as were used keeps the cost of a stream with tiny pages in proportion.
-	if p.used > len(p.runs)/half {
+	if p.used > len(p.runs)/2 {
 		p.runs, p.used = slices.Delete(p.runs, 0, p.used), 0
 	}
 

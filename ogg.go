@@ -10,6 +10,7 @@ import (
 	"io"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // Unwrap goes on with the FLAC stream inside an Ogg stream, from the first page among the unused bytes.
@@ -43,9 +44,9 @@ func (s *source) Unwrap(head []byte) {
 // Returns:
 //   - int64: the offset in the FLAC stream. It is that of the end when the stream ends before.
 //   - error: a read or seek error.
-func (s *source) streamAt(offset int64, before place) (int64, error) {
+func (s *source) streamAt(offset int64, before timeline.Place) (int64, error) {
 	if s.pages == nil {
-		return before.stream + offset - before.offset, nil
+		return before.Stream + offset - before.Offset, nil
 	}
 
 	s.moveTo(before)

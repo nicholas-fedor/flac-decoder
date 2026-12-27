@@ -10,6 +10,7 @@ import (
 	"io"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/bits"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
@@ -23,7 +24,7 @@ type Decoder struct {
 	seekTable []metadata.SeekPoint
 	// parts are the parts of the file up to the limit. There are none until every header has been read, which only
 	// a file whose numbers do not fit together needs.
-	parts []part
+	parts []timeline.Part
 	// reader reads the bits of a frame.
 	reader bits.Reader
 	// block holds the samples that Read gives next.
@@ -33,7 +34,7 @@ type Decoder struct {
 	// source holds the bytes from the next frame onward.
 	source source
 	// position is where the stream goes on after the block, and the part of the file that searches keep to.
-	position position
+	position timeline.Position
 	// streamInfo describes the stream, or is the zero StreamInfo when the stream does not.
 	streamInfo metadata.StreamInfo
 	// info describes the audio, or is the zero Info before the first frame.
@@ -135,8 +136,9 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 	}
 
 	// Another stream can change both while it plays. A seek goes back to what they are now.
-	decoder.position.found, decoder.position.proven = decoder.position.step, decoder.position.settled
-	decoder.parts = found.parts(decoder.position.scope)
+	decoder.position.Keep()
+
+	decoder.parts = found.parts(decoder.position.Scope)
 
 	return decoder, nil
 }
@@ -189,7 +191,7 @@ func (d *Decoder) Info() Info {
 //   - int64: the number of samples from the start of the stream to its end.
 //   - bool: whether the length is known, which is true for a decoder from [Open].
 func (d *Decoder) Len() (int64, bool) {
-	return d.position.limit.sample, d.source.input.file != nil
+	return d.position.Limit.Sample, d.source.input.file != nil
 }
 
 // Position returns the index of the sample that Read gives next.
@@ -201,7 +203,7 @@ func (d *Decoder) Len() (int64, bool) {
 // Returns:
 //   - int64: the index, from 0 for the first sample of the stream.
 func (d *Decoder) Position() int64 {
-	return d.position.next - d.block.left()
+	return d.position.Next - d.block.left()
 }
 
 // Read decodes the next samples into dst.
@@ -280,8 +282,8 @@ func (d *Decoder) Seek(ctx context.Context, sample int64) error {
 		return ErrNotSeekable
 	}
 
-	if sample < 0 || sample > d.position.limit.sample {
-		return fmt.Errorf("seek to sample %d of %d: %w", sample, d.position.limit.sample, ErrOutOfRange)
+	if sample < 0 || sample > d.position.Limit.Sample {
+		return fmt.Errorf("seek to sample %d of %d: %w", sample, d.position.Limit.Sample, ErrOutOfRange)
 	}
 
 	before := *d
@@ -290,7 +292,7 @@ func (d *Decoder) Seek(ctx context.Context, sample int64) error {
 
 	err := d.find(ctx, sample)
 	if err != nil {
-		end := place{offset: before.source.end, sample: unknown, stream: before.source.stream}
+		end := timeline.Place{Offset: before.source.end, Sample: timeline.Unknown, Stream: before.source.stream}
 
 		// Only the bytes at hand, the spare block and what is known of the file differ from before.
 		before.source, before.spare, before.parts = d.source, d.block, d.parts

@@ -50,7 +50,7 @@ func (d *Decoder) buries(found *survey) bool {
 	for index := 1; index < len(found.stretches); index++ {
 		each, before := &found.stretches[index], &found.stretches[index-1]
 
-		if each.first.header.Number == 0 && each.origin > 0 && d.joined(before.last.offset, each.first.offset) {
+		if each.first.header.Number == 0 && each.origin > 0 && d.joined(before.last.Offset, each.first.Offset) {
 			return true
 		}
 	}
@@ -84,7 +84,7 @@ func (s *survey) continues(at int, owned []bool) bool {
 		case each.restarted && !jumped:
 			return true
 		case each.next <= last.next:
-		case each.first.sample <= last.next:
+		case each.first.Sample <= last.next:
 			return each.first.header.Number > 0
 		default:
 			return s.replaced(last, later[:index], each, owned)
@@ -162,9 +162,9 @@ func (s *survey) replaced(last *stretch, others []stretch, next *stretch, owned 
 		}
 	}
 
-	missing := (next.first.sample - last.next) / last.step.unit(last.last.header)
+	missing := (next.first.Sample - last.next) / last.step.Unit(last.last.header)
 
-	return taken <= half*missing*last.size() && (len(others) == 0 || !others[len(others)-1].marked)
+	return taken <= 2*missing*last.size() && (len(others) == 0 || !others[len(others)-1].marked)
 }
 
 // disproves reports whether the pages of an Ogg file show with an origin that the length in STREAMINFO is wrong.
@@ -178,7 +178,7 @@ func (s *survey) replaced(last *stretch, others []stretch, next *stretch, owned 
 func (d *Decoder) disproves(found *survey, index int) bool {
 	from := &found.origins[index]
 
-	return found.exceeds(from.top) && found.claims(index) && d.joined(d.first, found.stretches[from.first].first.offset)
+	return found.exceeds(from.top) && found.claims(index) && d.joined(d.first, found.stretches[from.first].first.Offset)
 }
 
 // separate moves the limit to the end of the stream, once STREAMINFO is known to have no right length. It takes the
@@ -219,13 +219,13 @@ func (d *Decoder) separate(ctx context.Context, found *survey) error {
 
 	for index := range found.origins {
 		if d.disproves(found, index) {
-			found.within.total = 0
+			found.within.Total = 0
 		}
 	}
 
 	found.cut()
 
-	d.position.surveyed = !found.crowded && !d.buries(found)
+	d.position.Surveyed = !found.crowded && !d.buries(found)
 
 	return d.close(ctx, found)
 }

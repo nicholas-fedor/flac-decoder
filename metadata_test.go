@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
@@ -130,7 +131,7 @@ func TestSourceHoldNothing(t *testing.T) {
 
 		_, err := metadata.Read(input, metadata.TypeStreamInfo)
 		require.NoError(t, err, name)
-		assert.Equal(t, int64(unknown), input.markers, name)
+		assert.Equal(t, int64(timeline.Unknown), input.markers, name)
 		assert.LessOrEqual(t, input.buffer.Len(), readSize, name)
 	}
 }

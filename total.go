@@ -6,6 +6,8 @@ package flac
 import (
 	"context"
 	"slices"
+
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // outweigh is how many times the bytes of foreign frames those of a stream have to take to tell the two apart. Foreign
@@ -51,9 +53,9 @@ func (s *survey) completed() *stretch {
 // Returns:
 //   - bool: whether it does.
 func (s *survey) completes(row, next *stretch) bool {
-	goesOn := next != nil && next.first.sample == row.next && !row.marked
+	goesOn := next != nil && next.first.Sample == row.next && !row.marked
 
-	return s.within.confirmed(row.end.sample) && row.step == s.stretches[0].step && !goesOn
+	return s.within.Confirmed(row.end.Sample) && row.step == s.stretches[0].step && !goesOn
 }
 
 // exceeds reports whether a stretch goes past the length in STREAMINFO although the stream itself has not reached it.
@@ -67,7 +69,7 @@ func (s *survey) completes(row, next *stretch) bool {
 // Returns:
 //   - bool: whether it does.
 func (s *survey) exceeds(at int) bool {
-	if s.stretches[s.origins[0].top].end.sample >= s.within.total || s.stretches[at].end.sample <= s.within.total {
+	if s.stretches[s.origins[0].top].end.Sample >= s.within.Total || s.stretches[at].end.Sample <= s.within.Total {
 		return false
 	}
 
@@ -126,9 +128,9 @@ func (s *survey) follows(at int) bool {
 // Returns:
 //   - bool: whether none has. It is false when that length is unknown.
 func (s *survey) lacks(count int, sample int64) bool {
-	return s.within.needs(s.stretches[0].first.place, sample) &&
+	return s.within.Needs(s.stretches[0].first.Place, sample) &&
 		!slices.ContainsFunc(s.stretches[:count], func(each stretch) bool {
-			return each.first.sample <= sample && sample < each.next
+			return each.first.Sample <= sample && sample < each.next
 		})
 }
 
@@ -139,14 +141,14 @@ func (s *survey) lacks(count int, sample int64) bool {
 //   - end: where the stream seems to end after the first look.
 //
 // Returns:
-//   - place: that one when it is at the length in STREAMINFO and frames before it are not told apart. Otherwise it is
-//     the end of the last frame that the survey has gone through.
-func (s *survey) latest(end place) place {
-	if s.hides(end.offset) && s.within.confirmed(end.sample) {
+//   - timeline.Place: that one when it is at the length in STREAMINFO and frames before it are not told apart.
+//     Otherwise it is the end of the last frame that the survey has gone through.
+func (s *survey) latest(end timeline.Place) timeline.Place {
+	if s.hides(end.Offset) && s.within.Confirmed(end.Sample) {
 		return end
 	}
 
-	return s.within.limit
+	return s.within.Limit
 }
 
 // outweighs reports whether the origin of a stretch takes so many bytes that the frames in its place from those before
@@ -167,7 +169,7 @@ func (s *survey) outweighs(at int) bool {
 			continue
 		}
 
-		from := max(row.first.sample, reached)
+		from := max(row.first.Sample, reached)
 
 		own += row.share(from, row.next)
 
@@ -202,10 +204,10 @@ func (s *survey) recovers(at int) bool {
 	}
 
 	row := &s.stretches[at]
-	start := s.stretches[s.origins[row.origin].first].first.sample
-	past := s.stretches[s.origins[0].top].end.sample > s.within.total && half*start >= s.within.total
+	start := s.stretches[s.origins[row.origin].first].first.Sample
+	past := s.stretches[s.origins[0].top].end.Sample > s.within.Total && 2*start >= s.within.Total
 
-	return past || s.lacks(at, row.first.sample) || s.outweighs(at)
+	return past || s.lacks(at, row.first.Sample) || s.outweighs(at)
 }
 
 // stops reports whether the stream ends with the last stretch of the survey at the length in STREAMINFO.
@@ -231,7 +233,7 @@ func (s *survey) stops(next *stretch) bool {
 	}
 
 	// After a marker, another stream can start with a frame that the first one lacks.
-	return !last.foreign || !s.lacks(count-1, next.first.sample) ||
+	return !last.foreign || !s.lacks(count-1, next.first.Sample) ||
 		last.marked && s.source(count, next) == len(s.origins)
 }
 
@@ -249,7 +251,7 @@ func (d *Decoder) arrives(found *survey, next *stretch) bool {
 	count := len(found.stretches)
 	last := &found.stretches[count-1]
 
-	return found.completes(last, next) && !found.lacks(count, next.first.sample) && d.divides(last.last, next.first)
+	return found.completes(last, next) && !found.lacks(count, next.first.Sample) && d.divides(last.last, next.first)
 }
 
 // ends reports whether the stream ends before a stretch.
@@ -286,7 +288,7 @@ func (d *Decoder) ends(ctx context.Context, found *survey, next *stretch) (bool,
 		return over, err
 	}
 
-	d.moveTo(next.first.place)
+	d.moveTo(next.first.Place)
 
-	return false, d.nextFrame(ctx, d.position.limit.offset)
+	return false, d.nextFrame(ctx, d.position.Limit.Offset)
 }

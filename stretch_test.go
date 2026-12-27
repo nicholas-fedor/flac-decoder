@@ -13,6 +13,7 @@ import (
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // frameBytes is the size of each frame in the stretches that rowOf makes.
@@ -27,19 +28,19 @@ const frameBytes = 100
 //
 // Returns:
 //   - stretch: the stretch.
-func rowOf(offset int64, step numbering, headers ...frame.Header) stretch {
+func rowOf(offset int64, step timeline.Numbering, headers ...frame.Header) stretch {
 	row := stretch{step: step}
-	row.first = mark{offset: offset, sample: headers[0].FirstSample(int(step)), stream: offset, header: headers[0]}
+	row.first = mark{Offset: offset, Sample: headers[0].FirstSample(int(step)), Stream: offset, header: headers[0]}
 
 	for at, header := range headers {
 		from := offset + int64(at)*frameBytes
 
-		row.add(mark{offset: from, stream: from, header: header})
+		row.add(mark{Offset: from, Stream: from, header: header})
 	}
 
-	row.end.offset += frameBytes
-	row.end.stream = row.end.offset
-	row.until = row.end.offset
+	row.end.Offset += frameBytes
+	row.end.Stream = row.end.Offset
+	row.until = row.end.Offset
 
 	return row
 }
@@ -67,8 +68,8 @@ func TestStretchCount(t *testing.T) {
 
 	for name, test := range map[string]struct {
 		first, next frame.Header
-		step        numbering
-		want        numbering
+		step        timeline.Numbering
+		want        timeline.Numbering
 	}{
 		"frames, as before":            {numbered(5, 80, false), numbered(6, 80, false), 80, 80},
 		"frames in the first blocks":   {numbered(5, 80, false), numbered(6, 80, false), 160, 160},
@@ -81,15 +82,15 @@ func TestStretchCount(t *testing.T) {
 		row.count(test.next)
 
 		assert.Equal(t, test.want, row.step, name)
-		assert.Equal(t, test.first.FirstSample(int(test.want)), row.first.sample, name)
-		assert.Equal(t, row.first.sample, row.last.sample, name)
+		assert.Equal(t, test.first.FirstSample(int(test.want)), row.first.Sample, name)
+		assert.Equal(t, row.first.Sample, row.last.Sample, name)
 	}
 
 	// The number of the next frame is a block above that of the first one here.
 	row := rowOf(0, 80, numbered(5, 80, false), numbered(84, 80, false))
 	row.count(numbered(85, 80, false))
 
-	assert.Equal(t, numbering(80), row.step)
+	assert.Equal(t, timeline.Numbering(80), row.step)
 	assert.Equal(t, int64(84), row.last.header.Number)
 }
 
@@ -133,11 +134,11 @@ func TestStretchLeads(t *testing.T) {
 
 	// These two frames take up 50 bytes each.
 	small := rowOf(1100, 80, numbered(14, 80, false), numbered(15, 80, false))
-	small.last.stream -= 50
-	small.end.stream -= 100
+	small.last.Stream -= 50
+	small.end.Stream -= 100
 
 	single := rowOf(1100, 80, numbered(14, 80, false))
-	single.end.stream -= 50
+	single.end.Stream -= 50
 
 	for name, test := range map[string]struct {
 		before stretch
@@ -212,14 +213,14 @@ func TestStretches(t *testing.T) {
 	decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 0), audio...)))
 	require.NoError(t, err)
 
-	decoder.position.limit = place{offset: unknown, sample: unknown}
+	decoder.position.Limit = timeline.Place{Offset: timeline.Unknown, Sample: timeline.Unknown}
 
 	found, err := decoder.stretches(t.Context())
 	require.NoError(t, err)
 
 	got := make([][3]int64, 0, 6)
 	for _, each := range found.stretches {
-		got = append(got, [3]int64{each.first.sample / size, each.end.sample / size, int64(each.step)})
+		got = append(got, [3]int64{each.first.Sample / size, each.end.Sample / size, int64(each.step)})
 	}
 
 	want := [][3]int64{{0, 22, size}, {5, 10, size}, {30, 31, size}, {900, 902, 1}, {30, 31, size}, {2, 4, size}}
@@ -266,7 +267,7 @@ func TestInspectCrowded(t *testing.T) {
 		assert.Len(t, found.stretches, test.stretches, name)
 		assert.Equal(t, test.compared, found.compared, name)
 		assert.Equal(t, test.crowded, found.crowded, name)
-		assert.Equal(t, decoder.position.limit.sample, last.next, name)
+		assert.Equal(t, decoder.position.Limit.Sample, last.next, name)
 	}
 }
 

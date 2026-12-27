@@ -3,7 +3,11 @@
 
 package flac
 
-import "context"
+import (
+	"context"
+
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
+)
 
 // find moves to a sample, or to the end when the stream ends before it.
 //
@@ -17,14 +21,14 @@ import "context"
 // Returns:
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) find(ctx context.Context, sample int64) error {
-	stats, followed := d.stats, d.position.followed
+	stats, followed := d.stats, d.position.Followed
 
 	fits, err := d.locate(ctx, sample)
 	if err != nil || fits || len(d.parts) > 0 {
 		return err
 	}
 
-	d.stats, d.position.followed = stats, followed
+	d.stats, d.position.Followed = stats, followed
 
 	found, err := d.inspect(ctx)
 	if err != nil {
@@ -33,7 +37,7 @@ func (d *Decoder) find(ctx context.Context, sample int64) error {
 
 	found.cut()
 
-	d.parts = found.parts(d.position.scope)
+	d.parts = found.parts(d.position.Scope)
 
 	_, err = d.locate(ctx, sample)
 
@@ -49,12 +53,12 @@ func (d *Decoder) find(ctx context.Context, sample int64) error {
 //
 // Returns:
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) bridge(ctx context.Context, within part) error {
-	d.moveTo(within.before)
+func (d *Decoder) bridge(ctx context.Context, within timeline.Part) error {
+	d.moveTo(within.Before)
 
 	// The frame before the gap can have a higher index than the sample.
-	for d.end == nil && d.current < within.low.offset {
-		err := d.nextFrame(ctx, unknown)
+	for d.end == nil && d.current < within.Low.Offset {
+		err := d.nextFrame(ctx, timeline.Unknown)
 		if err != nil {
 			return err
 		}
@@ -80,9 +84,9 @@ func (d *Decoder) bridge(ctx context.Context, within part) error {
 func (d *Decoder) locate(ctx context.Context, sample int64) (bool, error) {
 	var err error
 
-	within, fits := d.partOf(sample), true
+	within, fits := d.position.PartOf(d.parts, sample), true
 
-	if sample >= within.low.sample {
+	if sample >= within.Low.Sample {
 		fits, err = d.approach(ctx, sample, within)
 	} else {
 		err = d.bridge(ctx, within)
@@ -94,7 +98,7 @@ func (d *Decoder) locate(ctx context.Context, sample int64) (bool, error) {
 
 	err = d.advance(ctx, sample)
 
-	return fits && !d.position.broken && !d.odd(), err
+	return fits && !d.position.Broken && !d.odd(), err
 }
 
 // odd reports whether the frame decoded last cannot be one of the stream by the size of its block. Where the numbers
@@ -103,8 +107,8 @@ func (d *Decoder) locate(ctx context.Context, sample int64) (bool, error) {
 // Returns:
 //   - bool: whether it cannot.
 func (d *Decoder) odd() bool {
-	last := d.position.last
+	last := d.position.Last
 	size := int64(last.BlockSize)
 
-	return size > 0 && size != d.position.step.unit(last) && d.past().offset < d.position.limit.offset
+	return size > 0 && size != d.position.Step.Unit(last) && d.past().Offset < d.position.Limit.Offset
 }

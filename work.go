@@ -3,7 +3,10 @@
 
 package flac
 
-import "errors"
+import (
+	"errors"
+	"math"
+)
 
 // work counts what the searches in a file cost, so that they can stop before a crafted file makes them go over the same
 // bytes hundreds of times.
@@ -25,7 +28,7 @@ const (
 	// extraWork is how much work they can do on top of that. In a short file, many of them meet the same frames.
 	extraWork = 16 << 20
 	// maxSize is the largest size that counts. The limit would overflow with the highest number that a file can say.
-	maxSize = unknown / half / maxWalks
+	maxSize = math.MaxInt64 / 2 / maxWalks
 )
 
 // errSpent means that the searches have come to the limit of their work.

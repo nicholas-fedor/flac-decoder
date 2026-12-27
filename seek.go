@@ -6,6 +6,8 @@ package flac
 import (
 	"context"
 	"sort"
+
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // approach moves to a whole frame, or to the start of a part of the file, a little before a sample. The decoder can
@@ -22,68 +24,70 @@ import (
 // Returns:
 //   - bool: whether the indexes that the search has met go up with the offsets.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) approach(ctx context.Context, sample int64, within part) (bool, error) {
-	left := search{low: within.low, high: within.high, lead: max(minLead, leadFrames*d.largest), slow: 0, broken: false}
+func (d *Decoder) approach(ctx context.Context, sample int64, within timeline.Part) (bool, error) {
+	left := timeline.NewSearch(within, d.largest)
 	stands := false
 
 	// The sample lies on one side of the frame decoded last. Where the numbers are broken before that frame, the
 	// sample can lie on both sides.
-	if here := d.here(); within.holds(here) && !d.position.broken {
-		left.narrow(sample, here.offset, here)
+	if here := d.here(); within.Holds(here) && !d.position.Broken {
+		left.Narrow(sample, here.Offset, here)
 
 		// A sample after that frame needs no way back to it.
-		stands = left.low == here && d.position.next <= sample && !d.atLimit()
+		stands = left.Low == here && d.position.Next <= sample && !d.atLimit()
 	}
 
-	at := d.seekPoint(sample, left.lead)
-	if at <= left.low.offset || at >= left.high.offset {
-		at = left.aim(sample)
+	at := d.seekPoint(sample)
+	if at <= left.Low.Offset || at >= left.High.Offset {
+		at = left.Aim(sample)
 	}
 
-	for at > left.low.offset {
-		found, err := d.probe(ctx, at, left.high.offset)
+	for at > left.Low.Offset {
+		found, err := d.probe(ctx, at, left.High.Offset)
 		if err != nil {
 			return false, err
 		}
 
-		left.narrow(sample, at, found)
+		left.Narrow(sample, at, found)
 
-		stands = left.low == found
-		at = left.aim(sample)
+		stands = left.Low == found
+		at = left.Aim(sample)
 	}
 
 	// The decoder mostly stands after the frame to go on from.
 	if !stands {
-		d.moveTo(left.low)
+		d.moveTo(left.Low)
 	}
 
-	return !left.broken, nil
+	return !left.Broken, nil
 }
 
 // here returns the place of the frame decoded last.
 //
 // Returns:
-//   - place: where the frame starts, or a place after every other one when none was decoded since the last
-//     move, or when the stream has ended.
-func (d *Decoder) here() place {
-	if d.position.last.BlockSize == 0 {
-		return place{offset: unknown, sample: unknown, stream: 0}
+//   - timeline.Place: where the frame starts, or a place after every other one when none was decoded since
+//     the last move, or when the stream has ended.
+func (d *Decoder) here() timeline.Place {
+	if d.position.Last.BlockSize == 0 {
+		return timeline.Nowhere()
 	}
 
-	return place{offset: d.current, sample: d.position.last.FirstSample(int(d.position.step)), stream: d.stream}
+	sample := d.position.Last.FirstSample(int(d.position.Step))
+
+	return timeline.Place{Offset: d.current, Sample: sample, Stream: d.stream}
 }
 
 // moveTo moves to a place in the file and forgets what was decoded.
 //
 // Parameters:
 //   - to: the place.
-func (d *Decoder) moveTo(to place) {
+func (d *Decoder) moveTo(to timeline.Place) {
 	d.source.moveTo(to)
-	d.position.moveTo(to.sample)
+	d.position.MoveTo(to.Sample)
 	d.block.drop()
 
-	d.current, d.size, d.resynced = to.offset, 0, false
-	d.stream, d.coded = to.stream, 0
+	d.current, d.size, d.resynced = to.Offset, 0, false
+	d.stream, d.coded = to.Stream, 0
 	d.end = nil
 
 	// Work done elsewhere in the file must not cost a frame here.
@@ -93,10 +97,10 @@ func (d *Decoder) moveTo(to place) {
 // past returns the place right after the frame decoded last.
 //
 // Returns:
-//   - place: where the frame ends, and the index of the first sample after it. The index also counts the silence for
-//     damaged frames after that one when the stream has ended.
-func (d *Decoder) past() place {
-	return place{offset: d.current + d.size, sample: d.position.next, stream: d.stream + d.coded}
+//   - timeline.Place: where the frame ends, and the index of the first sample after it. The index also counts the
+//     silence for damaged frames after that one when the stream has ended.
+func (d *Decoder) past() timeline.Place {
+	return timeline.Place{Offset: d.current + d.size, Sample: d.position.Next, Stream: d.stream + d.coded}
 }
 
 // probe decodes the first whole frame that starts between two offsets.
@@ -107,10 +111,10 @@ func (d *Decoder) past() place {
 //   - until: the offset after the last one.
 //
 // Returns:
-//   - place: where the frame starts, or a place after every other one when there is none.
+//   - timeline.Place: where the frame starts, or a place after every other one when there is none.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) probe(ctx context.Context, from, until int64) (place, error) {
-	d.moveTo(place{offset: from, sample: unknown, stream: 0})
+func (d *Decoder) probe(ctx context.Context, from, until int64) (timeline.Place, error) {
+	d.moveTo(timeline.Place{Offset: from, Sample: timeline.Unknown, Stream: 0})
 
 	err := d.nextFrame(ctx, until)
 
@@ -122,25 +126,24 @@ func (d *Decoder) probe(ctx context.Context, from, until int64) (place, error) {
 //
 // Parameters:
 //   - sample: the index of the sample.
-//   - lead: how many bytes before that offset to look.
 //
 // Returns:
 //   - int64: the offset in the file, or 0 when the table does not say.
-func (d *Decoder) seekPoint(sample, lead int64) int64 {
+func (d *Decoder) seekPoint(sample int64) int64 {
 	// The points of a damaged table can be in any order. The search then gives any of them.
 	after := sort.Search(len(d.seekTable), func(at int) bool { return d.seekTable[at].Sample > sample })
 
 	// The end of the file is a better guide to the end of the audio than the last point.
-	if after == 0 || sample >= d.position.limit.sample {
+	if after == 0 || sample >= d.position.Limit.Sample {
 		return 0
 	}
 
 	point := d.seekTable[after-1]
-	low, high := place{offset: d.first + point.Offset, sample: point.Sample, stream: 0}, d.position.limit
+	low, high := timeline.Place{Offset: d.first + point.Offset, Sample: point.Sample, Stream: 0}, d.position.Limit
 
 	if after < len(d.seekTable) {
-		high = place{offset: d.first + d.seekTable[after].Offset, sample: d.seekTable[after].Sample, stream: 0}
+		high = timeline.Place{Offset: d.first + d.seekTable[after].Offset, Sample: d.seekTable[after].Sample, Stream: 0}
 	}
 
-	return max(low.offset, low.estimate(high, sample)-lead)
+	return max(low.Offset, low.Estimate(high, sample)-timeline.Reach(d.largest))
 }

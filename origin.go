@@ -6,6 +6,8 @@ package flac
 import (
 	"context"
 	"slices"
+
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // origin is what some of the stretches in a file come from. The first one is the stream that the file starts with. The
@@ -29,7 +31,7 @@ type survey struct {
 	origins []origin
 	// within is the part of the file that it covers. The survey keeps a length in STREAMINFO that no stretch of the
 	// stream ends at, unless the pages of an Ogg file show that it is wrong.
-	within scope
+	within timeline.Scope
 	// traced is the number of stretches whose origin is known.
 	traced int
 	// compared is the number of pairs whose frames have been compared since the first origin was set.
@@ -50,7 +52,7 @@ func (s *survey) add(next *stretch) bool {
 	count := len(s.stretches)
 	last := &s.stretches[count-1]
 
-	if !last.marked && s.traced < count && last.leads(next, next.first.since(last.end)) {
+	if !last.marked && s.traced < count && last.leads(next, next.first.Since(last.end)) {
 		last.add(next.last)
 
 		return true
@@ -61,7 +63,7 @@ func (s *survey) add(next *stretch) bool {
 	}
 
 	// A block that ends at the length in STREAMINFO can be the last one of the stream.
-	if !s.within.confirmed(last.end.sample) {
+	if !s.within.Confirmed(last.end.Sample) {
 		last.yield(next)
 	}
 
@@ -94,7 +96,7 @@ func (s *survey) assign(at, index int) {
 	from := &s.origins[index]
 
 	// Of two that differ, the one that comes later is foreign. The stream itself comes first.
-	from.foreign = from.foreign || next.foreign && next.first.sample < from.since
+	from.foreign = from.foreign || next.foreign && next.first.Sample < from.since
 
 	if next.next >= s.stretches[from.top].next {
 		from.top = at
@@ -111,26 +113,26 @@ func (s *survey) cut() {
 		return
 	}
 
-	at, limit := len(s.stretches)-1, s.within.limit
+	at, limit := len(s.stretches)-1, s.within.Limit
 	last := &s.stretches[at]
 
-	if s.completes(last, nil) && !s.within.confirmed(limit.sample) {
+	if s.completes(last, nil) && !s.within.Confirmed(limit.Sample) {
 		return
 	}
 
-	index, moves := last.origin, limit.sample >= last.end.sample
+	index, moves := last.origin, limit.Sample >= last.end.Sample
 
-	if !s.owns(index) || !moves && s.within.confirmed(limit.sample) {
+	if !s.owns(index) || !moves && s.within.Confirmed(limit.Sample) {
 		index, moves = 0, true
 	}
 
 	if moves {
 		// The bytes up to the limit are taken to hold as much of the FLAC stream as all those before them.
-		start := s.stretches[0].first.place
-		share := float64(last.end.since(start)) / float64(max(last.end.offset-start.offset, 1))
+		start := s.stretches[0].first.Place
+		share := float64(last.end.Since(start)) / float64(max(last.end.Offset-start.Offset, 1))
 
-		limit.stream = last.end.stream + int64(share*float64(limit.offset-last.end.offset))
-		last.end, last.next = limit, limit.sample
+		limit.Stream = last.end.Stream + int64(share*float64(limit.Offset-last.end.Offset))
+		last.end, last.next = limit, limit.Sample
 	}
 
 	s.assign(at, index)
@@ -150,7 +152,7 @@ func (s *survey) end() stretch {
 	highest := s.stretches[s.origins[0].top]
 
 	for index, each := range s.origins {
-		if top := s.stretches[each.top]; top.end.sample > highest.end.sample && s.owns(index) {
+		if top := s.stretches[each.top]; top.end.Sample > highest.end.Sample && s.owns(index) {
 			highest = top
 		}
 	}
@@ -193,7 +195,7 @@ func (s *survey) repeatsJump(at int) bool {
 //   - bool: whether it does. Nothing comes before the first origin, so nothing goes on from there.
 func (s *survey) resumes(each *stretch, index int) bool {
 	came := &s.origins[index]
-	lower := each.first.sample < s.stretches[came.first].first.sample
+	lower := each.first.Sample < s.stretches[came.first].first.Sample
 
 	return index > 0 && each.origin != index && !s.origins[each.origin].foreign && lower && each.next >= came.since
 }
@@ -214,7 +216,7 @@ func (s *survey) source(count int, next *stretch) int {
 		}
 
 		// The bytes that count only get fewer below.
-		lost := next.first.since(before.end)
+		lost := next.first.Since(before.end)
 		if !before.leads(next, lost) {
 			continue
 		}
@@ -270,7 +272,7 @@ func (d *Decoder) trace(ctx context.Context, found *survey, at int) error {
 	}
 
 	// No other stream starts where the pages of an Ogg file show that the stream goes on.
-	next.foreign = shown[0] == likenessOther && !d.joined(before.last.offset, next.first.offset)
+	next.foreign = shown[0] == likenessOther && !d.joined(before.last.Offset, next.first.Offset)
 
 	found.assign(at, same)
 

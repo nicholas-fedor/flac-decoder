@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // source buffers the bytes of a stream that the decoder has read but not used.
@@ -89,7 +90,7 @@ func (s *source) More() ([]byte, error) {
 		return nil, errTooLarge
 	}
 
-	err := s.fill(unknown)
+	err := s.fill(timeline.Unknown)
 
 	return s.buffer.Bytes(), err
 }
@@ -217,26 +218,26 @@ func (s *source) full() bool {
 //
 // Parameters:
 //   - to: the place. The first unused byte is the first one of the stream that is not before it.
-func (s *source) moveTo(to place) {
-	if s.input.file == nil && to.offset < s.end {
-		to.offset, to.stream = s.end, to.stream+s.end-to.offset
+func (s *source) moveTo(to timeline.Place) {
+	if s.input.file == nil && to.Offset < s.end {
+		to.Offset, to.Stream = s.end, to.Stream+s.end-to.Offset
 	}
 
-	ahead, reached := s.places.before(to.offset)
+	ahead, reached := s.places.before(to.Offset)
 
 	switch {
 	case reached:
 		s.pass(int(ahead))
-	case to.offset < s.end || to.offset > s.offset:
+	case to.Offset < s.end || to.Offset > s.offset:
 		s.buffer.Reset()
 		s.places.clear()
 
-		s.err, s.offset, s.moved = nil, to.offset, true
+		s.err, s.offset, s.moved = nil, to.Offset, true
 	default:
 		// No byte of the stream lies between the last used one and the first unused one.
 	}
 
-	s.end, s.stream = to.offset, to.stream
+	s.end, s.stream = to.Offset, to.Stream
 	s.ahead, s.held, s.afterMarker = 0, landmarkNone, false
 }
 
@@ -273,7 +274,7 @@ func (s *source) pass(count int) []byte {
 //   - int64: the offset in the file, or the highest number there is when any page will do.
 func (s *source) reach(skipped int, until int64) int64 {
 	if s.buffer.Len() > skipped {
-		return unknown
+		return timeline.Unknown
 	}
 
 	return until
@@ -282,7 +283,7 @@ func (s *source) reach(skipped int, until int64) int64 {
 // release makes searches go on past the stream that the file starts with. Neither a marker nor the pages of an Ogg file
 // stop them then.
 func (s *source) release() {
-	s.markers = unknown
+	s.markers = timeline.Unknown
 
 	if s.pages != nil {
 		s.pages.Release()

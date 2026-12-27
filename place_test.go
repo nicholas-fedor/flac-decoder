@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // film returns an Ogg file with the pages of a video beside FLAC streams.
@@ -117,9 +118,9 @@ func TestVideo(t *testing.T) {
 	}
 }
 
-// TestPlaceSince checks that the bytes between two places are those of the FLAC stream alone, and that they are the same
+// TestVideoOffsets checks that the bytes between two places are those of the FLAC stream alone, and that they are the same
 // after the decoder has been elsewhere.
-func TestPlaceSince(t *testing.T) {
+func TestVideoOffsets(t *testing.T) {
 	t.Parallel()
 
 	// Most of these frames go on in a second page, after one of the video.
@@ -131,24 +132,24 @@ func TestPlaceSince(t *testing.T) {
 
 	first := decoder.here()
 
-	require.NoError(t, decoder.nextFrame(t.Context(), unknown))
+	require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
 
 	second := decoder.here()
 
 	for number := 2; number < 40; number++ {
-		require.NoError(t, decoder.nextFrame(t.Context(), unknown))
+		require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
 
 		size := int64(len(made.Part(0, number)))
-		assert.Equal(t, size, decoder.here().since(first), "%+v", number)
-		assert.Equal(t, size+int64(len(made.Frames[number])), decoder.past().since(first), "%+v", number)
+		assert.Equal(t, size, decoder.here().Since(first), "%+v", number)
+		assert.Equal(t, size+int64(len(made.Frames[number])), decoder.past().Since(first), "%+v", number)
 	}
 
 	decoder.moveTo(second)
 
-	require.NoError(t, decoder.nextFrame(t.Context(), unknown))
+	require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
 	assert.Equal(t, second, decoder.here())
 	assert.False(t, decoder.resynced)
-	assert.Equal(t, int64(len(made.Frames[0])+len(made.Frames[1])), decoder.past().since(first))
+	assert.Equal(t, int64(len(made.Frames[0])+len(made.Frames[1])), decoder.past().Since(first))
 }
 
 // TestVideoGap checks that the bytes of a video count neither for the frames that are missing between two others nor for
@@ -172,10 +173,10 @@ func TestVideoGap(t *testing.T) {
 			require.NoError(t, err)
 
 			for range 15 {
-				require.NoError(t, decoder.nextFrame(t.Context(), unknown))
+				require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
 			}
 
-			assert.Equal(t, test.broken, decoder.position.broken, "%s, %d", name, size)
+			assert.Equal(t, test.broken, decoder.position.Broken, "%s, %d", name, size)
 		}
 	}
 }
@@ -265,20 +266,20 @@ func TestSourceStreamAt(t *testing.T) {
 
 	for number := range 40 {
 		if number > 0 {
-			require.NoError(t, decoder.nextFrame(t.Context(), unknown))
+			require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
 		}
 
 		end := decoder.past()
 
-		got, failure := decoder.source.streamAt(end.offset, first)
+		got, failure := decoder.source.streamAt(end.Offset, first)
 		require.NoError(t, failure)
-		assert.Equal(t, end.stream, got, "%+v", number)
+		assert.Equal(t, end.Stream, got, "%+v", number)
 
 		decoder.moveTo(end)
 	}
 
 	// The stream ends before that offset.
-	end := decoder.past().stream
+	end := decoder.past().Stream
 
 	got, err := decoder.source.streamAt(int64(len(file))+1, first)
 	require.NoError(t, err)
@@ -303,29 +304,18 @@ func TestCutVideo(t *testing.T) {
 		found := surveyOf([]int{0, 0}, [2]int64{0, 49}, [2]int64{49, 50})
 		last := &found.stretches[1]
 
-		last.end.offset = last.first.offset + bytes
+		last.end.Offset = last.first.Offset + bytes
 
 		// Half the bytes are those of a video.
 		for at := range found.stretches {
 			row := &found.stretches[at]
 
-			row.first.stream, row.end.stream = row.first.offset/2, row.end.offset/2
+			row.first.Stream, row.end.Stream = row.first.Offset/2, row.end.Offset/2
 		}
 
-		found.crowded, found.within.limit = true, place{offset: 90 * frameBytes, sample: 90 * partBlock}
+		found.crowded, found.within.Limit = true, timeline.Place{Offset: 90 * frameBytes, Sample: 90 * partBlock}
 		found.cut()
 
 		assert.Equal(t, int64(41*frameBytes/2), last.bytes(), name)
-	}
-}
-
-// TestPlaceEstimate checks that an estimate stays between the two places.
-func TestPlaceEstimate(t *testing.T) {
-	t.Parallel()
-
-	low, high := place{offset: 1000, sample: 100}, place{offset: 3000, sample: 200}
-
-	for sample, want := range map[int64]int64{0: 1000, 100: 1000, 150: 2000, 175: 2500, 200: 3000, 900: 3000} {
-		assert.Equal(t, want, low.estimate(high, sample), "%+v", sample)
 	}
 }

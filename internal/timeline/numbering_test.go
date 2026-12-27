@@ -1,0 +1,72 @@
+// Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
+// SPDX-License-Identifier: Apache-2.0
+
+package timeline
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/nicholas-fedor/flac-decoder/frame"
+)
+
+// TestAccounts checks how many bytes the missing frames need. Half of what they mostly take is enough, and one frame
+// needs none. A frame is as long as the step, or as its block when the numbers count samples.
+func TestAccounts(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		step          Numbering
+		missing, lost int64
+		want          bool
+	}{
+		"none":                 {80, 0, 0, true},
+		"one frame":            {80, 80, 0, true},
+		"two frames":           {80, 160, 49, false},
+		"two, with half of it": {80, 160, 50, true},
+		"two of 160 samples":   {1, 320, 49, false},
+		"one of 160 samples":   {1, 160, 0, true},
+	} {
+		assert.Equal(t, test.want, test.step.Accounts(numbered(5, 160, false), test.missing, test.lost, 100), name)
+	}
+}
+
+// TestBound checks that a block has only the samples of its own number when the numbers count frames, and all of its
+// samples when they count samples.
+func TestBound(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		step     Numbering
+		size     int
+		variable bool
+		want     int64
+	}{
+		"a block as long as the step": {80, 80, false, 480},
+		"a longer block":              {80, 160, false, 480},
+		"a shorter block":             {80, 20, false, 420},
+		"unmarked sample numbers":     {1, 160, false, 165},
+		"marked sample numbers":       {80, 160, true, 165},
+	} {
+		assert.Equal(t, tt.want, tt.step.Bound(numbered(5, tt.size, tt.variable)), name)
+	}
+}
+
+// TestRestarts checks which frames are not above the one before them, by their numbers or by their samples.
+func TestRestarts(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		before, header frame.Header
+		want           bool
+	}{
+		"no frame before":          {frame.Header{}, numbered(0, 80, false), false},
+		"the next number":          {numbered(5, 80, false), numbered(6, 80, false), false},
+		"the same number":          {numbered(5, 80, false), numbered(5, 80, false), true},
+		"a sample after a frame":   {numbered(5, 80, false), numbered(401, 80, true), false},
+		"the sample of that frame": {numbered(5, 80, false), numbered(400, 80, true), true},
+	} {
+		assert.Equal(t, test.want, Numbering(80).Restarts(test.before, test.header), name)
+	}
+}

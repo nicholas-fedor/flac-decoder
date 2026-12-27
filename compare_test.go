@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // TestLenOtherAudio checks that other audio in the place of a frame starts another stream, when no marker shows it. Two
@@ -98,7 +99,7 @@ func TestCompare(t *testing.T) {
 		return run
 	}
 
-	same, quiet, still := counted(unknown, 0), counted(unknown, 8), counted(unknown, count)
+	same, quiet, still := counted(timeline.Unknown, 0), counted(timeline.Unknown, 8), counted(timeline.Unknown, count)
 	fading := slices.Concat(same[:3], still[3:])
 
 	for name, test := range map[string]struct {
@@ -125,14 +126,14 @@ func TestCompare(t *testing.T) {
 		decoder, err := Open(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 0), slices.Concat(audio...)...)))
 		require.NoError(t, err)
 
-		decoder.position.limit = place{offset: unknown, sample: unknown}
+		decoder.position.Limit = timeline.Place{Offset: timeline.Unknown, Sample: timeline.Unknown}
 
 		found, err := decoder.stretches(t.Context())
 		require.NoError(t, err)
 
 		require.GreaterOrEqual(t, len(found.stretches), 4, name)
 
-		decoder.source.work.allowed = unknown
+		decoder.source.work.allowed = timeline.Unknown
 
 		shown, err := decoder.compare(t.Context(), &found, &found.stretches[len(found.stretches)-1], &found.stretches[1])
 		require.NoError(t, err)

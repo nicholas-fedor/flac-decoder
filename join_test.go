@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
@@ -108,7 +109,7 @@ func TestReach(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, decoder.Seek(t.Context(), 30*size))
 
-	own, start := decoder.position.last, decoder.current
+	own, start := decoder.position.Last, decoder.current
 	require.Equal(t, int64(30), own.Number)
 
 	var found bool
@@ -121,14 +122,14 @@ func TestReach(t *testing.T) {
 		assert.Equal(t, want, found, "sample %d", sample)
 
 		if want {
-			assert.Equal(t, own, decoder.position.last)
+			assert.Equal(t, own, decoder.position.Last)
 			assert.True(t, decoder.resynced)
 		}
 	}
 
 	require.NoError(t, decoder.Seek(t.Context(), 0))
 
-	decoder.position.limit.offset = start
+	decoder.position.Limit.Offset = start
 	found, err = decoder.reach(t.Context(), 30*size)
 	require.NoError(t, err)
 	assert.False(t, found, "a frame after the limit")
@@ -160,7 +161,7 @@ func TestCopied(t *testing.T) {
 	decoder := &Decoder{source: *newSource(&flactest.HiccupFile{Reader: bytes.NewReader(file), Left: 2, Size: 20})}
 	decoder.source.markers = 0
 
-	_, err := decoder.nextHeader(t.Context(), unknown)
+	_, err := decoder.nextHeader(t.Context(), timeline.Unknown)
 	require.ErrorIs(t, err, errMarker)
 	assert.Equal(t, 20, decoder.source.buffer.Len(), "a decoder without a start reads no further")
 
@@ -169,15 +170,15 @@ func TestCopied(t *testing.T) {
 
 	decoder.streamInfo.Channels = 1
 
-	_, err = decoder.nextHeader(t.Context(), unknown)
+	_, err = decoder.nextHeader(t.Context(), timeline.Unknown)
 	require.ErrorIs(t, err, flactest.ErrBroken)
 
-	_, err = decoder.nextHeader(t.Context(), unknown)
+	_, err = decoder.nextHeader(t.Context(), timeline.Unknown)
 	require.ErrorIs(t, err, errMarker)
 
 	decoder.streamInfo = blocks.StreamInfo
 
-	_, err = decoder.nextHeader(t.Context(), unknown)
+	_, err = decoder.nextHeader(t.Context(), timeline.Unknown)
 	require.NoError(t, err)
 
 	file = slices.Concat(info, made.Part(0, 10), info, made.Part(10, 20), flactest.FixedInfo(80, 8), made.From(20))
@@ -188,15 +189,15 @@ func TestCopied(t *testing.T) {
 	decoder.source.markers = 0
 
 	for range 19 {
-		require.NoError(t, decoder.nextFrame(t.Context(), unknown))
+		require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
 		require.NoError(t, decoder.end)
 	}
 
-	require.NoError(t, decoder.nextFrame(t.Context(), unknown))
+	require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
 	require.ErrorIs(t, decoder.end, errMarker, "a marker after a whole frame counts again")
 
 	decoder.source.afterMarker = true
-	decoder.moveTo(decoder.position.start)
+	decoder.moveTo(decoder.position.Start)
 	assert.False(t, decoder.source.afterMarker, "after a move")
 }
 
@@ -289,7 +290,7 @@ func TestBeginsGap(t *testing.T) {
 	require.NoError(t, err)
 
 	// Open has found the length, and the frames after it do not count anymore.
-	decoder.position.limit = place{offset: int64(len(file)), sample: unknown}
+	decoder.position.Limit = timeline.Place{Offset: int64(len(file)), Sample: timeline.Unknown}
 
 	found, err := decoder.stretches(t.Context())
 	require.NoError(t, err)

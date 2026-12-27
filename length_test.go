@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // TestLen checks that the frames give the length, whatever STREAMINFO says and whatever follows them.
@@ -28,7 +29,7 @@ func TestLen(t *testing.T) {
 		"no total":        append(flactest.FixedInfo(80, 0), audio...),
 		"total too small": append(flactest.FixedInfo(80, 100), audio...),
 		"no metadata":     audio,
-		"tag at the end":  slices.Concat(flactest.FixedInfo(80, 50*80), audio, make([]byte, 3*minLead)),
+		"tag at the end":  slices.Concat(flactest.FixedInfo(80, 50*80), audio, make([]byte, 3*timeline.Reach(0))),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -340,13 +341,13 @@ func TestRecount(t *testing.T) {
 
 	// The numbers count samples until two in a row show that they count frames.
 	for at, want := range map[int]int64{1: 100, 2: 200 * size, 9: 900 * size, 10: 901} {
-		decoder.position.found = 1
-		decoder.moveTo(place{offset: int64(at * len(made.Frames[0])), sample: unknown})
-		require.NoError(t, decoder.nextFrame(t.Context(), unknown))
+		decoder.position.Found = 1
+		decoder.moveTo(timeline.Place{Offset: int64(at * len(made.Frames[0])), Sample: timeline.Unknown})
+		require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
 
 		found, err := decoder.recount(t.Context())
 		require.NoError(t, err)
-		assert.Equal(t, want, found.sample, "frame %d", at)
+		assert.Equal(t, want, found.Sample, "frame %d", at)
 		assert.Equal(t, decoder.current+decoder.size, decoder.source.offset, "frame %d", at)
 	}
 }

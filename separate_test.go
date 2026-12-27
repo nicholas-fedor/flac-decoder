@@ -208,7 +208,7 @@ func TestLenPastPages(t *testing.T) {
 
 		length, _ := decoder.Len()
 		assert.Equal(t, int64(650*size), length, name)
-		assert.Equal(t, test.total == 650, decoder.position.total > 0, name)
+		assert.Equal(t, test.total == 650, decoder.position.Total > 0, name)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // pattern returns bytes that show where they are from.
@@ -31,7 +32,7 @@ func pattern(size int) []byte {
 // newSource returns a source that has read nothing.
 func newSource(reader io.Reader) *source {
 	return &source{
-		input: input{reader: reader, ctx: context.Background(), file: nil, offset: 0, size: 0}, err: nil, buffer: bytes.Buffer{}, offset: 0, moved: false, markers: unknown,
+		input: input{reader: reader, ctx: context.Background(), file: nil, offset: 0, size: 0}, err: nil, buffer: bytes.Buffer{}, offset: 0, moved: false, markers: timeline.Unknown,
 	}
 }
 
@@ -74,20 +75,20 @@ func TestSourceErrors(t *testing.T) {
 		{Err: io.EOF, Data: []byte("d")},
 	})
 
-	require.NoError(t, input.fill(unknown))
+	require.NoError(t, input.fill(timeline.Unknown))
 	assert.Equal(t, "ab", input.buffer.String())
 
-	err := input.fill(unknown)
+	err := input.fill(timeline.Unknown)
 	require.ErrorIs(t, err, flactest.ErrBroken)
 	require.ErrorIs(t, err, errRead)
 
-	require.NoError(t, input.fill(unknown))
+	require.NoError(t, input.fill(timeline.Unknown))
 	assert.Equal(t, "abc", input.buffer.String())
-	require.ErrorIs(t, input.fill(unknown), flactest.ErrBroken)
+	require.ErrorIs(t, input.fill(timeline.Unknown), flactest.ErrBroken)
 
-	require.NoError(t, input.fill(unknown))
-	require.Equal(t, io.EOF, input.fill(unknown))
-	require.Equal(t, io.EOF, input.fill(unknown))
+	require.NoError(t, input.fill(timeline.Unknown))
+	require.Equal(t, io.EOF, input.fill(timeline.Unknown))
+	require.Equal(t, io.EOF, input.fill(timeline.Unknown))
 	assert.Equal(t, "abcd", input.buffer.String())
 }
 
@@ -97,7 +98,7 @@ func TestSourceNoProgress(t *testing.T) {
 
 	input := newSource(flactest.ReaderFunc(func([]byte) (int, error) { return 0, nil }))
 
-	require.ErrorIs(t, input.fill(unknown), io.ErrNoProgress)
+	require.ErrorIs(t, input.fill(timeline.Unknown), io.ErrNoProgress)
 }
 
 // TestSourceLimit checks that a window stops growing at the size of the largest frame.
@@ -126,14 +127,14 @@ func TestSourceRelease(t *testing.T) {
 
 	input.buffer.Grow(maxKept + 1)
 
-	require.NoError(t, input.fill(unknown))
+	require.NoError(t, input.fill(timeline.Unknown))
 	assert.Equal(t, data, input.buffer.Bytes())
 	assert.Less(t, input.buffer.Cap(), 3*readSize)
 
 	input.buffer.Grow(maxKept + 1)
 	input.pass(100)
 
-	require.NoError(t, input.fill(unknown))
+	require.NoError(t, input.fill(timeline.Unknown))
 	assert.Equal(t, slices.Concat(data[100:], data), input.buffer.Bytes())
 	assert.Less(t, input.buffer.Cap(), 3*readSize)
 }
@@ -172,18 +173,18 @@ func TestSourceFile(t *testing.T) {
 	}
 
 	input.held = landmarkHeader
-	input.moveTo(place{offset: 5})
+	input.moveTo(timeline.Place{Offset: 5})
 	assert.Equal(t, landmarkNone, input.held)
 	expect(5, 10)
 	expect(15, 50)
 
-	input.moveTo(place{offset: int64(len(data)) + 7})
+	input.moveTo(timeline.Place{Offset: int64(len(data)) + 7})
 
 	_, err := input.Read(make([]byte, 1))
 	require.Equal(t, io.EOF, err)
 
 	// The end of the file is not the end of the source.
-	input.moveTo(place{offset: int64(len(data)) - 1})
+	input.moveTo(timeline.Place{Offset: int64(len(data)) - 1})
 	expect(len(data)-1, 1)
 
 	_, err = input.Seek(0, io.SeekStart)
@@ -224,7 +225,7 @@ func TestSourceOgg(t *testing.T) {
 
 		for at := range head {
 			if input.buffer.Len() == 0 {
-				require.NoError(t, input.fill(unknown))
+				require.NoError(t, input.fill(timeline.Unknown))
 			}
 
 			assert.Equal(t, int64(places[at]), input.offset, "byte %d", at)
@@ -232,7 +233,7 @@ func TestSourceOgg(t *testing.T) {
 			assert.Equal(t, int64(places[at]+1), input.end, "byte %d", at)
 		}
 
-		require.Equal(t, io.EOF, input.fill(unknown))
+		require.Equal(t, io.EOF, input.fill(timeline.Unknown))
 	}
 }
 
@@ -285,7 +286,7 @@ func TestSourceWork(t *testing.T) {
 	input := newSource(file)
 	input.input.file = file
 	input.Unwrap(nil)
-	require.NoError(t, input.fill(unknown))
+	require.NoError(t, input.fill(timeline.Unknown))
 	input.pages.Confine(input.offset)
 
 	for _, tt := range []struct{ start, want int }{
@@ -293,9 +294,9 @@ func TestSourceWork(t *testing.T) {
 	} {
 		before := input.work.done
 
-		input.moveTo(place{offset: int64(tt.start)})
+		input.moveTo(timeline.Place{Offset: int64(tt.start)})
 
-		for input.fill(unknown) == nil {
+		for input.fill(timeline.Unknown) == nil {
 			input.pass(input.buffer.Len())
 		}
 

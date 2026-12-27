@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
 // TestWorkAllow checks how much work searches can do. It is four times the size of the file and 16 MiB more. Work
@@ -80,7 +81,7 @@ func TestWorkFailed(t *testing.T) {
 
 		before := decoder.source.work.done
 
-		require.NoError(t, decoder.nextFrame(t.Context(), unknown))
+		require.NoError(t, decoder.nextFrame(t.Context(), timeline.Unknown))
 		assert.Equal(t, int64(tt.count*samples+2*len(tt.failed)), decoder.source.work.done-before, name)
 	}
 }
