@@ -101,6 +101,19 @@ linters:
           deny:
             - pkg: github.com/nicholas-fedor/flac-decoder
               desc: internal/timeline imports only frame and metadata of the module
+        # The package takes the bits of one frame and knows nothing of the stream. The longer paths win over the denied one.
+        block:
+          list-mode: lax
+          files:
+            - "**/internal/block/*.go"
+            - "!$test"
+          allow:
+            - github.com/nicholas-fedor/flac-decoder/frame$
+            - github.com/nicholas-fedor/flac-decoder/internal/bits$
+            - github.com/nicholas-fedor/flac-decoder/internal/subframe$
+          deny:
+            - pkg: github.com/nicholas-fedor/flac-decoder
+              desc: internal/block imports only frame, internal/bits and internal/subframe of the module
         # Banned across the house style.
         house:
           list-mode: lax

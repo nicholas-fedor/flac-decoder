@@ -71,6 +71,7 @@ The public packages are `flac` at the root, [frame](frame) and [metadata](metada
 | Internal package | Role |
 | --- | --- |
 | [internal/timeline](internal/timeline) | Turns the numbers in frame headers into sample positions, and searches a file for a sample |
+| [internal/block](internal/block) | Decodes and checks a whole frame, and gives out its samples interleaved |
 | [internal/ogg](internal/ogg) | Takes the FLAC stream out of the pages of an Ogg file |
 | [internal/bits](internal/bits) | Reads numbers and Rice codes from the bits of a frame |
 | [internal/subframe](internal/subframe) | Decodes the subframe of a channel into its samples |
@@ -83,7 +84,7 @@ These rules keep the decoder's goals. [Design](docs/design.md) gives the reasons
 
 ### Dependencies
 
-Production code imports only the standard library and the module's own packages. `frame` and `internal/ogg` import nothing of the module, and `metadata` imports only `internal/ogg`. `internal/timeline` imports only `frame` and `metadata`. Tests may also import testify. depguard enforces these rules. The decoder is scalar Go with no assembly.
+Production code imports only the standard library and the module's own packages. `frame` and `internal/ogg` import nothing of the module, and `metadata` imports only `internal/ogg`. `internal/timeline` imports only `frame` and `metadata`, and `internal/block` imports only `frame`, `internal/bits` and `internal/subframe`. Tests may also import testify. depguard enforces these rules. The decoder is scalar Go with no assembly.
 
 ### Damage
 

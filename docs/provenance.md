@@ -27,8 +27,8 @@ Each part of the decoder gets a row here in the change that adds it. The row nam
 | `internal/subframe`: running sums for the fixed predictors | RFC 9639, section 9.2.5, whose predictors are repeated differences |
 | `internal/subframe`: partitions of the residual | RFC 9639, sections 9.2.7 and 9.2.7.1 |
 | `internal/subframe`: a first partition with no residual | libFLAC, src/libFLAC/stream_decoder.c (`read_residual_partitioned_rice_`) |
-| Root package: stereo and the extra bit of a difference | RFC 9639, section 4.2 |
-| Root package: rejecting samples outside the bit depth | libFLAC, src/libFLAC/stream_decoder.c (`read_frame_`) |
+| `internal/block`: stereo and the extra bit of a difference | RFC 9639, section 4.2 |
+| `internal/block`: rejecting samples outside the bit depth | libFLAC, src/libFLAC/stream_decoder.c (`read_frame_`) |
 | `internal/timeline`: what the coded numbers count | RFC 9639, sections 9.1.5 and 11 and appendix B.1. Frames with numbers in a row, from FFmpeg, libavcodec/flac_parser.c |
 | `internal/timeline`: silence for gaps and its limits | libFLAC, src/libFLAC/stream_decoder.c (`read_frame_`) |
 | Root package and `metadata`: the marker after other bytes | RFC 9639, section 8.2. libFLAC, src/libFLAC/stream_decoder.c (`find_metadata_`) |

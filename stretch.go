@@ -317,7 +317,7 @@ func (d *Decoder) proceed(ctx context.Context, row *stretch) error {
 	d.position.StandAfter(row.last.header, row.step)
 
 	err := d.nextFrame(ctx, d.position.Limit.Offset)
-	if err != nil || len(d.block.channels) > 0 {
+	if err != nil || d.block.HasFrame() {
 		return err
 	}
 

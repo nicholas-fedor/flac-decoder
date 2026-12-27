@@ -93,12 +93,12 @@ func (d *Decoder) rewind(ctx context.Context) error {
 
 	d.first = d.current
 
-	if err != nil || d.block.left() == 0 {
+	if err != nil || d.block.Left() == 0 {
 		return err
 	}
 
 	if d.Position() > 0 {
-		d.block.silence, d.stats.Silenced = 0, 0
+		d.block.Silence, d.stats.Silenced = 0, 0
 	}
 
 	d.position.Start.Sample = d.Position()
@@ -132,7 +132,7 @@ func (d *Decoder) start(ctx context.Context) error {
 	d.source.markers = timeline.Unknown
 
 	switch {
-	case err != nil || d.block.left() > 0:
+	case err != nil || d.block.Left() > 0:
 		return err
 	case errors.Is(damage, io.ErrUnexpectedEOF):
 		return damage

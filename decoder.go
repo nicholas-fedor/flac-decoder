@@ -10,6 +10,7 @@ import (
 	"io"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/bits"
+	"github.com/nicholas-fedor/flac-decoder/internal/block"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
@@ -28,9 +29,9 @@ type Decoder struct {
 	// reader reads the bits of a frame.
 	reader bits.Reader
 	// block holds the samples that Read gives next.
-	block block
+	block block.Block
 	// spare is the block that a seek decodes into, so that a seek that fails can go back to the other.
-	spare block
+	spare block.Block
 	// source holds the bytes from the next frame onward.
 	source source
 	// position is where the stream goes on after the block, and the part of the file that searches keep to.
@@ -52,8 +53,6 @@ type Decoder struct {
 	stream int64
 	// coded is the number of bytes of that frame in the FLAC stream itself. It is 0 when size is 0.
 	coded int64
-	// crc is the CRC-16 of the frame decoded last.
-	crc int
 	// largest is the size in bytes of the largest frame decoded.
 	largest int64
 	// waste is the work spent on frames that failed, less what the bytes and the frames since have
@@ -203,7 +202,7 @@ func (d *Decoder) Len() (int64, bool) {
 // Returns:
 //   - int64: the index, from 0 for the first sample of the stream.
 func (d *Decoder) Position() int64 {
-	return d.position.Next - d.block.left()
+	return d.position.Next - d.block.Left()
 }
 
 // Read decodes the next samples into dst.
@@ -238,18 +237,18 @@ func (d *Decoder) Read(dst []int32) (int, error) {
 	decoded := 0
 
 	for len(dst)-decoded >= d.info.Channels {
-		if d.block.left() == 0 {
+		if d.block.Left() == 0 {
 			err := d.advance(context.Background(), -1)
 			if err != nil {
 				return decoded, err
 			}
 
-			if d.block.left() == 0 {
+			if d.block.Left() == 0 {
 				break
 			}
 		}
 
-		decoded += d.block.interleave(dst[decoded:], d.info.Channels)
+		decoded += d.block.Interleave(dst[decoded:], d.info.Channels)
 	}
 
 	if decoded == 0 {

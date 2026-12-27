@@ -129,7 +129,7 @@ func (d *Decoder) compareLast(ctx context.Context, one, other *stretch) (likenes
 // Returns:
 //   - imprint: that one.
 func (d *Decoder) imprint() imprint {
-	return imprint{header: d.position.Last, crc: d.crc, silent: d.block.silent()}
+	return imprint{header: d.position.Last, crc: d.block.Checksum(), silent: d.block.Silent()}
 }
 
 // match compares the frames of a stretch with those that earlier ones have with the same numbers.

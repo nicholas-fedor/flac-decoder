@@ -196,7 +196,7 @@ Damage can still make `Open` look for a frame past the end of the audio, once fo
 
 ## Frame Decoding
 
-A frame holds one subframe for each channel. `internal/bits` reads its bits, `internal/subframe` turns them into the samples of a channel, and the root package puts the channels together.
+A frame holds one subframe for each channel. `internal/bits` reads its bits, `internal/subframe` turns them into the samples of a channel, and `internal/block` puts the channels together.
 
 ### Bits
 
@@ -231,7 +231,7 @@ A stereo frame can store the difference of its channels in place of one of them,
 
 ### Proving a Frame
 
-Audio data can hold a frame header by chance. A header is taken for a frame only when these all hold:
+Audio data can hold a frame header by chance. `internal/block` takes a header for a frame only when these all hold:
 
 - Its subframes decode.
 - Every sample fits the bit depth. The subframes of damaged or chance data can hold larger numbers.

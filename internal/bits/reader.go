@@ -57,6 +57,14 @@ func (r *Reader) Align() {
 	r.at = (r.at + bitMask) &^ bitMask
 }
 
+// Consumed returns the bytes of the frame up to the one that the next bit is in. The reader must not have an error.
+//
+// Returns:
+//   - []byte: the bytes, from the start of the frame. They stay valid only until the next read.
+func (r *Reader) Consumed() []byte {
+	return r.window[:r.Offset()]
+}
+
 // Err returns the first error.
 //
 // Returns:

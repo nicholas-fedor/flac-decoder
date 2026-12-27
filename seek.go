@@ -84,7 +84,7 @@ func (d *Decoder) here() timeline.Place {
 func (d *Decoder) moveTo(to timeline.Place) {
 	d.source.moveTo(to)
 	d.position.MoveTo(to.Sample)
-	d.block.drop()
+	d.block.Drop()
 
 	d.current, d.size, d.resynced = to.Offset, 0, false
 	d.stream, d.coded = to.Stream, 0

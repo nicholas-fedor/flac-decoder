@@ -13,9 +13,6 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
-// crcWidth is the number of bits in the CRC-16 that ends a frame.
-const crcWidth = 16
-
 // Limits of the work on frames that fail. The unit is one byte read or one sample of one channel.
 // Real damage stays far below them. Without them, a crafted stream could make the decoder read the
 // same bytes over and over.
@@ -48,9 +45,9 @@ func (d *Decoder) accept(header frame.Header) {
 	}
 
 	if info == d.info && d.position.Step.Restarts(d.position.Last, header) {
-		d.block.drop()
+		d.block.Drop()
 
-		d.block.silence = d.position.StepBack(header, d.past().Offset)
+		d.block.Silence = d.position.StepBack(header, d.past().Offset)
 
 		return
 	}
@@ -77,7 +74,7 @@ func (d *Decoder) accept(header frame.Header) {
 	}
 
 	// The missing frames can be as small as either of the two around them.
-	d.block.silence = d.position.Pass(header, lost, min(coded, d.coded))
+	d.block.Silence = d.position.Pass(header, lost, min(coded, d.coded))
 }
 
 // advance moves to the next samples that Read gives and leaves out those before an index. No samples are
@@ -92,26 +89,26 @@ func (d *Decoder) accept(header frame.Header) {
 func (d *Decoder) advance(ctx context.Context, from int64) error {
 	resynced := false
 
-	for d.block.left() == 0 || !d.passed(from) {
+	for d.block.Left() == 0 || !d.passed(from) {
 		err := d.nextFrame(ctx, timeline.Unknown)
-		if err != nil || d.end != nil && d.block.left() == 0 {
+		if err != nil || d.end != nil && d.block.Left() == 0 {
 			return err
 		}
 
 		resynced = d.resynced
 	}
 
-	d.block.skip(max(from-d.Position(), 0))
+	d.block.Skip(max(from-d.Position(), 0))
 
-	d.stats.Silenced += d.block.silence
+	d.stats.Silenced += d.block.Silence
 
-	if d.block.left() > d.block.silence {
+	if d.block.HasFrame() {
 		d.stats.Frames++
 	}
 
 	// The bytes passed over come before the frame, or before the silence for them. An index after both leaves
 	// them out.
-	if resynced && d.Position()+d.block.silence > from {
+	if resynced && d.Position()+d.block.Silence > from {
 		d.stats.Resyncs++
 	}
 
@@ -164,7 +161,9 @@ func (d *Decoder) decodeFrame(header frame.Header) error {
 	// A few bytes can hold many samples.
 	d.source.work.done += int64(header.BlockSize*header.Channels) / wastePerByte
 
-	err := d.readFrame(header)
+	d.reader.Reset(d.source.buffer.Bytes(), header.Size, &d.source)
+
+	err := d.block.Decode(&d.reader, header)
 	if err == nil {
 		size := int64(d.reader.Offset())
 
@@ -176,10 +175,8 @@ func (d *Decoder) decodeFrame(header frame.Header) error {
 		return nil
 	}
 
-	d.block.drop()
-
 	if errors.Is(err, errRead) {
-		return err
+		return err //nolint:wrapcheck // The error is one of the source.
 	}
 
 	d.charge(header)
@@ -237,7 +234,7 @@ func (d *Decoder) finish(end error) {
 // Returns:
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) nextFrame(ctx context.Context, until int64) error {
-	d.block.drop()
+	d.block.Drop()
 
 	d.resynced = false
 
@@ -332,50 +329,12 @@ func (d *Decoder) passed(sample int64) bool {
 	return d.atLimit() || d.position.Next > sample && sample != d.position.Limit.Sample
 }
 
-// readFrame decodes a frame into the block and checks it.
-//
-// Parameters:
-//   - header: the frame's header.
-//
-// Returns:
-//   - error: why the bytes are not a whole frame, [io.EOF] when the stream ends inside it, or a read
-//     error.
-func (d *Decoder) readFrame(header frame.Header) error {
-	// This comes first, since the work on a frame that fails is counted up to where the reader stands.
-	d.reader.Reset(d.source.buffer.Bytes(), header.Size, &d.source)
-
-	// Neither the header nor STREAMINFO gives the bit depth.
-	if header.BitDepth == 0 {
-		return errDamaged
-	}
-
-	err := d.block.decode(&d.reader, header)
-	if err != nil {
-		return err
-	}
-
-	d.reader.Align()
-
-	d.crc = d.reader.Unsigned(crcWidth)
-
-	err = d.reader.Err()
-	if err != nil {
-		return err //nolint:wrapcheck // The caller tells the errors apart and drops them.
-	}
-
-	if !frame.CheckCRC(d.source.buffer.Bytes()[:d.reader.Offset()]) {
-		return errDamaged
-	}
-
-	return nil
-}
-
 // silenceRest replaces the block with silence for the damaged frames that no whole frame of the stream
 // follows.
 func (d *Decoder) silenceRest() {
-	d.block.drop()
+	d.block.Drop()
 
-	d.block.silence = d.position.Finish()
+	d.block.Silence = d.position.Finish()
 }
 
 // infoOf returns the format of a frame.

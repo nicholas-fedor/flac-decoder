@@ -117,7 +117,7 @@ func (d *Decoder) cross(ctx context.Context, first, low mark) (timeline.Place, b
 	err = d.nextFrame(ctx, timeline.Unknown)
 
 	// The decoder stays before a frame whose number goes back. It takes one whose number goes up.
-	if err != nil || len(d.block.channels) > 0 {
+	if err != nil || d.block.HasFrame() {
 		return end, false, err
 	}
 

@@ -116,6 +116,25 @@ func TestRice(t *testing.T) {
 	}
 }
 
+// TestConsumed checks that the bytes read so far come from the longest window, and that a byte counts once all of its
+// bits are read.
+func TestConsumed(t *testing.T) {
+	t.Parallel()
+
+	data := []byte{1, 2, 3, 4, 5}
+
+	reader := new(Reader)
+	reader.Reset(data[:2], 1, &flactest.Source{Data: data, Size: 3})
+	assert.Equal(t, data[:1], reader.Consumed())
+
+	reader.Unsigned(15)
+	assert.Equal(t, data[:2], reader.Consumed())
+
+	reader.Unsigned(17)
+	require.NoError(t, reader.Err())
+	assert.Equal(t, data, reader.Consumed())
+}
+
 // TestAlign checks that a reader on a byte boundary stays there, and that any other bit moves to the
 // next one.
 func TestAlign(t *testing.T) {

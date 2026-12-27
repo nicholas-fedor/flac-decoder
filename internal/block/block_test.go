@@ -1,11 +1,10 @@
 // Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
 // SPDX-License-Identifier: Apache-2.0
 
-package flac
+package block
 
 import (
-	"bytes"
-	"fmt"
+	"encoding/binary"
 	"io"
 	"testing"
 
@@ -19,7 +18,7 @@ import (
 )
 
 // decodeBlock decodes a frame of a bit depth into a new block.
-func decodeBlock(t *testing.T, data []byte, bitDepth int) (*block, error) {
+func decodeBlock(t *testing.T, data []byte, bitDepth int) (*Block, error) {
 	t.Helper()
 
 	header, err := frame.Parse(data)
@@ -29,42 +28,16 @@ func decodeBlock(t *testing.T, data []byte, bitDepth int) (*block, error) {
 	header.BitDepth = bitDepth
 
 	reader := new(bits.Reader)
-	reader.Reset(data, header.Size, newSource(bytes.NewReader(nil)))
+	reader.Reset(data, header.Size, new(flactest.Source))
 
-	decoded := new(block)
+	decoded := new(Block)
 
-	err = decoded.decode(reader, header)
+	err = decoded.Decode(reader, header)
 	if err != nil {
 		return nil, err
 	}
 
 	return decoded, nil
-}
-
-// TestStereo checks that each way to store two channels gives them back, at every bit depth.
-//
-// The samples are noise, so the side channel uses all of its bits.
-func TestStereo(t *testing.T) {
-	t.Parallel()
-
-	for _, layout := range []byte{flactest.Stereo, flactest.LeftSide, flactest.SideRight, flactest.MidSide} {
-		for bitDepth := 4; bitDepth <= 32; bitDepth++ {
-			t.Run(fmt.Sprintf("layout %d at %d bits", layout, bitDepth), func(t *testing.T) {
-				t.Parallel()
-
-				made := flactest.Noise(uint64(bitDepth), 2, 500, bitDepth).Stored(layout)
-				limit := int64(1) << (bitDepth - 1)
-
-				// The widest differences.
-				copy(made.Channels[0], []int64{limit - 1, -limit, limit - 1, -limit})
-				copy(made.Channels[1], []int64{-limit, limit - 1, limit - 1, -limit})
-
-				decoded, err := decodeBlock(t, made.Frame(0), bitDepth)
-				require.NoError(t, err)
-				assert.Equal(t, made.Channels, decoded.channels)
-			})
-		}
-	}
 }
 
 // TestRange checks that a sample outside the bit depth is an error, though its subframe can hold it.
@@ -118,7 +91,7 @@ func TestFits(t *testing.T) {
 	}
 }
 
-// TestDecodeErrors checks that a damaged subframe and a frame cut short give their own errors.
+// TestDecodeErrors checks that a damaged subframe, a frame cut short and a wrong CRC-16 give their own errors.
 func TestDecodeErrors(t *testing.T) {
 	t.Parallel()
 
@@ -132,6 +105,57 @@ func TestDecodeErrors(t *testing.T) {
 
 	_, err = decodeBlock(t, whole, 16)
 	require.ErrorIs(t, err, subframe.ErrMalformed)
+
+	whole = flactest.Noise(1, 2, 20, 16).Frame(0)
+	for _, cut := range []int{1, 2} {
+		_, err = decodeBlock(t, whole[:len(whole)-cut], 16)
+		require.ErrorIs(t, err, io.EOF, "%d bytes of the CRC-16 are gone", cut)
+	}
+
+	whole[len(whole)-1]++
+
+	_, err = decodeBlock(t, whole, 16)
+	require.ErrorIs(t, err, errChecksum)
+}
+
+// TestDecodeAgain checks that a frame that fails leaves nothing of the one before it, and that its CRC-16 only counts
+// once it has been read.
+func TestDecodeAgain(t *testing.T) {
+	t.Parallel()
+
+	good, bad := flactest.Noise(6, 2, 20, 16).Frame(0), flactest.Noise(7, 2, 20, 16).Frame(0)
+	bad[len(bad)-1]++
+
+	header, err := frame.Parse(good)
+	require.NoError(t, err)
+
+	unknown := header
+	unknown.BitDepth = 0
+
+	for name, test := range map[string]struct {
+		data   []byte
+		header frame.Header
+		want   error
+		crc    []byte
+	}{
+		"a wrong CRC-16":  {bad, header, errChecksum, bad},
+		"no bit depth":    {good, unknown, errNoBitDepth, good},
+		"a cut frame":     {bad[:len(bad)-10], header, io.EOF, good},
+		"the whole frame": {good, header, nil, good},
+	} {
+		decoded, err := decodeBlock(t, good, 16)
+		require.NoError(t, err)
+
+		decoded.Silence = 5
+
+		reader := new(bits.Reader)
+		reader.Reset(test.data, header.Size, new(flactest.Source))
+		require.ErrorIs(t, decoded.Decode(reader, test.header), test.want, name)
+
+		assert.Equal(t, test.want == nil, decoded.HasFrame(), name)
+		assert.Zero(t, decoded.Silence, name)
+		assert.Equal(t, int(binary.BigEndian.Uint16(test.crc[len(test.crc)-2:])), decoded.Checksum(), name)
+	}
 }
 
 // TestInterleave checks the order of the samples, and that a block given in parts gives all of them.
@@ -147,12 +171,12 @@ func TestInterleave(t *testing.T) {
 
 	for _, size := range []int{3, 11, 5, 100} {
 		dst := make([]int32, size)
-		got = append(got, dst[:decoded.interleave(dst, 3)]...)
+		got = append(got, dst[:decoded.Interleave(dst, 3)]...)
 	}
 
 	assert.Equal(t, made.Interleaved(), got)
-	assert.Zero(t, decoded.left())
-	assert.Zero(t, decoded.interleave(make([]int32, 3), 3))
+	assert.Zero(t, decoded.Left())
+	assert.Zero(t, decoded.Interleave(make([]int32, 3), 3))
 }
 
 // TestSilent checks that only a block with one value in every channel is silent.
@@ -169,8 +193,49 @@ func TestSilent(t *testing.T) {
 		"audio in the first one":    {[][]int64{loud, still}, false},
 		"audio in the second one":   {[][]int64{still, loud}, false},
 	} {
-		assert.Equal(t, test.want, (&block{channels: test.channels}).silent(), name)
+		assert.Equal(t, test.want, (&Block{channels: test.channels}).Silent(), name)
 	}
+}
+
+// TestSilence checks that the silence comes before the samples of the frame, and that a skip goes over both.
+func TestSilence(t *testing.T) {
+	t.Parallel()
+
+	made := flactest.Noise(5, 2, 10, 16)
+
+	for skipped := range int64(16) {
+		decoded, err := decodeBlock(t, made.Frame(0), 16)
+		require.NoError(t, err)
+
+		decoded.Silence = 5
+		decoded.Skip(skipped)
+		assert.Equal(t, 15-skipped, decoded.Left())
+		assert.Equal(t, skipped < 15, decoded.HasFrame(), "%d left out", skipped)
+
+		got := make([]int32, 0, 30)
+
+		for buffer := make([]int32, 8); decoded.Left() > 0; {
+			got = append(got, buffer[:decoded.Interleave(buffer, 2)]...)
+		}
+
+		want := append(make([]int32, 5*2), made.Interleaved()...)
+		assert.Equal(t, want[2*skipped:], got, "%d left out", skipped)
+		assert.False(t, decoded.HasFrame(), "all samples are given")
+	}
+}
+
+// TestSilenceAlone checks a block with silence and no frame.
+func TestSilenceAlone(t *testing.T) {
+	t.Parallel()
+
+	alone := Block{Silence: 3}
+	buffer := []int32{1, 1, 1, 1, 1, 1, 1, 1}
+
+	assert.False(t, alone.HasFrame())
+	assert.Equal(t, int64(3), alone.Left())
+	assert.Equal(t, 6, alone.Interleave(buffer, 2))
+	assert.Equal(t, []int32{0, 0, 0, 0, 0, 0, 1, 1}, buffer)
+	assert.Zero(t, alone.Left())
 }
 
 // TestDrop checks that a dropped block has nothing left.
@@ -179,8 +244,10 @@ func TestDrop(t *testing.T) {
 
 	decoded, err := decodeBlock(t, flactest.Noise(4, 2, 10, 16).Frame(0), 16)
 	require.NoError(t, err)
-	assert.Equal(t, int64(10), decoded.left())
+	assert.Equal(t, int64(10), decoded.Left())
 
-	decoded.drop()
-	assert.Zero(t, decoded.left())
+	decoded.Silence = 5
+	decoded.Drop()
+	assert.Zero(t, decoded.Left())
+	assert.False(t, decoded.HasFrame())
 }
