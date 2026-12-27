@@ -339,8 +339,8 @@ func TestFurther(t *testing.T) {
 	} {
 		var decoder Decoder
 
-		decoder.source.pages, decoder.total = test.pages, test.total*partBlock
-		decoder.largest, decoder.limit.sample = largest, all*partBlock
+		decoder.source.pages, decoder.position.total = test.pages, test.total*partBlock
+		decoder.largest, decoder.position.limit.sample = largest, all*partBlock
 
 		at := mark{offset: low, sample: test.frame * partBlock, header: numbered(test.frame, partBlock, false)}
 

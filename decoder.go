@@ -32,7 +32,7 @@ type Decoder struct {
 	spare block
 	// source holds the bytes from the next frame onward.
 	source source
-	// position is where the stream goes on after the block.
+	// position is where the stream goes on after the block, and the part of the file that searches keep to.
 	position position
 	// streamInfo describes the stream, or is the zero StreamInfo when the stream does not.
 	streamInfo metadata.StreamInfo
@@ -40,15 +40,6 @@ type Decoder struct {
 	info Info
 	// stats counts what decoding has met.
 	stats Stats
-	// audio is the place where the search for the first frame starts, and the index of the first
-	// sample there is.
-	audio place
-	// limit is the end of the stream that the file starts with, or the zero place for a stream that cannot
-	// seek.
-	limit place
-	// total is the length in STREAMINFO. It is 0 when that is unknown, or when the frames have shown that the stream
-	// does not end there.
-	total int64
 	// first is the offset of the first whole frame, from which seek points count.
 	first int64
 	// current is the offset of the frame decoded last, or where the decoder moved since.
@@ -69,9 +60,6 @@ type Decoder struct {
 	waste int64
 	// resynced reports whether bytes that are not a whole frame were passed over to reach the frame decoded last.
 	resynced bool
-	// surveyed reports whether the headers of all frames have shown the end of the stream, when STREAMINFO has no right
-	// length. No other stream starts before that end then.
-	surveyed bool
 }
 
 // Info describes the audio of a stream.
@@ -136,7 +124,7 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 		return nil, err
 	}
 
-	err = decoder.measure(ctx)
+	found, err := decoder.measure(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -148,6 +136,7 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 
 	// Another stream can change both while it plays. A seek goes back to what they are now.
 	decoder.position.found, decoder.position.proven = decoder.position.step, decoder.position.settled
+	decoder.parts = found.parts(decoder.position.scope)
 
 	return decoder, nil
 }
@@ -200,7 +189,7 @@ func (d *Decoder) Info() Info {
 //   - int64: the number of samples from the start of the stream to its end.
 //   - bool: whether the length is known, which is true for a decoder from [Open].
 func (d *Decoder) Len() (int64, bool) {
-	return d.limit.sample, d.source.input.file != nil
+	return d.position.limit.sample, d.source.input.file != nil
 }
 
 // Position returns the index of the sample that Read gives next.
@@ -291,8 +280,8 @@ func (d *Decoder) Seek(ctx context.Context, sample int64) error {
 		return ErrNotSeekable
 	}
 
-	if sample < 0 || sample > d.limit.sample {
-		return fmt.Errorf("seek to sample %d of %d: %w", sample, d.limit.sample, ErrOutOfRange)
+	if sample < 0 || sample > d.position.limit.sample {
+		return fmt.Errorf("seek to sample %d of %d: %w", sample, d.position.limit.sample, ErrOutOfRange)
 	}
 
 	before := *d

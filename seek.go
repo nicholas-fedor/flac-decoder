@@ -70,7 +70,7 @@ func (d *Decoder) here() place {
 		return place{offset: unknown, sample: unknown, stream: 0}
 	}
 
-	return place{offset: d.current, sample: d.position.last.FirstSample(d.position.step), stream: d.stream}
+	return place{offset: d.current, sample: d.position.last.FirstSample(int(d.position.step)), stream: d.stream}
 }
 
 // moveTo moves to a place in the file and forgets what was decoded.
@@ -131,12 +131,12 @@ func (d *Decoder) seekPoint(sample, lead int64) int64 {
 	after := sort.Search(len(d.seekTable), func(at int) bool { return d.seekTable[at].Sample > sample })
 
 	// The end of the file is a better guide to the end of the audio than the last point.
-	if after == 0 || sample >= d.limit.sample {
+	if after == 0 || sample >= d.position.limit.sample {
 		return 0
 	}
 
 	point := d.seekTable[after-1]
-	low, high := place{offset: d.first + point.Offset, sample: point.Sample, stream: 0}, d.limit
+	low, high := place{offset: d.first + point.Offset, sample: point.Sample, stream: 0}, d.position.limit
 
 	if after < len(d.seekTable) {
 		high = place{offset: d.first + d.seekTable[after].Offset, sample: d.seekTable[after].Sample, stream: 0}

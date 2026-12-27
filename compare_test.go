@@ -42,12 +42,12 @@ func TestLenOtherAudio(t *testing.T) {
 		"with sample numbers":          {first.from(0), variableStream(true).from(10), 0, frames * size},
 		"with unmarked sample numbers": {first.from(0), variableStream(false).from(3), 0, frames * size},
 		"all of those after one frame": {first.frames[0], variableStream(false).from(0), 0, size},
-		"after shorter blocks":         {slices.Concat(first.frames[:10]...), late, 10 * size, 10 * size},
-		"after sample numbers":         {slices.Concat(variableStream(false).frames[:5]...), late, 570, 570},
+		"after shorter blocks":         {first.part(0, 10), late, 10 * size, 10 * size},
+		"after sample numbers":         {variableStream(false).part(0, 5), late, 570, 570},
 		"after a long gap":             {append(first.from(0), make([]byte, 200<<10)...), other.from(300), 0, frames * size},
 		"after a single frame":         {first.frames[0], other.from(0), 0, size},
-		"a few frames before a third":  {slices.Concat(first.frames[:200]...), append(slices.Concat(other.frames[190:250]...), third...), 0, 200 * size},
-		"when the first lacks it":      {append(slices.Concat(first.frames[:7]...), first.from(8)...), other.from(7), 0, frames * size},
+		"a few frames before a third":  {first.part(0, 200), append(other.part(190, 250), third...), 0, 200 * size},
+		"when the first lacks it":      {append(first.part(0, 7), first.from(8)...), other.from(7), 0, frames * size},
 		"both start with silence":      {quiet(3), quietOther(3, 0), 0, frames * size},
 		"both go on with silence":      {quiet(8), quietOther(8, 1), 0, frames * size},
 		"both are silent for longer":   {quiet(9), quietOther(9, 1), 0, frames * size},
@@ -123,7 +123,7 @@ func TestCompare(t *testing.T) {
 		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, 0), slices.Concat(audio...)...)))
 		require.NoError(t, err)
 
-		decoder.limit = place{offset: unknown, sample: unknown}
+		decoder.position.limit = place{offset: unknown, sample: unknown}
 
 		found, err := decoder.stretches(t.Context())
 		require.NoError(t, err)

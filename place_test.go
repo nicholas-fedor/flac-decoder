@@ -138,7 +138,7 @@ func TestPlaceSince(t *testing.T) {
 	for number := 2; number < 40; number++ {
 		require.NoError(t, decoder.nextFrame(t.Context(), unknown))
 
-		size := int64(len(slices.Concat(made.frames[:number]...)))
+		size := int64(len(made.part(0, number)))
 		assert.Equal(t, size, decoder.here().since(first), "%+v", number)
 		assert.Equal(t, size+int64(len(made.frames[number])), decoder.past().since(first), "%+v", number)
 	}
@@ -312,8 +312,9 @@ func TestCutVideo(t *testing.T) {
 			row.first.stream, row.end.stream = row.first.offset/2, row.end.offset/2
 		}
 
-		found.crowded = true
-		found.cut(place{offset: 90 * frameBytes, sample: 90 * partBlock})
+		found.crowded, found.within.limit = true, place{offset: 90 * frameBytes, sample: 90 * partBlock}
+		found.cut()
+
 		assert.Equal(t, int64(41*frameBytes/2), last.bytes(), name)
 	}
 }

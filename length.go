@@ -34,12 +34,12 @@ const (
 // counted returns the place of the frame when its number counts something else.
 //
 // Parameters:
-//   - step: the number of samples that one step of the number stands for.
+//   - step: what the number counts.
 //
 // Returns:
 //   - place: where the frame starts, and the index of its first sample.
-func (m mark) counted(step int) place {
-	return place{offset: m.offset, sample: m.header.FirstSample(step), stream: m.stream}
+func (m mark) counted(step numbering) place {
+	return place{offset: m.offset, sample: m.header.FirstSample(int(step)), stream: m.stream}
 }
 
 // follow finds the first whole frame between two offsets, unless the numbers go down there.
@@ -87,11 +87,7 @@ func (d *Decoder) follow(ctx context.Context, low mark, from, until int64) (mark
 // Returns:
 //   - bool: whether one of them is not.
 func (d *Decoder) falls(low, found mark) bool {
-	before := d.position
-
-	before.last = low.header
-
-	return found.sample <= low.sample || before.restarts(found.header)
+	return found.sample <= low.sample || d.position.step.restarts(low.header, found.header)
 }
 
 // measure finds the end of the stream that the file starts with. The decoder then stands somewhere in that stream.
@@ -100,9 +96,12 @@ func (d *Decoder) falls(low, found mark) bool {
 //   - ctx: cancels the search for the last frame.
 //
 // Returns:
+//   - survey: what every header shows, or an empty survey when nothing needed them all.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) measure(ctx context.Context) error {
-	d.limit = place{offset: d.source.input.size, sample: unknown, stream: 0}
+func (d *Decoder) measure(ctx context.Context) (survey, error) {
+	var none survey
+
+	d.position.limit = place{offset: d.source.input.size, sample: unknown, stream: 0}
 
 	if d.source.pages != nil {
 		d.source.pages.Confine(d.first)
@@ -116,7 +115,7 @@ func (d *Decoder) measure(ctx context.Context) error {
 	for met := 0; met < maxSettling && !d.position.settled; met++ {
 		err := d.nextFrame(ctx, unknown)
 		if err != nil {
-			return err
+			return none, err
 		}
 	}
 
@@ -125,20 +124,20 @@ func (d *Decoder) measure(ctx context.Context) error {
 
 	_, err := d.locate(ctx, unknown)
 	if err != nil {
-		return err
+		return none, err
 	}
 
 	// A search has no use for what comes after the last frame.
-	d.limit = d.past()
+	d.position.limit = d.past()
 
 	// The marker of another stream can be all that damage has left of its start. It proves nothing when the length in
 	// STREAMINFO ends at the last frame, or when the stream has no STREAMINFO to tell a copy by.
-	if d.streamInfo.Channels > 0 && !d.confirmed(d.limit.sample) {
+	if d.streamInfo.Channels > 0 && !d.position.complete() {
 		d.source.markers = d.first
 	}
 
 	// The first frame alone did not show what its number counts, but the ones since then can have.
-	first := mark{offset: d.first, sample: header.FirstSample(d.position.step), stream: 0, header: header}
+	first := mark{offset: d.first, sample: header.FirstSample(int(d.position.step)), stream: 0, header: header}
 
 	return d.trim(ctx, first, d.current)
 }
@@ -173,7 +172,7 @@ func (d *Decoder) recount(ctx context.Context) (mark, error) {
 	for met := 1; err == nil; met++ {
 		own.settle(next)
 
-		found.sample = found.header.FirstSample(own.step)
+		found.place = found.counted(own.step)
 
 		// Numbers more than a block apart show nothing, since a header is missing between them.
 		if met == maxHeaders || next.Number-own.last.Number <= int64(own.last.BlockSize) {

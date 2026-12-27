@@ -8,6 +8,8 @@ import (
 	"cmp"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"testing/iotest"
@@ -133,4 +135,26 @@ func FuzzSeek(f *testing.F) {
 		require.True(t, err == nil || decoder.end != nil, "%v", err)
 		assert.Equal(t, want, got[:read])
 	})
+}
+
+// fixtures returns the contents of every audio file in testdata.
+func fixtures(f *testing.F) [][]byte {
+	f.Helper()
+
+	var files [][]byte
+
+	for _, pattern := range []string{"testdata/*.flac", "testdata/*.oga"} {
+		names, err := filepath.Glob(pattern)
+		require.NoError(f, err)
+		require.NotEmpty(f, names)
+
+		for _, name := range names {
+			data, err := os.ReadFile(name)
+			require.NoError(f, err)
+
+			files = append(files, data)
+		}
+	}
+
+	return files
 }

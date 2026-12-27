@@ -13,22 +13,19 @@ import (
 
 // position is where in the stream the decoder stands, as the coded numbers of the frames give it.
 type position struct {
+	// scope is the part of the file that searches keep to. No move changes it.
+	scope
+
 	// last is the header of the frame before, or the zero Header after a move and where the stream ends.
 	last frame.Header
 	// lost is the header of the last damaged frame after that one, or the zero Header.
 	lost frame.Header
 	// next is the index of the first sample after the frame before.
 	next int64
-	// step is the number of samples that one step of a coded number stands for. It is 1 when the
-	// numbers count samples.
-	step int
-	// found is the step that every move goes back to. It is 0 until Open has found the length, but for a search inside
-	// some of the frames.
-	found int
-	// settled reports whether frames in a row have shown the step.
+	// step is what the numbers count, as far as the frames up to here show.
+	step numbering
+	// settled reports whether frames in a row have shown it.
 	settled bool
-	// proven is the value of settled that every move goes back to with it.
-	proven bool
 	// broken reports whether the numbers since the last move have gone back, or further ahead than the bytes between
 	// two frames account for.
 	broken bool
@@ -64,57 +61,6 @@ func accounts(lost, missing, size int64) bool {
 	return (missing-1)*size <= half*lost
 }
 
-// countsFrames reports whether a coded number counts frames. Otherwise it counts samples.
-//
-// Parameters:
-//   - header: the header with the number.
-//   - step: the number of samples that one step of the number stands for.
-//
-// Returns:
-//   - bool: whether it does.
-func countsFrames(header frame.Header, step int) bool {
-	return step > 1 && !header.Variable
-}
-
-// unit returns how far the index goes up from a frame to the next one.
-//
-// Parameters:
-//   - header: the frame's header.
-//   - step: the number of samples that one step of its number stands for.
-//
-// Returns:
-//   - int64: the number of samples.
-func unit(header frame.Header, step int) int64 {
-	if countsFrames(header, step) {
-		return int64(step)
-	}
-
-	return int64(header.BlockSize)
-}
-
-// after returns the index of the first sample after a frame.
-//
-// Parameters:
-//   - header: the frame's header.
-//
-// Returns:
-//   - int64: the index.
-func (p *position) after(header frame.Header) int64 {
-	return header.FirstSample(p.step) + int64(header.BlockSize)
-}
-
-// bound returns the index up to which the samples of a frame are its own. Where the numbers count frames, a block that
-// is longer than the step runs into the samples of the next number.
-//
-// Parameters:
-//   - header: the frame's header.
-//
-// Returns:
-//   - int64: the index, or 0 for the zero Header.
-func (p *position) bound(header frame.Header) int64 {
-	return header.FirstSample(p.step) + min(int64(header.BlockSize), unit(header, p.step))
-}
-
 // finish moves past the damaged frames that no whole frame of the stream follows.
 //
 // Returns:
@@ -126,9 +72,9 @@ func (p *position) finish() int64 {
 	)
 
 	if p.lost.BlockSize > 0 {
-		silence = min(p.after(p.lost)-p.next, p.maxSilence(p.lost))
+		silence = min(p.step.after(p.lost)-p.next, p.maxSilence(p.lost))
 
-		p.next = p.after(p.lost)
+		p.next = p.step.after(p.lost)
 	}
 
 	p.last = none
@@ -156,10 +102,10 @@ func (p *position) guess(header frame.Header, info metadata.StreamInfo) {
 	case info.MinBlockSize < info.MaxBlockSize:
 		p.step = 1
 	case header.Number == 0:
-		p.step = header.BlockSize
+		p.step = numbering(header.BlockSize)
 	default:
 		// The frame can be the last one, which is shorter than the others.
-		p.step = max(header.BlockSize, info.MinBlockSize)
+		p.step = numbering(max(header.BlockSize, info.MinBlockSize))
 	}
 }
 
@@ -185,7 +131,7 @@ func (p *position) maxSilence(header frame.Header) int64 {
 // Parameters:
 //   - header: the frame's header.
 func (p *position) miss(header frame.Header) {
-	missing := header.FirstSample(p.step) - p.next
+	missing := header.FirstSample(int(p.step)) - p.next
 
 	// Before the first whole frame, nothing shows what the number counts.
 	if p.step > 0 && missing >= 0 && missing <= p.maxSilence(header) {
@@ -206,7 +152,7 @@ func (p *position) moveTo(sample int64) {
 	p.last, p.lost, p.next = none, none, sample
 	p.broken = false
 
-	if p.found > 0 {
+	if p.final() {
 		p.step, p.settled = p.found, p.proven
 	}
 }
@@ -227,7 +173,7 @@ func (p *position) pass(header frame.Header, lost, size int64) int64 {
 		p.settle(header)
 	}
 
-	missing := max(header.FirstSample(p.step)-p.next, 0)
+	missing := max(header.FirstSample(int(p.step))-p.next, 0)
 
 	if p.last.BlockSize > 0 {
 		// Frames with numbers in a row lack nothing between them, whatever their block sizes.
@@ -235,12 +181,12 @@ func (p *position) pass(header frame.Header, lost, size int64) int64 {
 			missing = 0
 		}
 
-		p.broken = p.broken || !accounts(lost, missing/unit(p.last, p.step), size)
+		p.broken = p.broken || !accounts(lost, missing/p.step.unit(p.last), size)
 	}
 
 	silence := min(missing, p.maxSilence(header))
 
-	p.last, p.lost, p.next = header, none, p.after(header)
+	p.last, p.lost, p.next = header, none, p.step.after(header)
 
 	return silence
 }
@@ -255,26 +201,7 @@ func (p *position) restart(header frame.Header) {
 
 	// Any other number can also come from a frame that the stream repeats.
 	if header.Number == 0 {
-		p.step = header.BlockSize
-	}
-}
-
-// restarts reports whether the index of a frame is not above that of the frame before it.
-//
-// Parameters:
-//   - header: the frame's header.
-//
-// Returns:
-//   - bool: whether it is not.
-func (p *position) restarts(header frame.Header) bool {
-	switch {
-	case p.last.BlockSize == 0:
-		return false
-	case header.Variable == p.last.Variable:
-		// Both numbers count the same, whatever that is. The first frames have yet to show it.
-		return header.Number <= p.last.Number
-	default:
-		return header.FirstSample(p.step) <= p.last.FirstSample(p.step)
+		p.step = numbering(header.BlockSize)
 	}
 }
 
@@ -299,20 +226,20 @@ func (p *position) settle(header frame.Header) {
 		p.step = 1
 	} else {
 		p.settled = true
-		p.step = p.last.BlockSize
+		p.step = numbering(p.last.BlockSize)
 	}
 
-	p.next = p.after(p.last)
+	p.next = p.step.after(p.last)
 }
 
 // standAfter stands after a frame.
 //
 // Parameters:
 //   - header: the frame's header.
-//   - step: the number of samples that one step of its number stands for.
-func (p *position) standAfter(header frame.Header, step int) {
+//   - step: what its number counts.
+func (p *position) standAfter(header frame.Header, step numbering) {
 	var none frame.Header
 
 	p.step = step
-	p.last, p.lost, p.next = header, none, p.after(header)
+	p.last, p.lost, p.next = header, none, p.step.after(header)
 }

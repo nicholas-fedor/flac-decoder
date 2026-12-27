@@ -23,9 +23,7 @@ func TestLenTotal(t *testing.T) {
 
 	made, foreign := fixedStream(167, 2, frames, size), fixedStream(168, 2, 910, size)
 
-	part := func(from, to int) []byte { return slices.Concat(made.frames[from:to]...) }
-
-	other := func(from, to int) []byte { return slices.Concat(foreign.frames[from:to]...) }
+	part, other := made.part, foreign.part
 
 	// marker is the start of another stream.
 	marker := fixedInfo(size, 0)
@@ -147,7 +145,7 @@ func TestLenCrowdedTotal(t *testing.T) {
 		length, _ := decoder.Len()
 		require.Equal(t, int64(frames*size), length, name)
 
-		reaches := func(each part) bool { return each.high == decoder.limit }
+		reaches := func(each part) bool { return each.high == decoder.position.limit }
 		assert.True(t, slices.ContainsFunc(decoder.parts, reaches), "%s, a part up to the end", name)
 
 		for _, at := range []int{3, 63, 99, 597, 851, 860, 869, 878, 887, 896} {
@@ -189,9 +187,7 @@ func TestLenMarkers(t *testing.T) {
 
 	made, foreign := fixedStream(167, 2, frames, size), fixedStream(168, 2, frames, size)
 
-	part := func(from, to int) []byte { return slices.Concat(made.frames[from:to]...) }
-
-	other := func(from, to int) []byte { return slices.Concat(foreign.frames[from:to]...) }
+	part, other := made.part, foreign.part
 
 	// lost are damaged frames, which leave their bytes in the file.
 	lost := slices.Concat(damaged(made.frames[146]), damaged(made.frames[147]))
@@ -269,22 +265,22 @@ func TestSurveyCompleted(t *testing.T) {
 	found := surveyOf([]int{0, 1, 0, 1, 2}, [2]int64{0, 50}, [2]int64{40, 100}, [2]int64{50, 100}, [2]int64{60, 100}, [2]int64{70, 90})
 	assert.Nil(t, found.completed(), "without a length")
 
-	found.total = 95 * partBlock
+	found.within.total = 95 * partBlock
 	assert.Nil(t, found.completed(), "no frame ends there")
 
-	found.total = 100 * partBlock
+	found.within.total = 100 * partBlock
 	assert.Same(t, &found.stretches[3], found.completed(), "the last one")
 
 	found.origins[1].foreign = true
 	assert.Same(t, &found.stretches[2], found.completed(), "the last one that is not foreign")
 
 	// The last block of a stream can be shorter than its number counts.
-	found.total = 90*partBlock - 50
+	found.within.total = 90*partBlock - 50
 	found.stretches[4].end.sample -= 50
 	assert.Same(t, &found.stretches[4], found.completed(), "after a short block")
 
 	found = surveyOf([]int{0, 1, 2}, [2]int64{0, 50}, [2]int64{10, 90}, [2]int64{90, 100})
-	found.total = 90 * partBlock
+	found.within.total = 90 * partBlock
 	assert.Nil(t, found.completed(), "the numbers go on")
 
 	// The first stretch does not end at the length, and the frames of all others but the third differ from its own.
@@ -309,7 +305,7 @@ func TestSurveyCompleted(t *testing.T) {
 		"few, then many in its place":  {[][2]int64{{0, 15}, {10, 100}, {20, 80}}, 1},
 	} {
 		found = surveyOf([]int{0, 1, 0, 1}[:len(test.ranges)], test.ranges...)
-		found.total, found.origins[1].foreign = 100*partBlock, true
+		found.within.total, found.origins[1].foreign = 100*partBlock, true
 
 		if test.want < 0 {
 			assert.Nil(t, found.completed(), name)
@@ -319,31 +315,31 @@ func TestSurveyCompleted(t *testing.T) {
 	}
 
 	found = surveyOf([]int{0, 1, 2, 1}, [2]int64{0, 10}, [2]int64{5, 20}, [2]int64{15, 90}, [2]int64{15, 100})
-	found.total, found.origins[1].foreign = 100*partBlock, true
+	found.within.total, found.origins[1].foreign = 100*partBlock, true
 	assert.Same(t, &found.stretches[3], found.completed(), "many from an origin that came later")
 
 	found = surveyOf([]int{0, 1, 2}, [2]int64{0, 100}, [2]int64{100, 120}, [2]int64{95, 100})
-	found.total, found.origins[2].foreign = 100*partBlock, true
+	found.within.total, found.origins[2].foreign = 100*partBlock, true
 	assert.Nil(t, found.completed(), "the numbers go on, and foreign frames end there")
 
 	found = surveyOf([]int{0, 1, 1}, [2]int64{0, 24}, [2]int64{0, 12}, [2]int64{0, 100})
-	found.total, found.origins[1].foreign = 100*partBlock, true
+	found.within.total, found.origins[1].foreign = 100*partBlock, true
 	assert.Same(t, &found.stretches[2], found.completed(), "the frames of a repeat count once")
 
 	found = surveyOf([]int{0, 1}, [2]int64{0, 15}, [2]int64{0, 100})
-	found.total, found.origins[1].foreign, found.stretches[0].marked = 100*partBlock, true, true
+	found.within.total, found.origins[1].foreign, found.stretches[0].marked = 100*partBlock, true, true
 	assert.Nil(t, found.completed(), "another stream after a marker")
 
 	found = surveyOf([]int{0, 1}, [2]int64{0, 15}, [2]int64{10, 100})
-	found.total, found.origins[1].foreign, found.stretches[0].marked = 100*partBlock, true, true
+	found.within.total, found.origins[1].foreign, found.stretches[0].marked = 100*partBlock, true, true
 	assert.Same(t, &found.stretches[1], found.completed(), "no other stream starts with that number")
 
 	found = surveyOf([]int{0, 1, 2}, [2]int64{0, 15}, [2]int64{0, 10}, [2]int64{0, 100})
-	found.total, found.origins[2].foreign, found.stretches[0].marked = 100*partBlock, true, true
+	found.within.total, found.origins[2].foreign, found.stretches[0].marked = 100*partBlock, true, true
 	assert.Nil(t, found.completed(), "foreign frames come between the two")
 
 	found = surveyOf([]int{0, 1, 0, 1}, [2]int64{0, 50}, [2]int64{0, 20}, [2]int64{50, 60}, [2]int64{70, 100})
-	found.total, found.origins[1].foreign, found.stretches[0].marked = 100*partBlock, true, true
+	found.within.total, found.origins[1].foreign, found.stretches[0].marked = 100*partBlock, true, true
 	assert.Same(t, &found.stretches[3], found.completed(), "the stream goes on after the marker")
 
 	found.stretches[2].marked = true
@@ -355,7 +351,7 @@ func TestSurveyStops(t *testing.T) {
 	t.Parallel()
 
 	found := surveyOf([]int{0, 1}, [2]int64{0, 11}, [2]int64{90, 100})
-	found.total, found.origins[1].foreign, found.stretches[1].foreign = 100*partBlock, true, true
+	found.within.total, found.origins[1].foreign, found.stretches[1].foreign = 100*partBlock, true, true
 
 	stops := func(number int64) bool {
 		next := rowOf(found.stretches[1].end.offset, 80, numbered(number, 80, false))
@@ -370,7 +366,7 @@ func TestSurveyStops(t *testing.T) {
 		assert.Equal(t, found.stretches[1].marked, stops(80), "one after a gap with too few bytes")
 	}
 
-	found.total = 90 * partBlock
+	found.within.total = 90 * partBlock
 	assert.False(t, stops(5), "no frame ends there")
 }
 
@@ -392,7 +388,7 @@ func TestSurveyExceeds(t *testing.T) {
 		"many frames from number 0": {[][2]int64{{0, 5}, {80, 100}}, true},
 	} {
 		found := surveyOf([]int{0, 1, 2}[:len(test.ranges)], test.ranges...)
-		found.total = 90 * partBlock
+		found.within.total = 90 * partBlock
 
 		assert.Equal(t, test.want, found.exceeds(len(test.ranges)-1), name)
 	}

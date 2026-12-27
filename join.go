@@ -29,20 +29,20 @@ const startSize = 42
 //   - bool: whether one does for certain.
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) begins(ctx context.Context, stream *stretch, next mark) (bool, error) {
-	defer d.leave(d.limit, d.position)
-
-	var rest stretch
+	defer d.leave(d.position)
 
 	// Nothing shows yet how far its numbers go on.
-	rest.first, rest.next, rest.step = next, d.limit.sample, stream.step
-	rest.last.offset = min(next.offset+walkSize, d.limit.offset) - 1
+	rest := stream.scope()
+
+	rest.start, rest.limit = next.place, d.position.limit
+	rest.limit.offset = min(next.offset+walkSize, rest.limit.offset)
 
 	imprints, err := d.recordFirst(ctx, stream)
 	if err != nil {
 		return false, err
 	}
 
-	shown, err := d.resemble(ctx, &rest, imprints)
+	shown, err := d.resemble(ctx, rest, imprints)
 
 	return shown == likenessOther, err
 }
@@ -58,7 +58,7 @@ func (d *Decoder) begins(ctx context.Context, stream *stretch, next mark) (bool,
 // Returns:
 //   - bool: whether one can.
 func (d *Decoder) divides(low, next mark) bool {
-	return d.position.found == 0 && !d.joined(low.offset, next.offset)
+	return !d.position.final() && !d.joined(low.offset, next.offset)
 }
 
 // joined reports whether the pages of an Ogg file show that a frame belongs to the same stream as one before it.
@@ -79,25 +79,23 @@ func (d *Decoder) joined(before, next int64) bool {
 	return d.source.pages != nil && d.source.pages.Joins(before, next)
 }
 
-// enter moves to a sample in a stretch. The limit is that of the stretch until the decoder leaves it.
+// enter moves to a sample in a stretch. Every search keeps to the stretch until the decoder leaves it.
 //
 // Parameters:
 //   - ctx: cancels the search.
-//   - row: the stretch.
+//   - within: the scope of the stretch. What is known of the length of the stream stays as it is.
 //   - sample: the index of the sample.
 //
 // Returns:
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) enter(ctx context.Context, row *stretch, sample int64) error {
-	d.limit = place{offset: row.last.offset + 1, sample: row.next, stream: 0}
+func (d *Decoder) enter(ctx context.Context, within scope, sample int64) error {
+	within.total, within.surveyed = d.position.total, d.position.surveyed
+	d.position.scope = within
 
-	// Every move goes back to what the numbers of the stretch count.
-	d.position.found, d.position.proven = row.step, true
-
-	d.moveTo(row.first.place)
+	d.moveTo(within.start)
 
 	// The numbers of a stretch only go up.
-	_, err := d.approach(ctx, sample, part{low: row.first.place, high: d.limit, before: row.first.place})
+	_, err := d.approach(ctx, sample, d.position.whole())
 
 	return err
 }
@@ -114,13 +112,13 @@ func (d *Decoder) enter(ctx context.Context, row *stretch, sample int64) error {
 //     there to reach the length in STREAMINFO.
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) holds(ctx context.Context, stream *stretch, next mark) (bool, error) {
-	if !needs(d.total, d.audio.sample, stream.first.sample, next.sample) {
+	if !d.position.needs(stream.first.place, next.sample) {
 		return true, nil
 	}
 
-	defer d.leave(d.limit, d.position)
+	defer d.leave(d.position)
 
-	err := d.enter(ctx, stream, next.sample)
+	err := d.enter(ctx, stream.scope(), next.sample)
 	if err != nil {
 		return false, err
 	}
@@ -128,15 +126,14 @@ func (d *Decoder) holds(ctx context.Context, stream *stretch, next mark) (bool, 
 	return d.reach(ctx, next.sample)
 }
 
-// leave goes back to the start of the audio, to the limit of the stream and to what the numbers count there.
+// leave goes back to the start of the scope that the decoder had before it entered a stretch.
 //
 // Parameters:
-//   - limit: the end of the stream.
-//   - before: the position before the decoder entered a stretch.
-func (d *Decoder) leave(limit place, before position) {
-	d.limit, d.position = limit, before
+//   - before: the position at that time.
+func (d *Decoder) leave(before position) {
+	d.position = before
 
-	d.moveTo(d.audio)
+	d.moveTo(d.position.start)
 }
 
 // reach moves on to a sample.
@@ -150,19 +147,19 @@ func (d *Decoder) leave(limit place, before position) {
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) reach(ctx context.Context, sample int64) (bool, error) {
 	// Decoding each frame on the way would let a crafted file make the check decode thousands of them many times.
-	for d.end == nil && d.position.bound(d.position.last) <= sample {
-		header, err := d.nextHeader(ctx, d.limit.offset)
+	for d.end == nil && d.position.step.bound(d.position.last) <= sample {
+		header, err := d.nextHeader(ctx, d.position.limit.offset)
 		if errors.Is(err, errRead) {
 			return false, err
 		}
 
-		if err == nil && d.position.bound(header) <= sample {
+		if err == nil && d.position.step.bound(header) <= sample {
 			d.source.pass(1)
 
 			continue
 		}
 
-		err = d.nextFrame(ctx, d.limit.offset)
+		err = d.nextFrame(ctx, d.position.limit.offset)
 		if err != nil {
 			return false, err
 		}
@@ -170,11 +167,11 @@ func (d *Decoder) reach(ctx context.Context, sample int64) (bool, error) {
 		break
 	}
 
-	return d.here().sample <= sample && sample < d.position.bound(d.position.last), nil
+	return d.here().sample <= sample && sample < d.position.step.bound(d.position.last), nil
 }
 
 // renews reports whether another stream can start with a frame because its number is 0 again. The first stream can also
-// start again there.
+// start again there. While STREAMINFO has a length, that length decides instead.
 //
 // Parameters:
 //   - low: the frame before it.
@@ -183,7 +180,7 @@ func (d *Decoder) reach(ctx context.Context, sample int64) (bool, error) {
 // Returns:
 //   - bool: whether one can.
 func (d *Decoder) renews(low, next mark) bool {
-	return next.header.Number == 0 && low.header.Number > 0 && d.divides(low, next)
+	return d.position.total == 0 && next.header.Number == 0 && low.header.Number > 0 && d.divides(low, next)
 }
 
 // starts reports whether the frame decoded last starts another stream.
@@ -206,10 +203,10 @@ func (d *Decoder) starts(ctx context.Context, first, low mark, end int64) (bool,
 	stream.add(low)
 
 	switch {
-	case d.confirmed(end) && d.divides(low, next):
+	case d.position.confirmed(end) && d.divides(low, next):
 		// Frames that end at that length are foreign when the stream goes on with one that it still lacks.
 		return d.holds(ctx, &stream, next)
-	case d.total == 0 && d.renews(low, next):
+	case d.renews(low, next):
 		return d.begins(ctx, &stream, next)
 	default:
 		return false, nil

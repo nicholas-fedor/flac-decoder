@@ -68,14 +68,9 @@ func TestLenRepeat(t *testing.T) {
 
 	made, other := fixedStream(117, 2, frames, size), fixedStream(118, 2, 500, 2*size)
 
-	// part returns some frames of the stream.
-	part := func(from, to int) []byte {
-		return slices.Concat(made.frames[from:to]...)
-	}
-
 	// again returns the stream with some of its frames twice.
 	again := func(from, to int) []byte {
-		return append(part(0, to), made.from(from)...)
+		return append(made.part(0, to), made.from(from)...)
 	}
 
 	// Each of these frames comes before the last one.
@@ -83,9 +78,9 @@ func TestLenRepeat(t *testing.T) {
 	slices.Reverse(down)
 
 	// The stream goes back by 50 frames in seven places.
-	often := part(0, 66)
+	often := made.part(0, 66)
 	for at := range 7 {
-		often = append(often, part(66*at+16, 66*at+132)...)
+		often = append(often, made.part(66*at+16, 66*at+132)...)
 	}
 
 	unknownOrRight, right := []uint64{0, frames * size}, []uint64{frames * size}
@@ -96,15 +91,15 @@ func TestLenRepeat(t *testing.T) {
 	}{
 		"of the first frame":                  {again(0, 1), unknownOrRight},
 		"of the first frame twice":            {append(slices.Clone(made.frames[0]), again(0, 1)...), unknownOrRight},
-		"of a frame that was lost":            {slices.Concat(part(0, 7), part(8, 20), made.from(7)), unknownOrRight},
+		"of a frame that was lost":            {slices.Concat(made.part(0, 7), made.part(8, 20), made.from(7)), unknownOrRight},
 		"of a frame near the start":           {again(4, 5), unknownOrRight},
 		"of a frame midway":                   {again(300, 301), unknownOrRight},
 		"of many frames":                      {again(200, 500), unknownOrRight},
 		"of the last frames":                  {again(400, frames), unknownOrRight},
 		"of the first frames":                 {again(0, 300), right},
-		"of two parts at the end":             {slices.Concat(made.from(0), part(100, 200), part(50, 80)), unknownOrRight},
-		"of a lower part after a higher one":  {slices.Concat(made.from(0), made.from(400), part(100, 200)), unknownOrRight},
-		"of one part five times at the end":   {append(made.from(0), bytes.Repeat(part(545, 580), 5)...), unknownOrRight},
+		"of two parts at the end":             {slices.Concat(made.from(0), made.part(100, 200), made.part(50, 80)), unknownOrRight},
+		"of a lower part after a higher one":  {slices.Concat(made.from(0), made.from(400), made.part(100, 200)), unknownOrRight},
+		"of one part five times at the end":   {append(made.from(0), bytes.Repeat(made.part(545, 580), 5)...), unknownOrRight},
 		"of ever lower frames at the end":     {append(made.from(0), slices.Concat(down...)...), unknownOrRight},
 		"in many places before another":       {slices.Concat(often, made.from(478), other.from(0)), unknownOrRight},
 		"before another stream":               {append(again(200, 300), other.from(0)...), unknownOrRight},
@@ -180,25 +175,20 @@ func TestLenDamagedEnd(t *testing.T) {
 
 	made, other := fixedStream(224, 2, frames, size), fixedStream(225, 2, 900, size)
 
-	// part returns some frames of the stream.
-	part := func(from, to int) []byte {
-		return slices.Concat(made.frames[from:to]...)
-	}
-
 	last := damaged(made.frames[frames-1])
 
 	// Only the header of the last frame shows that the one before it is missing.
 	two := append(make([]byte, len(made.frames[frames-2])), last...)
 
 	for name, audio := range map[string][]byte{
-		"after a repeat":                   slices.Concat(part(0, 300), part(100, frames-1), last),
-		"two frames after a repeat":        slices.Concat(part(0, 300), part(100, frames-2), two),
-		"before a repeat":                  slices.Concat(part(0, frames-1), last, part(100, 200)),
-		"two frames before a repeat":       slices.Concat(part(0, frames-2), two, part(100, 200)),
-		"before another stream":            slices.Concat(part(0, frames-2), two, other.from(7)),
-		"between a repeat and a marker":    slices.Concat(part(0, 300), part(100, frames-2), two, fixedInfo(size, 0), other.from(0)),
-		"between a repeat and zeros":       slices.Concat(part(0, 300), part(100, frames-2), two, make([]byte, 100<<10)),
-		"between a repeat and other audio": slices.Concat(part(0, 300), part(100, frames-2), two, other.from(7)),
+		"after a repeat":                   slices.Concat(made.part(0, 300), made.part(100, frames-1), last),
+		"two frames after a repeat":        slices.Concat(made.part(0, 300), made.part(100, frames-2), two),
+		"before a repeat":                  slices.Concat(made.part(0, frames-1), last, made.part(100, 200)),
+		"two frames before a repeat":       slices.Concat(made.part(0, frames-2), two, made.part(100, 200)),
+		"before another stream":            slices.Concat(made.part(0, frames-2), two, other.from(7)),
+		"between a repeat and a marker":    slices.Concat(made.part(0, 300), made.part(100, frames-2), two, fixedInfo(size, 0), other.from(0)),
+		"between a repeat and zeros":       slices.Concat(made.part(0, 300), made.part(100, frames-2), two, make([]byte, 100<<10)),
+		"between a repeat and other audio": slices.Concat(made.part(0, 300), made.part(100, frames-2), two, other.from(7)),
 	} {
 		for _, total := range []uint64{0, frames * size} {
 			decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, total), audio...)))
@@ -279,7 +269,7 @@ func TestLenWork(t *testing.T) {
 	}
 }
 
-// TestInspect checks that a look at every header leaves the limits and what the numbers count as they were.
+// TestInspect checks that a look at every header leaves the scope as it was.
 func TestInspect(t *testing.T) {
 	t.Parallel()
 
@@ -289,17 +279,14 @@ func TestInspect(t *testing.T) {
 	require.NoError(t, err)
 
 	decoder.position.found, decoder.position.proven = 0, false
-	limit, start := decoder.limit, decoder.audio
+	before := decoder.position.scope
 
 	found, err := decoder.inspect(t.Context())
 	require.NoError(t, err)
 
 	assert.Len(t, found.stretches, 3)
-	assert.Equal(t, limit, decoder.limit)
-	assert.Equal(t, start, decoder.audio)
-	assert.Equal(t, start.offset, decoder.current)
-	assert.Zero(t, decoder.position.found)
-	assert.False(t, decoder.position.proven)
+	assert.Equal(t, before, decoder.position.scope)
+	assert.Equal(t, before.start.offset, decoder.current)
 }
 
 // TestLenTail checks that telling a repeat from another stream does not read again what follows the last frame, which
@@ -341,7 +328,7 @@ func TestLenBrokenPage(t *testing.T) {
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err, name)
-		require.LessOrEqual(t, decoder.limit.offset, decoder.first, name)
+		require.LessOrEqual(t, decoder.position.limit.offset, decoder.first, name)
 
 		length, known := decoder.Len()
 		assert.True(t, known, name)

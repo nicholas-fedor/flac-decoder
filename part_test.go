@@ -25,7 +25,8 @@ import (
 // Returns:
 //   - *survey: the survey.
 func surveyOf(origins []int, ranges ...[2]int64) *survey {
-	found := &survey{total: 0, traced: len(origins), start: ranges[0][0] * partBlock, stretches: nil, origins: []origin{{}}}
+	found := &survey{traced: len(origins), origins: []origin{{}}}
+	found.within.start.sample = ranges[0][0] * partBlock
 
 	var offset int64
 
@@ -78,7 +79,9 @@ func TestSurveyParts(t *testing.T) {
 	} {
 		found := surveyOf(test.origins, test.ranges...)
 		got := make([][2]int64, 0, len(test.want))
-		for _, each := range found.parts(place{offset: test.limit * frameBytes, sample: 100 * partBlock}, partBlock) {
+		stream := scope{limit: place{offset: test.limit * frameBytes, sample: 100 * partBlock}, found: partBlock}
+
+		for _, each := range found.parts(stream) {
 			require.Zero(t, each.low.offset%frameBytes, name)
 
 			got = append(got, [2]int64{each.low.offset / frameBytes, each.high.offset / frameBytes})
@@ -123,16 +126,16 @@ func TestPartOf(t *testing.T) {
 	found := surveyOf([]int{0, 1, 0}, [2]int64{0, 50}, [2]int64{90, 120}, [2]int64{55, 100})
 
 	decoder := new(Decoder)
-	decoder.audio, decoder.limit = place{offset: -42, sample: 0}, place{offset: 12500, sample: 100 * partBlock}
+	decoder.position.scope = scope{start: place{offset: -42, sample: 0}, limit: place{offset: 12500, sample: 100 * partBlock}, found: partBlock}
 
-	whole := part{low: decoder.audio, high: decoder.limit, before: decoder.audio}
+	whole := part{low: decoder.position.start, high: decoder.position.limit, before: decoder.position.start}
 	assert.Equal(t, whole, decoder.partOf(10*partBlock), "the whole file, while there are no parts")
 
-	decoder.parts = found.parts(decoder.limit, partBlock)
+	decoder.parts = found.parts(decoder.position.scope)
 
-	first := part{low: decoder.audio, high: place{offset: 5000, sample: 50 * partBlock}, before: decoder.audio}
+	first := part{low: decoder.position.start, high: place{offset: 5000, sample: 50 * partBlock}, before: decoder.position.start}
 	foreign := part{low: place{offset: 5000, sample: 90 * partBlock, stream: 5000}, high: place{offset: 8000, sample: 120 * partBlock}, before: place{offset: 4900, sample: 49 * partBlock, stream: 4900}}
-	last := part{low: place{offset: 8000, sample: 55 * partBlock, stream: 8000}, high: decoder.limit, before: place{offset: 7900, sample: 119 * partBlock, stream: 7900}}
+	last := part{low: place{offset: 8000, sample: 55 * partBlock, stream: 8000}, high: decoder.position.limit, before: place{offset: 7900, sample: 119 * partBlock, stream: 7900}}
 
 	for name, test := range map[string]struct {
 		number int64
@@ -148,7 +151,7 @@ func TestPartOf(t *testing.T) {
 		assert.Equal(t, test.want, decoder.partOf(test.number*partBlock), name)
 	}
 
-	decoder.limit.sample, decoder.parts[1].high.sample = 130*partBlock, 100*partBlock
+	decoder.position.limit.sample, decoder.parts[1].high.sample = 130*partBlock, 100*partBlock
 	assert.Equal(t, foreign, decoder.partOf(110*partBlock), "one that only foreign frames have")
 }
 
@@ -272,7 +275,7 @@ func TestSeekGapStats(t *testing.T) {
 
 	made, foreign := fixedStream(158, 2, 600, partBlock), fixedStream(159, 2, 110, partBlock)
 	file := slices.Concat(
-		fixedInfo(partBlock, 0), slices.Concat(made.frames[:300]...), foreign.from(100), make([]byte, 5000), made.from(330),
+		fixedInfo(partBlock, 0), made.part(0, 300), foreign.from(100), make([]byte, 5000), made.from(330),
 	)
 
 	decoder, err := Open(t.Context(), bytes.NewReader(file))
@@ -293,7 +296,7 @@ func TestSeekStartStats(t *testing.T) {
 	t.Parallel()
 
 	made := fixedStream(158, 2, 600, partBlock)
-	file := slices.Concat(fixedInfo(partBlock, 0), slices.Concat(made.frames[100:300]...), make([]byte, 5000), made.from(330))
+	file := slices.Concat(fixedInfo(partBlock, 0), made.part(100, 300), make([]byte, 5000), made.from(330))
 
 	decoder, err := Open(t.Context(), bytes.NewReader(file))
 	require.NoError(t, err)
@@ -363,11 +366,11 @@ func TestSeekOnlyForeign(t *testing.T) {
 		samples []int64
 	}{
 		"numbers that count samples": {
-			slices.Concat(info, slices.Concat(made.frames[300:400]...), slices.Concat(counted...), made.from(700)),
+			slices.Concat(info, made.part(300, 400), slices.Concat(counted...), made.from(700)),
 			[]int64{35205, 38405, 41605, 48005},
 		},
 		"a longer block before a gap": {
-			slices.Concat(info, slices.Concat(made.frames[:300]...), wide.from(300), made.from(330)),
+			slices.Concat(info, made.part(0, 300), wide.from(300), made.from(330)),
 			[]int64{24800, 24850, 24879},
 		},
 	} {

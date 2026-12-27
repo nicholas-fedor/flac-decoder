@@ -31,9 +31,9 @@ func (d *Decoder) find(ctx context.Context, sample int64) error {
 		return err
 	}
 
-	found.cut(d.limit)
+	found.cut()
 
-	d.parts = found.parts(d.limit, d.position.step)
+	d.parts = found.parts(d.position.scope)
 
 	_, err = d.locate(ctx, sample)
 
@@ -106,5 +106,5 @@ func (d *Decoder) odd() bool {
 	last := d.position.last
 	size := int64(last.BlockSize)
 
-	return size > 0 && size != unit(last, d.position.step) && d.past().offset < d.limit.offset
+	return size > 0 && size != d.position.step.unit(last) && d.past().offset < d.position.limit.offset
 }

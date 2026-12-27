@@ -209,7 +209,7 @@ func TestLenMarker(t *testing.T) {
 		"no frame after it":        {made, fixedStream(131, 2, 1, size), 1},
 		"blocks of another length": {made, fixedStream(132, 2, 900, 3*size), 2},
 	} {
-		lost := slices.Concat(test.other.frames[:test.lost]...)
+		lost := test.other.part(0, test.lost)
 		file := slices.Concat(fixedInfo(size, 0), test.first.from(0), fixedInfo(size, 900*size), make([]byte, len(lost)), test.other.from(test.lost))
 
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
@@ -247,7 +247,7 @@ func TestLenCopy(t *testing.T) {
 	for _, frames := range []int{20, 600} {
 		first, other := fixedStream(143, 2, frames, size), fixedStream(144, 2, frames, size)
 		half, whole := int64(frames/2*size), int64(frames*size)
-		part := slices.Concat(first.frames[:frames/2]...)
+		part := first.part(0, frames/2)
 		cut := append(slices.Clone(part[:len(part)-50]), make([]byte, 50)...)
 
 		for name, test := range map[string]struct {
@@ -287,7 +287,7 @@ func TestLenDoubtfulMarker(t *testing.T) {
 	const frames = 600
 
 	made, info := fixedStream(148, 2, frames, 80), fixedInfo(80, frames*80)
-	start, rest := slices.Concat(made.frames[:20]...), made.from(20)
+	start, rest := made.part(0, 20), made.from(20)
 
 	damaged := slices.Clone(info)
 	damaged[30] ^= 1
@@ -295,7 +295,7 @@ func TestLenDoubtfulMarker(t *testing.T) {
 	for name, file := range map[string][]byte{
 		"a damaged copy":            slices.Concat(info, start, damaged, rest),
 		"joined midway":             slices.Concat(start[len(made.frames[0]):], info, rest),
-		"joined midway, and a loss": slices.Concat(start[len(made.frames[0]):], info, made.from(23), slices.Concat(made.frames[100:200]...)),
+		"joined midway, and a loss": slices.Concat(start[len(made.frames[0]):], info, made.from(23), made.part(100, 200)),
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err, name)

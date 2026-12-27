@@ -46,11 +46,11 @@ func (d *Decoder) accept(header frame.Header) {
 		d.info = info
 	}
 
-	if info == d.info && d.position.restarts(header) {
+	if info == d.info && d.position.step.restarts(d.position.last, header) {
 		d.silenceRest()
 
 		// The index of the frame does not show that it comes after the limit, since it starts again in another stream.
-		if d.misses(header) || d.past().offset >= d.limit.offset {
+		if d.position.misses(header) || d.past().offset >= d.position.limit.offset {
 			d.position.restart(header)
 		} else {
 			d.position.goBack()
@@ -129,7 +129,7 @@ func (d *Decoder) advance(ctx context.Context, from int64) error {
 // Returns:
 //   - bool: whether it has.
 func (d *Decoder) atLimit() bool {
-	return d.position.next >= d.limit.sample && d.current+d.size >= d.limit.offset
+	return d.position.next >= d.position.limit.sample && d.current+d.size >= d.position.limit.offset
 }
 
 // charge counts the work on a frame that failed. When such frames have cost more than whole ones make up for, the
@@ -187,7 +187,7 @@ func (d *Decoder) decodeFrame(header frame.Header) error {
 	d.charge(header)
 
 	// A frame of another format is none of the stream's. Nor is one after the end that STREAMINFO confirms.
-	if infoOf(header) == d.info && !d.confirmed(d.position.next) {
+	if infoOf(header) == d.info && !d.position.confirmed(d.position.next) {
 		d.position.miss(header)
 	}
 
@@ -210,7 +210,7 @@ func (d *Decoder) finish(end error) {
 
 	// Foreign frames can bring a marker. It shows the end of the stream only when that is not at the length in
 	// STREAMINFO.
-	if errors.Is(end, errMarker) && d.total > 0 {
+	if errors.Is(end, errMarker) && d.position.total > 0 {
 		d.source.afterMarker = true
 
 		return
@@ -331,7 +331,7 @@ func (d *Decoder) nextHeader(ctx context.Context, until int64) (frame.Header, er
 // Returns:
 //   - bool: whether it has.
 func (d *Decoder) passed(sample int64) bool {
-	return d.atLimit() || d.position.next > sample && sample != d.limit.sample
+	return d.atLimit() || d.position.next > sample && sample != d.position.limit.sample
 }
 
 // readFrame decodes a frame into the block and checks it.

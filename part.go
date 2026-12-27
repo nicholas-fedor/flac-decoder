@@ -47,13 +47,17 @@ func (s *survey) hides(limit int64) bool {
 // parts returns the parts of the file. Those that are most likely the stream's own come first.
 //
 // Parameters:
-//   - limit: the end of the stream.
-//   - step: the number of samples that one step of a number stands for. The decoder counts every number up to the limit
-//     like this, whatever those of a stretch count.
+//   - stream: the scope of the stream, once its start and its end are final. The decoder counts every number in it like
+//     the first ones, whatever those of a stretch count.
 //
 // Returns:
-//   - []part: the parts, at least one. The first one starts with the first frame.
-func (s *survey) parts(limit place, step int) []part {
+//   - []part: the parts. The first one starts with the audio. An empty survey has none.
+func (s *survey) parts(stream scope) []part {
+	if len(s.stretches) == 0 {
+		return nil
+	}
+
+	limit, step := stream.limit, stream.found
 	first := s.stretches[0].first.counted(step)
 	order := s.rank(limit.offset, step)
 	parts := make([]part, 0, len(order)+1)
@@ -67,9 +71,7 @@ func (s *survey) parts(limit place, step int) []part {
 		// The limit also counts the silence for damaged frames after the last whole one.
 		high := limit
 		if each.until < limit.offset {
-			end := each.last.counted(step).sample + int64(each.last.header.BlockSize)
-
-			high = place{offset: each.until, sample: end, stream: 0}
+			high = place{offset: each.until, sample: step.after(each.last.header), stream: 0}
 		}
 
 		parts = append(parts, part{low: each.first.counted(step), high: high, before: before})
@@ -80,6 +82,9 @@ func (s *survey) parts(limit place, step int) []part {
 		parts = append(parts, part{low: first, high: limit, before: first})
 	}
 
+	// The audio can start before the first frame, with silence.
+	parts[0].low, parts[0].before = stream.start, stream.start
+
 	return parts
 }
 
@@ -88,11 +93,11 @@ func (s *survey) parts(limit place, step int) []part {
 //
 // Parameters:
 //   - limit: the offset where the stream ends.
-//   - step: the number of samples that one step of a number stands for in the stream.
+//   - step: what the numbers of the stream count.
 //
 // Returns:
 //   - []int: the indexes of the stretches.
-func (s *survey) rank(limit int64, step int) []int {
+func (s *survey) rank(limit int64, step numbering) []int {
 	count := sort.Search(len(s.stretches), func(at int) bool { return s.stretches[at].first.offset >= limit })
 	last, told := s.stretches[count-1].origin, s.stretches[:count]
 
@@ -145,20 +150,15 @@ func (s *survey) rank(limit int64, step int) []int {
 //   - part: the first part that can hold the sample. When there is none, it is the one with the next higher index, or
 //     the whole file for an index below that of the start of the audio.
 func (d *Decoder) partOf(sample int64) part {
-	chosen, next := part{low: d.audio, high: d.limit, before: d.audio}, int64(unknown)
+	chosen, next := d.position.whole(), int64(unknown)
 
-	for at, each := range d.parts {
-		// The audio can start before the first frame, with silence.
-		if at == 0 {
-			each.low, each.before = d.audio, d.audio
-		}
-
+	for _, each := range d.parts {
 		// The end of the stream belongs to the part before it.
-		if each.low.sample <= sample && (sample < each.high.sample || each.high == d.limit) {
+		if each.low.sample <= sample && (sample < each.high.sample || each.high == d.position.limit) {
 			return each
 		}
 
-		if d.audio.sample <= sample && sample < each.low.sample && each.low.sample < next {
+		if d.position.start.sample <= sample && sample < each.low.sample && each.low.sample < next {
 			chosen, next = each, each.low.sample
 		}
 	}

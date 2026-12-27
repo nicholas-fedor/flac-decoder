@@ -42,6 +42,17 @@ const (
 	maxComparisons = 120
 )
 
+// meets reports whether another stretch can have frames with the same numbers.
+//
+// Parameters:
+//   - other: the other stretch. Its numbers count the same.
+//
+// Returns:
+//   - bool: whether it can.
+func (s *stretch) meets(other *stretch) bool {
+	return s.first.sample < other.next && other.first.sample < s.next
+}
+
 // covered reports whether a comparison with an earlier stretch shows nothing new. Another stretch of the same origin
 // then has all the numbers that the two share.
 //

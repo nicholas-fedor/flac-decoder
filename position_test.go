@@ -82,7 +82,7 @@ func TestPosition(t *testing.T) {
 
 			for _, want := range tt.frames {
 				header := numbered(want.number, want.blockSize, tt.variable)
-				if place.restarts(header) {
+				if place.step.restarts(place.last, header) {
 					place.restart(header)
 				}
 
@@ -151,29 +151,6 @@ func TestPassBroken(t *testing.T) {
 	place.moveTo(0)
 	place.restart(numbered(0, 80, false))
 	assert.True(t, place.broken)
-}
-
-// TestBound checks that a block has only the samples of its own number when the numbers count frames, and all of its
-// samples when they count samples.
-func TestBound(t *testing.T) {
-	t.Parallel()
-
-	for name, tt := range map[string]struct {
-		step     int
-		size     int
-		variable bool
-		want     int64
-	}{
-		"a block as long as the step": {80, 80, false, 480},
-		"a longer block":              {80, 160, false, 480},
-		"a shorter block":             {80, 20, false, 420},
-		"unmarked sample numbers":     {1, 160, false, 165},
-		"marked sample numbers":       {80, 160, true, 165},
-	} {
-		place := position{step: tt.step}
-
-		assert.Equal(t, tt.want, place.bound(numbered(5, tt.size, tt.variable)), name)
-	}
 }
 
 // TestMaxSilence checks which of the two limits of a silence holds, and which block size counts.
@@ -302,7 +279,7 @@ func TestReadCutRepeat(t *testing.T) {
 	const size = 80
 
 	made := fixedStream(193, 2, 60, size)
-	file := slices.Concat(fixedInfo(size, 100*size), slices.Concat(made.frames[:30]...), made.from(20))
+	file := slices.Concat(fixedInfo(size, 100*size), made.part(0, 30), made.from(20))
 
 	decoder, err := Open(t.Context(), bytes.NewReader(file))
 	require.NoError(t, err)
@@ -355,7 +332,7 @@ func TestSeekReplay(t *testing.T) {
 	}
 
 	for name, file := range map[string][]byte{
-		"native":                  slices.Concat(fixedInfo(80, 0), slices.Concat(marked.frames[:5]...), fixedInfo(80, 900), slices.Concat(unmarked.frames[1:10]...)),
+		"native":                  slices.Concat(fixedInfo(80, 0), marked.part(0, 5), fixedInfo(80, 900), unmarked.part(1, 10)),
 		"ogg":                     ogg(fixedInfo(80, 0), marked.frames[:3], unmarked.frames[1:10]...),
 		"ogg with a single frame": ogg(streamInfo(44100, 2, 16), single.frames, short.frames[1:]...),
 	} {

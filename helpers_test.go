@@ -7,8 +7,6 @@ import (
 	"bytes"
 	"context"
 	"math/rand/v2"
-	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -220,7 +218,12 @@ func (m *madeStream) add(part audio, frame []byte) {
 
 // from returns the bytes from a frame onward.
 func (m *madeStream) from(index int) []byte {
-	return slices.Concat(m.frames[index:]...)
+	return m.part(index, len(m.frames))
+}
+
+// part returns the bytes of the frames from one index up to another.
+func (m *madeStream) part(from, to int) []byte {
+	return slices.Concat(m.frames[from:to]...)
 }
 
 // fixedStream returns a stream of 16-bit noise in frames of the same size.
@@ -271,28 +274,6 @@ func fixedInfo(blockSize uint16, samples uint64, more ...flactest.Block) []byte 
 	}.Bytes()}
 
 	return flactest.Stream(append([]flactest.Block{info}, more...)...)
-}
-
-// fixtures returns the contents of every audio file in testdata.
-func fixtures(f *testing.F) [][]byte {
-	f.Helper()
-
-	var files [][]byte
-
-	for _, pattern := range []string{"testdata/*.flac", "testdata/*.oga"} {
-		names, err := filepath.Glob(pattern)
-		require.NoError(f, err)
-		require.NotEmpty(f, names)
-
-		for _, name := range names {
-			data, err := os.ReadFile(name)
-			require.NoError(f, err)
-
-			files = append(files, data)
-		}
-	}
-
-	return files
 }
 
 // decodeGroups decodes at most limit groups, one at a time.

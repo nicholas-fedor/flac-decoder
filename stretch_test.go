@@ -21,14 +21,14 @@ const frameBytes = 100
 //
 // Parameters:
 //   - offset: where the first one starts.
-//   - step: what one step of their numbers stands for.
+//   - step: what their numbers count.
 //   - headers: their headers.
 //
 // Returns:
 //   - stretch: the stretch.
-func rowOf(offset int64, step int, headers ...frame.Header) stretch {
+func rowOf(offset int64, step numbering, headers ...frame.Header) stretch {
 	row := stretch{step: step}
-	row.first = mark{offset: offset, sample: headers[0].FirstSample(step), stream: offset, header: headers[0]}
+	row.first = mark{offset: offset, sample: headers[0].FirstSample(int(step)), stream: offset, header: headers[0]}
 
 	for at, header := range headers {
 		from := offset + int64(at)*frameBytes
@@ -66,8 +66,8 @@ func TestStretchCount(t *testing.T) {
 
 	for name, test := range map[string]struct {
 		first, next frame.Header
-		step        int
-		want        int
+		step        numbering
+		want        numbering
 	}{
 		"frames, as before":            {numbered(5, 80, false), numbered(6, 80, false), 80, 80},
 		"frames in the first blocks":   {numbered(5, 80, false), numbered(6, 80, false), 160, 160},
@@ -80,7 +80,7 @@ func TestStretchCount(t *testing.T) {
 		row.count(test.next)
 
 		assert.Equal(t, test.want, row.step, name)
-		assert.Equal(t, test.first.FirstSample(test.want), row.first.sample, name)
+		assert.Equal(t, test.first.FirstSample(int(test.want)), row.first.sample, name)
 		assert.Equal(t, row.first.sample, row.last.sample, name)
 	}
 
@@ -88,7 +88,7 @@ func TestStretchCount(t *testing.T) {
 	row := rowOf(0, 80, numbered(5, 80, false), numbered(84, 80, false))
 	row.count(numbered(85, 80, false))
 
-	assert.Equal(t, 80, row.step)
+	assert.Equal(t, numbering(80), row.step)
 	assert.Equal(t, int64(84), row.last.header.Number)
 }
 
@@ -170,26 +170,6 @@ func TestStretchLeads(t *testing.T) {
 	}
 }
 
-// TestStretchMeets checks when the frames of two stretches need a look.
-func TestStretchMeets(t *testing.T) {
-	t.Parallel()
-
-	row := rowOf(0, 80, numbered(5, 80, false), numbered(6, 80, false))
-
-	for name, test := range map[string]struct {
-		other stretch
-		want  bool
-	}{
-		"the frame before": {rowOf(0, 80, numbered(4, 80, false)), false},
-		"the first":        {rowOf(0, 80, numbered(5, 80, false)), true},
-		"the last":         {rowOf(0, 80, numbered(6, 80, false)), true},
-		"the frame after":  {rowOf(0, 80, numbered(7, 80, false)), false},
-	} {
-		assert.Equal(t, test.want, row.meets(&test.other), name)
-		assert.Equal(t, test.want, test.other.meets(&row), name)
-	}
-}
-
 // TestStretchShare checks how many bytes some samples of a stretch take up, whatever the sizes of its blocks.
 func TestStretchShare(t *testing.T) {
 	t.Parallel()
@@ -216,7 +196,7 @@ func TestStretches(t *testing.T) {
 	const size = 80
 
 	made := fixedStream(181, 2, 60, size)
-	part := func(from, to int) []byte { return slices.Concat(made.frames[from:to]...) }
+	part := made.part
 
 	// lost returns a frame of which nothing is left, and the damaged one after it.
 	lost := func(at int) []byte { return append(make([]byte, len(made.frames[at])), damaged(made.frames[at+1])...) }
@@ -229,7 +209,7 @@ func TestStretches(t *testing.T) {
 	decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(size, 0), audio...)))
 	require.NoError(t, err)
 
-	decoder.limit = place{offset: unknown, sample: unknown}
+	decoder.position.limit = place{offset: unknown, sample: unknown}
 
 	found, err := decoder.stretches(t.Context())
 	require.NoError(t, err)
@@ -276,14 +256,14 @@ func TestInspectCrowded(t *testing.T) {
 		found, err := decoder.inspect(t.Context())
 		require.NoError(t, err, name)
 
-		found.cut(decoder.limit)
+		found.cut()
 
 		last := found.stretches[len(found.stretches)-1]
 
 		assert.Len(t, found.stretches, test.stretches, name)
 		assert.Equal(t, test.compared, found.compared, name)
 		assert.Equal(t, test.crowded, found.crowded, name)
-		assert.Equal(t, decoder.limit.sample, last.next, name)
+		assert.Equal(t, decoder.position.limit.sample, last.next, name)
 	}
 }
 

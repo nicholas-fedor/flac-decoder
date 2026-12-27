@@ -26,9 +26,9 @@ type stretch struct {
 	next int64
 	// until is an offset after the last frame, up to which no other whole frame starts.
 	until int64
-	// step is the number of samples that one step of a number stands for. Numbers that count frames count in the
-	// blocks of the stream that the file starts with, whatever size their own have.
-	step int
+	// step is what the numbers count. Those that count frames count in the blocks of the stream that the file starts
+	// with, whatever size their own have.
+	step numbering
 	// origin is the index of the origin of the frames.
 	origin int
 	// foreign reports whether one of the frames differs from the one that the stream has in its place.
@@ -56,7 +56,7 @@ const (
 //   - next: the frame. The stretch takes its index from its number.
 func (s *stretch) add(next mark) {
 	s.before, s.last = s.last.place, mark{place: next.counted(s.step), header: next.header}
-	s.next = s.last.sample + unit(next.header, s.step)
+	s.next = s.last.sample + s.step.unit(next.header)
 	s.end, s.until = s.last.place, next.offset+1
 
 	s.end.sample += int64(next.header.BlockSize)
@@ -83,12 +83,12 @@ func (s *stretch) count(header frame.Header) {
 	case ahead == int64(size):
 		s.step = 1
 	case ahead == 1 && s.step == 1:
-		s.step = size
+		s.step = numbering(size)
 	default:
 		return
 	}
 
-	s.first.sample = s.first.header.FirstSample(s.step)
+	s.first.place = s.first.counted(s.step)
 
 	s.add(s.first)
 }
@@ -105,7 +105,7 @@ func (s *stretch) count(header frame.Header) {
 func (s *stretch) fits(header frame.Header) bool {
 	size := s.last.header.BlockSize
 
-	return !countsFrames(s.last.header, s.step) || size == s.first.header.BlockSize && header.BlockSize <= size
+	return !s.step.countsFrames(s.last.header) || size == s.first.header.BlockSize && header.BlockSize <= size
 }
 
 // goesOn reports whether a header is the next one of the stretch.
@@ -116,7 +116,7 @@ func (s *stretch) fits(header frame.Header) bool {
 // Returns:
 //   - bool: whether it is.
 func (s *stretch) goesOn(header frame.Header) bool {
-	return header.Variable == s.last.header.Variable && header.FirstSample(s.step) == s.next && s.fits(header)
+	return header.Variable == s.last.header.Variable && header.FirstSample(int(s.step)) == s.next && s.fits(header)
 }
 
 // leads reports whether another stretch can go on where this one ends.
@@ -139,7 +139,7 @@ func (s *stretch) leads(next *stretch, lost int64) bool {
 	}
 
 	// No frame comes after a shorter block.
-	if countsFrames(header, s.step) && header.BlockSize < s.first.header.BlockSize && next.last != next.first {
+	if s.step.countsFrames(header) && header.BlockSize < s.first.header.BlockSize && next.last != next.first {
 		return false
 	}
 
@@ -150,18 +150,18 @@ func (s *stretch) leads(next *stretch, lost int64) bool {
 		size = min(size, next.size())
 	}
 
-	return accounts(lost, missing/unit(s.last.header, s.step), size)
+	return accounts(lost, missing/s.step.unit(s.last.header), size)
 }
 
-// meets reports whether another stretch can have frames with the same numbers.
-//
-// Parameters:
-//   - other: the other stretch. Its numbers count the same.
+// scope returns the part of the file that the stretch takes up. It says nothing of the length of the stream.
 //
 // Returns:
-//   - bool: whether it can.
-func (s *stretch) meets(other *stretch) bool {
-	return s.first.sample < other.next && other.first.sample < s.next
+//   - scope: the part, with what the numbers in it count.
+func (s *stretch) scope() scope {
+	return scope{
+		start: s.first.place, limit: place{offset: s.last.offset + 1, sample: s.next, stream: 0}, total: 0,
+		found: s.step, proven: true, surveyed: false,
+	}
 }
 
 // share returns how many bytes the samples between two indexes take up.
@@ -183,7 +183,7 @@ func (s *stretch) share(from, to int64) int64 {
 // Returns:
 //   - int64: the mean size of the frames before the last one, or the size of the only one.
 func (s *stretch) size() int64 {
-	frames := (s.last.sample - s.first.sample) / unit(s.last.header, s.step)
+	frames := (s.last.sample - s.first.sample) / s.step.unit(s.last.header)
 	if frames == 0 {
 		return s.bytes()
 	}
@@ -219,14 +219,14 @@ func (s *stretch) yield(next *stretch) {
 // begin returns the stretch that starts with the frame decoded last.
 //
 // Parameters:
-//   - step: the number of samples that one step of its number stands for, unless the frame after it shows another one.
+//   - step: what its number counts, unless the frame after it shows something else.
 //
 // Returns:
 //   - stretch: a stretch of that frame alone. When the stream has ended, it only starts at the limit.
-func (d *Decoder) begin(step int) stretch {
+func (d *Decoder) begin(step numbering) stretch {
 	var next stretch
 
-	next.first.place = d.limit
+	next.first.place = d.position.limit
 
 	if d.end == nil {
 		next.step = step
@@ -257,13 +257,13 @@ func (d *Decoder) bound(row, next *stretch) error {
 		// Only a decode of the last frame would show where it ends.
 		row.end.offset = min(row.last.offset+row.size(), row.until)
 		row.end.stream = min(row.last.stream+row.size(), next.first.stream)
-	case d.current <= row.last.offset && d.confirmed(d.limit.sample):
+	case d.current <= row.last.offset && d.position.complete():
 		// The silence for damaged frames can take the stream to the length in STREAMINFO. A frame of another format
 		// ends the stream before the limit, and the decoder then stands after that frame.
-		row.end = d.limit
+		row.end = d.position.limit
 
 		// The search can have gone past the limit.
-		row.end.stream, err = d.source.streamAt(d.limit.offset, row.last.place)
+		row.end.stream, err = d.source.streamAt(d.position.limit.offset, row.last.place)
 	default:
 	}
 
@@ -279,7 +279,7 @@ func (d *Decoder) bound(row, next *stretch) error {
 // Returns:
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) extend(ctx context.Context, row *stretch) error {
-	header, err := d.nextHeader(ctx, d.limit.offset)
+	header, err := d.nextHeader(ctx, d.position.limit.offset)
 	if err == nil {
 		row.count(header)
 	}
@@ -292,7 +292,7 @@ func (d *Decoder) extend(ctx context.Context, row *stretch) error {
 
 		d.source.pass(1)
 
-		header, err = d.nextHeader(ctx, d.limit.offset)
+		header, err = d.nextHeader(ctx, d.position.limit.offset)
 	}
 
 	// Without a header, no whole frame is left either.
@@ -315,7 +315,7 @@ func (d *Decoder) extend(ctx context.Context, row *stretch) error {
 func (d *Decoder) proceed(ctx context.Context, row *stretch) error {
 	d.position.standAfter(row.last.header, row.step)
 
-	err := d.nextFrame(ctx, d.limit.offset)
+	err := d.nextFrame(ctx, d.position.limit.offset)
 	if err != nil || len(d.block.channels) > 0 {
 		return err
 	}
@@ -325,7 +325,7 @@ func (d *Decoder) proceed(ctx context.Context, row *stretch) error {
 	row.marked = d.source.afterMarker
 
 	// The decoder has stayed before a marker or a frame whose number goes down.
-	return d.nextFrame(ctx, d.limit.offset)
+	return d.nextFrame(ctx, d.position.limit.offset)
 }
 
 // stretches goes through the headers of all frames up to the limit, or up to the start of another stream.
@@ -342,14 +342,13 @@ func (d *Decoder) proceed(ctx context.Context, row *stretch) error {
 func (d *Decoder) stretches(ctx context.Context) (survey, error) {
 	d.moveTo(place{offset: d.first, sample: unknown, stream: 0})
 
-	err := d.nextFrame(ctx, d.limit.offset)
+	err := d.nextFrame(ctx, d.position.limit.offset)
 
 	// Foreign frames can have blocks of another size, so the numbers go on counting what they do here.
 	step := d.position.step
 	row := d.begin(step)
 	found := survey{
-		stretches: []stretch{row}, origins: nil,
-		total: d.total, traced: 0, start: d.audio.sample, compared: 0, crowded: false,
+		stretches: []stretch{row}, origins: nil, within: d.position.scope, traced: 0, compared: 0, crowded: false,
 	}
 
 	if err != nil {

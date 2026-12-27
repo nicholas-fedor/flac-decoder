@@ -90,3 +90,23 @@ func TestSurveyUnite(t *testing.T) {
 		}
 	}
 }
+
+// TestStretchMeets checks when the frames of two stretches need a look.
+func TestStretchMeets(t *testing.T) {
+	t.Parallel()
+
+	row := rowOf(0, 80, numbered(5, 80, false), numbered(6, 80, false))
+
+	for name, test := range map[string]struct {
+		other stretch
+		want  bool
+	}{
+		"the frame before": {rowOf(0, 80, numbered(4, 80, false)), false},
+		"the first":        {rowOf(0, 80, numbered(5, 80, false)), true},
+		"the last":         {rowOf(0, 80, numbered(6, 80, false)), true},
+		"the frame after":  {rowOf(0, 80, numbered(7, 80, false)), false},
+	} {
+		assert.Equal(t, test.want, row.meets(&test.other), name)
+		assert.Equal(t, test.want, test.other.meets(&row), name)
+	}
+}

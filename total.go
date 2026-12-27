@@ -6,8 +6,6 @@ package flac
 import (
 	"context"
 	"slices"
-
-	"github.com/nicholas-fedor/flac-decoder/frame"
 )
 
 // outweigh is how many times the bytes of foreign frames those of a stream have to take to tell the two apart. Foreign
@@ -55,7 +53,7 @@ func (s *survey) completed() *stretch {
 func (s *survey) completes(row, next *stretch) bool {
 	goesOn := next != nil && next.first.sample == row.next && !row.marked
 
-	return row.end.sample == s.total && row.step == s.stretches[0].step && !goesOn
+	return s.within.confirmed(row.end.sample) && row.step == s.stretches[0].step && !goesOn
 }
 
 // exceeds reports whether a stretch goes past the length in STREAMINFO although the stream itself has not reached it.
@@ -69,7 +67,7 @@ func (s *survey) completes(row, next *stretch) bool {
 // Returns:
 //   - bool: whether it does.
 func (s *survey) exceeds(at int) bool {
-	if s.stretches[s.origins[0].top].end.sample >= s.total || s.stretches[at].end.sample <= s.total {
+	if s.stretches[s.origins[0].top].end.sample >= s.within.total || s.stretches[at].end.sample <= s.within.total {
 		return false
 	}
 
@@ -128,7 +126,7 @@ func (s *survey) follows(at int) bool {
 // Returns:
 //   - bool: whether none has. It is false when that length is unknown.
 func (s *survey) lacks(count int, sample int64) bool {
-	return needs(s.total, s.start, s.stretches[0].first.sample, sample) &&
+	return s.within.needs(s.stretches[0].first.place, sample) &&
 		!slices.ContainsFunc(s.stretches[:count], func(each stretch) bool {
 			return each.first.sample <= sample && sample < each.next
 		})
@@ -138,18 +136,17 @@ func (s *survey) lacks(count int, sample int64) bool {
 // those that are not told apart.
 //
 // Parameters:
-//   - limit: the end of the last frame that the survey has gone through.
 //   - end: where the stream seems to end after the first look.
 //
 // Returns:
-//   - place: the second one when it is at the length in STREAMINFO and frames before it are not told apart. Otherwise
-//     it is the first one.
-func (s *survey) latest(limit, end place) place {
-	if s.hides(end.offset) && end.sample == s.total {
+//   - place: that one when it is at the length in STREAMINFO and frames before it are not told apart. Otherwise it is
+//     the end of the last frame that the survey has gone through.
+func (s *survey) latest(end place) place {
+	if s.hides(end.offset) && s.within.confirmed(end.sample) {
 		return end
 	}
 
-	return limit
+	return s.within.limit
 }
 
 // outweighs reports whether the origin of a stretch takes so many bytes that the frames in its place from those before
@@ -206,7 +203,7 @@ func (s *survey) recovers(at int) bool {
 
 	row := &s.stretches[at]
 	start := s.stretches[s.origins[row.origin].first].first.sample
-	past := s.stretches[s.origins[0].top].end.sample > s.total && half*start >= s.total
+	past := s.stretches[s.origins[0].top].end.sample > s.within.total && half*start >= s.within.total
 
 	return past || s.lacks(at, row.first.sample) || s.outweighs(at)
 }
@@ -255,19 +252,6 @@ func (d *Decoder) arrives(found *survey, next *stretch) bool {
 	return found.completes(last, next) && !found.lacks(count, next.first.sample) && d.divides(last.last, next.first)
 }
 
-// confirmed reports whether the length in STREAMINFO ends at a sample.
-//
-// A length of 0 is an unknown one.
-//
-// Parameters:
-//   - end: the index of the first sample after the end.
-//
-// Returns:
-//   - bool: whether it does.
-func (d *Decoder) confirmed(end int64) bool {
-	return end > 0 && end == d.total
-}
-
 // ends reports whether the stream ends before a stretch.
 //
 // Parameters:
@@ -287,7 +271,7 @@ func (d *Decoder) ends(ctx context.Context, found *survey, next *stretch) (bool,
 	)
 
 	switch {
-	case found.total == 0 && d.renews(last.last, next.first) && !d.source.work.spent():
+	case d.renews(last.last, next.first) && !d.source.work.spent():
 		// The rest of the file belongs to other streams then, so its headers do not matter.
 		over, err = d.begins(ctx, &found.stretches[0], next.first)
 	case d.arrives(found, next):
@@ -304,37 +288,5 @@ func (d *Decoder) ends(ctx context.Context, found *survey, next *stretch) (bool,
 
 	d.moveTo(next.first.place)
 
-	return false, d.nextFrame(ctx, d.limit.offset)
-}
-
-// misses reports whether a frame before the limit can start another stream that Open has not found.
-//
-// Open can miss one, unless the length in STREAMINFO ends at the limit or the headers of all frames have shown the end.
-// The number 0 still shows it, but proves nothing while Open looks for the limit.
-//
-// Parameters:
-//   - header: the frame's header. Its number is not above that of the frame before it.
-//
-// Returns:
-//   - bool: whether it can.
-func (d *Decoder) misses(header frame.Header) bool {
-	return header.Number == 0 && d.position.found > 0 && !d.surveyed && !d.confirmed(d.limit.sample)
-}
-
-// needs reports whether a stream can only reach the length in STREAMINFO with a frame at a sample.
-//
-// Silence stands for the frames that are missing between the start of the audio and the first one.
-//
-// Parameters:
-//   - total: that length.
-//   - start: the index of the first sample of the audio.
-//   - first: the index of the first sample of the first frame.
-//   - sample: the index of the sample.
-//
-// Returns:
-//   - bool: whether it does. It is false when that length is unknown.
-func needs(total, start, first, sample int64) bool {
-	silent := start <= sample && sample < first
-
-	return sample < total && !silent
+	return false, d.nextFrame(ctx, d.position.limit.offset)
 }

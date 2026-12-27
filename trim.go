@@ -5,8 +5,8 @@ package flac
 
 import "context"
 
-// close moves the limit to the end of the stream that a survey shows, and keeps the parts of the file up to there. The
-// decoder then stands at the start of the audio.
+// close moves the limit to the end of the stream that a survey shows. The decoder then stands at the start of the
+// audio.
 //
 // Parameters:
 //   - ctx: cancels the search for the last whole frame.
@@ -19,12 +19,12 @@ func (d *Decoder) close(ctx context.Context, found *survey) error {
 
 	// A stretch that goes up to the limit can hold frames that are not told apart. Only the stretch knows its offset in
 	// the FLAC stream.
-	if row.end.offset != d.limit.offset || row.end.sample != d.limit.sample {
+	if row.end.offset != d.position.limit.offset || row.end.sample != d.position.limit.sample {
 		var end place
 
-		limit, before := d.limit, d.position
+		before := d.position
 
-		err := d.enter(ctx, &row, row.last.sample)
+		err := d.enter(ctx, row.scope(), row.last.sample)
 
 		for err == nil && d.end == nil {
 			end.offset = d.past().offset
@@ -35,19 +35,17 @@ func (d *Decoder) close(ctx context.Context, found *survey) error {
 		// The silence for damaged frames after the last whole one belongs to the stream.
 		end.sample = d.position.next
 
-		d.leave(limit, before)
+		d.leave(before)
 
 		if err != nil {
 			return err
 		}
 
 		// The limit also counts the silence for damaged frames that start after it.
-		if end.offset != limit.offset {
-			d.limit = end
+		if end.offset != before.limit.offset {
+			d.position.limit, found.within.limit = end, end
 		}
 	}
-
-	d.parts = found.parts(d.limit, d.position.step)
 
 	return nil
 }
@@ -62,7 +60,7 @@ func (d *Decoder) close(ctx context.Context, found *survey) error {
 //   - survey: what the headers show.
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) inspect(ctx context.Context) (survey, error) {
-	defer d.leave(d.limit, d.position)
+	defer d.leave(d.position)
 
 	d.source.work.allow(d.source.input.size)
 
@@ -88,43 +86,49 @@ func (d *Decoder) inspect(ctx context.Context) (survey, error) {
 //   - last: where the last frame of the file starts.
 //
 // Returns:
+//   - survey: what every header shows, or an empty survey when nothing needed them all.
 //   - error: a read or seek error, or the context's error.
-func (d *Decoder) trim(ctx context.Context, first mark, last int64) error {
+func (d *Decoder) trim(ctx context.Context, first mark, last int64) (survey, error) {
+	var found survey
+
 	end, certain, err := d.look(ctx, first, last)
-	if err != nil || certain || d.limit.offset <= first.offset {
+	if err != nil || certain || d.position.limit.offset <= first.offset {
 		// The first frame can go on in a page of another stream, which the search leaves out. No frame is left then.
-		return err
+		return found, err
 	}
 
 	// All headers together show whether a marker starts another stream. A few of them do not when the file ends at
 	// the length in STREAMINFO.
-	if d.total > 0 {
+	if d.position.total > 0 {
 		d.source.markers = d.first
 	}
 
-	found, err := d.inspect(ctx)
+	found, err = d.inspect(ctx)
 	if err != nil {
-		return err
+		return found, err
 	}
 
-	if d.total == 0 {
-		return d.separate(ctx, &found)
+	if d.position.total > 0 {
+		found.within.limit = found.latest(end)
+		d.position.limit = found.within.limit
+
+		found.cut()
+
+		if found.completed() != nil {
+			err = d.close(ctx, &found)
+
+			return found, err
+		}
+
+		d.position.total = 0
+
+		// The search starts again without that length when the headers do not tell all frames apart.
+		if found.crowded {
+			return d.trim(ctx, first, last)
+		}
 	}
 
-	d.limit = found.latest(d.limit, end)
+	err = d.separate(ctx, &found)
 
-	found.cut(d.limit)
-
-	if found.completed() != nil {
-		return d.close(ctx, &found)
-	}
-
-	d.total = 0
-
-	// The search starts again without that length when the headers do not tell all frames apart.
-	if found.crowded {
-		return d.trim(ctx, first, last)
-	}
-
-	return d.separate(ctx, &found)
+	return found, err
 }

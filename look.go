@@ -167,8 +167,8 @@ func (d *Decoder) further(low mark, next int64, within span) int64 {
 	}
 
 	near, samples := low.offset-within.first.offset, low.sample-within.first.sample
-	if !d.confirmed(d.limit.sample) {
-		near, samples = min(near, within.last-low.offset), min(samples, d.limit.sample-low.sample)
+	if !d.position.complete() {
+		near, samples = min(near, within.last-low.offset), min(samples, d.position.limit.sample-low.sample)
 	}
 
 	if near <= walkSize || d.brief(samples, low.header.BlockSize) {
@@ -219,8 +219,8 @@ func (d *Decoder) brief(samples int64, size int) bool {
 //     also false where the numbers have gone past those at the end of the part. A jump over that place then leads to a
 //     lower one.
 func (d *Decoder) hasty(low, found mark, within span) bool {
-	left := d.limit.sample - found.sample
-	if d.source.pages == nil || d.confirmed(d.limit.sample) || left <= 0 {
+	left := d.position.limit.sample - found.sample
+	if d.source.pages == nil || d.position.complete() || left <= 0 {
 		return false
 	}
 
@@ -240,7 +240,7 @@ func (d *Decoder) hasty(low, found mark, within span) bool {
 		return false
 	}
 
-	return sparse*density < max(low.density(within.first), d.limit.density(found.place))
+	return sparse*density < max(low.density(within.first), d.position.limit.density(found.place))
 }
 
 // look looks at a few frames for the end of the stream.
@@ -287,10 +287,10 @@ func (d *Decoder) look(ctx context.Context, first mark, last int64) (place, bool
 			return end, false, err
 		}
 
-		d.limit, last = end, low.offset
+		d.position.limit, last = end, low.offset
 
 		// No repeat comes before an end that the length in STREAMINFO confirms.
-		if d.confirmed(end.sample) {
+		if d.position.complete() {
 			return end, true, nil
 		}
 	}
@@ -312,7 +312,7 @@ func (d *Decoder) look(ctx context.Context, first mark, last int64) (place, bool
 //   - bool: whether it is. Otherwise only a look at every header can tell.
 //   - error: a read or seek error.
 func (d *Decoder) concludes(first mark, last int64) (bool, error) {
-	if d.total == 0 || d.limit.sample <= d.total {
+	if d.position.total == 0 || d.position.limit.sample <= d.position.total {
 		return true, nil
 	}
 
@@ -326,7 +326,7 @@ func (d *Decoder) concludes(first mark, last int64) (bool, error) {
 		return false, err
 	}
 
-	d.total = 0
+	d.position.total = 0
 
 	return true, nil
 }

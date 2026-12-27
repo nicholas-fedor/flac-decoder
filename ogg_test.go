@@ -41,7 +41,7 @@ func TestOgg(t *testing.T) {
 
 	made := fixedStream(200, 2, 60, seekBlock)
 	head := seekTable(flactest.SeekPoint{
-		Sample: 30 * seekBlock, Offset: uint64(len(slices.Concat(made.frames[:30]...))), BlockSize: seekBlock,
+		Sample: 30 * seekBlock, Offset: uint64(len(made.part(0, 30))), BlockSize: seekBlock,
 	})
 	native := openBoth(t, append(slices.Clone(head), made.from(0)...))
 	want := []outcome{play(t, native[0]), play(t, native[1])}

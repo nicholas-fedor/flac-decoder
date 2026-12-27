@@ -66,7 +66,7 @@ func TestSeek(t *testing.T) {
 		"variable block size":    append(streamInfo(44100, 2, 16), variableStream(true).from(0)...),
 		"old variable":           append(streamInfo(44100, 2, 16), variableStream(false).from(0)...),
 		"damaged frames":         append(slices.Clone(info), slices.Concat(harmed...)...),
-		"long gap":               slices.Concat(info, slices.Concat(made.frames[:100]...), made.from(180)),
+		"long gap":               slices.Concat(info, made.part(0, 100), made.from(180)),
 		"joined midway":          made.from(60),
 		"junk":                   slices.Concat(made.from(0)[:200000], junk, made.from(0)[200000:], junk),
 		"one frame":              made.frames[0],

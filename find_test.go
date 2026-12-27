@@ -132,7 +132,7 @@ func TestSeekAfterRepeat(t *testing.T) {
 	const size = 500
 
 	made := fixedStream(49, 2, 20, size)
-	file := slices.Concat(slices.Concat(made.frames[:10]...), slices.Concat(made.frames[2:4]...), made.from(10))
+	file := slices.Concat(made.part(0, 10), made.part(2, 4), made.from(10))
 
 	decoder, err := Open(t.Context(), bytes.NewReader(file))
 	require.NoError(t, err)
@@ -291,8 +291,8 @@ func TestSeekPastGap(t *testing.T) {
 	made := fixedStream(163, 2, 3000, partBlock)
 
 	for name, start := range map[string][]byte{
-		"a gap":    slices.Concat(slices.Concat(made.frames[:900]...), made.from(1000)),
-		"a repeat": slices.Concat(slices.Concat(made.frames[:900]...), made.from(880)),
+		"a gap":    slices.Concat(made.part(0, 900), made.from(1000)),
+		"a repeat": slices.Concat(made.part(0, 900), made.from(880)),
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(append(fixedInfo(partBlock, 0), start...)))
 		require.NoError(t, err)
@@ -330,20 +330,20 @@ func TestSeekWhole(t *testing.T) {
 		}
 	}
 
-	info, mono := fixedInfo(partBlock, 0), slices.Concat(fixedStream(166, 1, 610, partBlock).frames[600:]...)
+	info, mono := fixedInfo(partBlock, 0), fixedStream(166, 1, 610, partBlock).from(600)
 
 	for name, file := range map[string][]byte{
 		"whole":                       append(slices.Clone(info), made.from(0)...),
 		"damaged":                     append(slices.Clone(info), slices.Concat(harmed...)...),
 		"damaged where it is quiet":   append(slices.Clone(info), slices.Concat(quiet...)...),
 		"a short last one":            slices.Concat(info, made.from(0), noise(161, 2, 30, 16).frame(1200)),
-		"one frame lacking":           slices.Concat(info, slices.Concat(made.frames[:600]...), made.from(601)),
+		"one frame lacking":           slices.Concat(info, made.part(0, 600), made.from(601)),
 		"variable":                    append(streamInfo(44100, 2, 16), variableStream(true).from(0)...),
 		"variable, wrongly described": append(slices.Clone(info), variableStream(true).from(0)...),
 		"old variable":                append(streamInfo(44100, 2, 16), variableStream(false).from(0)...),
 		"joined midway":               made.from(300),
 		"another stream":              slices.Concat(info, made.from(0), info, fixedStream(162, 2, 1200, partBlock).from(0)),
-		"another format inside":       slices.Concat(info, slices.Concat(made.frames[:600]...), mono, made.from(610)),
+		"another format inside":       slices.Concat(info, made.part(0, 600), mono, made.from(610)),
 	} {
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err)

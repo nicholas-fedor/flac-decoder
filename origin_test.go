@@ -169,8 +169,7 @@ func TestLenForeignBlocks(t *testing.T) {
 		foreign := fixedStream(161, 2, 300, block)
 
 		for _, place := range []struct{ at, from, count int }{{50, 20, 10}, {560, 20, 10}, {300, 200, 10}, {300, 250, 50}} {
-			run := foreign.frames[place.from : place.from+place.count]
-			audio := slices.Concat(fixedInfo(size, 0), slices.Concat(made.frames[:place.at]...), slices.Concat(run...))
+			audio := slices.Concat(fixedInfo(size, 0), made.part(0, place.at), foreign.part(place.from, place.from+place.count))
 
 			decoder, err := Open(t.Context(), bytes.NewReader(append(audio, made.from(place.at+place.count)...)))
 			require.NoError(t, err)
@@ -329,12 +328,12 @@ func TestSurveyCut(t *testing.T) {
 		"past the length":             {60, 60, false, true},
 	} {
 		found := surveyOf([]int{0, 1}, [2]int64{0, 50}, [2]int64{40, 100})
-		found.total, found.origins[1].foreign = test.total*partBlock, test.foreign
+		found.within.total, found.origins[1].foreign = test.total*partBlock, test.foreign
 
 		limit, last := place{offset: 900 * frameBytes, sample: test.limit * partBlock, stream: 900 * frameBytes}, &found.stretches[1]
 
-		found.crowded = true
-		found.cut(limit)
+		found.crowded, found.within.limit = true, limit
+		found.cut()
 
 		// The stream itself goes on after foreign frames and those past the length.
 		assert.Equal(t, test.moved, last.end == limit, name)
@@ -344,13 +343,15 @@ func TestSurveyCut(t *testing.T) {
 	// The last block can be shorter than its number counts.
 	found, limit := surveyOf([]int{0}, [2]int64{0, 50}), place{offset: 60 * frameBytes, sample: 50*partBlock - 50, stream: 60 * frameBytes}
 	found.stretches[0].end.sample -= 50
-	found.crowded = true
+	found.crowded, found.within.limit = true, limit
 
-	found.cut(limit)
+	found.cut()
 	assert.Equal(t, limit, found.stretches[0].end, "a short last block")
 
-	limit.sample, found.total = 40*partBlock, 40*partBlock
-	found.cut(limit)
+	limit.sample, found.within.total = 40*partBlock, 40*partBlock
+	found.within.limit = limit
+
+	found.cut()
 	assert.Equal(t, limit, found.stretches[0].end, "the first origin goes past the length")
 }
 

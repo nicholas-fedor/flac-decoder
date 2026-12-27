@@ -24,11 +24,7 @@ func TestLenPast(t *testing.T) {
 
 	made, foreign, last := fixedStream(171, 2, 600, size), fixedStream(172, 2, 1300, size), fixedStream(188, 2, 700, size)
 
-	part := func(from, to int) []byte { return slices.Concat(made.frames[from:to]...) }
-
-	other := func(from, to int) []byte { return slices.Concat(foreign.frames[from:to]...) }
-
-	third := func(from, to int) []byte { return slices.Concat(last.frames[from:to]...) }
+	part, other, third := made.part, foreign.part, last.part
 
 	marker, mono := fixedInfo(size, 0), noise(191, 1, size, 16).frame(0)
 
@@ -212,7 +208,7 @@ func TestLenPastPages(t *testing.T) {
 
 		length, _ := decoder.Len()
 		assert.Equal(t, int64(650*size), length, name)
-		assert.Equal(t, test.total == 650, decoder.total > 0, name)
+		assert.Equal(t, test.total == 650, decoder.position.total > 0, name)
 	}
 }
 

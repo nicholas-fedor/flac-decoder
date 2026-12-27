@@ -162,7 +162,7 @@ func (s *survey) replaced(last *stretch, others []stretch, next *stretch, owned 
 		}
 	}
 
-	missing := (next.first.sample - last.next) / unit(last.last.header, last.step)
+	missing := (next.first.sample - last.next) / last.step.unit(last.last.header)
 
 	return taken <= half*missing*last.size() && (len(others) == 0 || !others[len(others)-1].marked)
 }
@@ -181,8 +181,8 @@ func (d *Decoder) disproves(found *survey, index int) bool {
 	return found.exceeds(from.top) && found.claims(index) && d.joined(d.first, found.stretches[from.first].first.offset)
 }
 
-// separate moves the limit to the end of the stream when that is not at the length in STREAMINFO. It takes the streams
-// that come after the first one out of the survey. The decoder then stands at the start of the audio.
+// separate moves the limit to the end of the stream, once STREAMINFO is known to have no right length. It takes the
+// streams that come after the first one out of the survey. The decoder then stands at the start of the audio.
 //
 // Another stream starts after a marker or with the number 0, unless the first one goes on after that place. Frames past
 // that length are another stream's too, when the first one does not go past it.
@@ -219,13 +219,13 @@ func (d *Decoder) separate(ctx context.Context, found *survey) error {
 
 	for index := range found.origins {
 		if d.disproves(found, index) {
-			found.total = 0
+			found.within.total = 0
 		}
 	}
 
-	found.cut(d.limit)
+	found.cut()
 
-	d.surveyed = !found.crowded && !d.buries(found)
+	d.position.surveyed = !found.crowded && !d.buries(found)
 
 	return d.close(ctx, found)
 }

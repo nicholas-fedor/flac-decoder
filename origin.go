@@ -27,14 +27,11 @@ type survey struct {
 	stretches []stretch
 	// origins are their origins, in the order of the file too.
 	origins []origin
-	// total is the length in STREAMINFO. It is 0 when that is unknown, or when the pages of an Ogg file show that it is
-	// wrong. No stretch ends at 0.
-	total int64
+	// within is the part of the file that it covers. The survey keeps a length in STREAMINFO that no stretch of the
+	// stream ends at, unless the pages of an Ogg file show that it is wrong.
+	within scope
 	// traced is the number of stretches whose origin is known.
 	traced int
-	// start is the index of the first sample of the audio. It is below that of the first stretch when silence stands
-	// for frames before that one.
-	start int64
 	// compared is the number of pairs whose frames have been compared since the first origin was set.
 	compared int
 	// crowded reports whether the file has more stretches than are told apart.
@@ -64,7 +61,7 @@ func (s *survey) add(next *stretch) bool {
 	}
 
 	// A block that ends at the length in STREAMINFO can be the last one of the stream.
-	if last.end.sample != s.total {
+	if !s.within.confirmed(last.end.sample) {
 		last.yield(next)
 	}
 
@@ -109,24 +106,21 @@ func (s *survey) assign(at, index int) {
 // The stream itself goes on after foreign frames, since those say nothing about what comes after them. It also goes on
 // after frames past a limit that the length in STREAMINFO confirms. A stretch that ends at that length keeps its end,
 // unless the limit is there too.
-//
-// Parameters:
-//   - limit: the end of the stream.
-func (s *survey) cut(limit place) {
+func (s *survey) cut() {
 	if !s.crowded {
 		return
 	}
 
-	at := len(s.stretches) - 1
+	at, limit := len(s.stretches)-1, s.within.limit
 	last := &s.stretches[at]
 
-	if s.completes(last, nil) && limit.sample != s.total {
+	if s.completes(last, nil) && !s.within.confirmed(limit.sample) {
 		return
 	}
 
 	index, moves := last.origin, limit.sample >= last.end.sample
 
-	if !s.owns(index) || !moves && limit.sample == s.total {
+	if !s.owns(index) || !moves && s.within.confirmed(limit.sample) {
 		index, moves = 0, true
 	}
 
@@ -294,7 +288,7 @@ func (d *Decoder) trace(ctx context.Context, found *survey, at int) error {
 // Returns:
 //   - error: a read or seek error, or the context's error.
 func (d *Decoder) traceRest(ctx context.Context, found *survey) error {
-	defer d.leave(d.limit, d.position)
+	defer d.leave(d.position)
 
 	if found.traced == 0 {
 		found.origins = []origin{{since: 0, first: 0, top: 0, foreign: false}}

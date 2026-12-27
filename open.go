@@ -38,7 +38,7 @@ func (d *Decoder) readMetadata() error {
 	}
 
 	d.streamInfo, d.seekTable = blocks.StreamInfo, blocks.SeekTable
-	d.total = d.streamInfo.Samples
+	d.position.total = d.streamInfo.Samples
 
 	// The offsets in a seek table are those of a native stream.
 	if d.source.pages != nil {
@@ -50,7 +50,7 @@ func (d *Decoder) readMetadata() error {
 		return err
 	}
 
-	d.audio.offset = start
+	d.position.start.offset = start
 	follows = follows && damage == nil
 
 	// Only a stream keeps the bytes for the search. A file reads them again, since the metadata can have left out
@@ -60,7 +60,7 @@ func (d *Decoder) readMetadata() error {
 	}
 
 	if follows {
-		d.audio.offset = d.source.offset
+		d.position.start.offset = d.source.offset
 	}
 
 	return damage
@@ -80,13 +80,13 @@ func (d *Decoder) rewind(ctx context.Context) error {
 	var none Stats
 
 	d.stats = none
-	d.audio.sample = unknown
+	d.position.start.sample = unknown
 
 	if d.streamInfo.Channels > 0 {
-		d.audio.sample = 0
+		d.position.start.sample = 0
 	}
 
-	d.moveTo(d.audio)
+	d.moveTo(d.position.start)
 
 	err := d.advance(ctx, -1)
 
@@ -100,7 +100,7 @@ func (d *Decoder) rewind(ctx context.Context) error {
 		d.block.silence, d.stats.Silenced = 0, 0
 	}
 
-	d.audio.sample = d.Position()
+	d.position.start.sample = d.Position()
 
 	return nil
 }

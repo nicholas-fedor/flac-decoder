@@ -26,16 +26,16 @@ func TestLenFailure(t *testing.T) {
 	first, other := fixedStream(137, 2, frames, size), fixedStream(138, 2, 200, size)
 
 	// The stream goes back right after the last of these frames, which is a foreign one.
-	back := append(slices.Concat(first.frames[:50]...), noise(173, 2, size, 16).frame(900)...)
+	back := append(first.part(0, 50), noise(173, 2, size, 16).frame(900)...)
 
 	for name, audio := range map[string][]byte{
 		"one other frame": append(first.from(0), other.frames[7]...),
 		"another marker":  slices.Concat(first.from(0), fixedInfo(size, 1), other.from(7)),
-		"a copy":          slices.Concat(slices.Concat(first.frames[:200]...), fixedInfo(size, 0), first.from(200)),
-		"repeat":          append(slices.Concat(first.frames[:200]...), first.from(150)...),
+		"a copy":          slices.Concat(first.part(0, 200), fixedInfo(size, 0), first.from(200)),
+		"repeat":          append(first.part(0, 200), first.from(150)...),
 		"foreign frames":  slices.Concat(back, first.from(10)),
 		"those and other": slices.Concat(back, first.from(10), other.from(7)),
-		"foreign end":     slices.Concat(slices.Concat(first.frames[:250]...), noise(173, 2, size, 16).frame(frames-1), first.from(250), first.frames[10]),
+		"foreign end":     slices.Concat(first.part(0, 250), noise(173, 2, size, 16).frame(frames-1), first.from(250), first.frames[10]),
 	} {
 		for _, total := range []uint64{0, frames * size} {
 			t.Run(name, func(t *testing.T) {
@@ -85,7 +85,7 @@ func TestLenLongBlocks(t *testing.T) {
 	}
 
 	for _, repeat := range [][2]int{{35, 60}, {40, 41}, {100, 200}} {
-		file := slices.Concat(fixedInfo(size, 0), slices.Concat(made.frames[:repeat[1]]...), made.from(repeat[0]))
+		file := slices.Concat(fixedInfo(size, 0), made.part(0, repeat[1]), made.from(repeat[0]))
 
 		decoder, err := Open(t.Context(), bytes.NewReader(file))
 		require.NoError(t, err)
@@ -128,7 +128,7 @@ func TestReach(t *testing.T) {
 
 	require.NoError(t, decoder.Seek(t.Context(), 0))
 
-	decoder.limit.offset = start
+	decoder.position.limit.offset = start
 	found, err = decoder.reach(t.Context(), 30*size)
 	require.NoError(t, err)
 	assert.False(t, found, "a frame after the limit")
@@ -180,7 +180,7 @@ func TestCopied(t *testing.T) {
 	_, err = decoder.nextHeader(t.Context(), unknown)
 	require.NoError(t, err)
 
-	file = slices.Concat(info, slices.Concat(made.frames[:10]...), info, slices.Concat(made.frames[10:20]...), fixedInfo(80, 8), made.from(20))
+	file = slices.Concat(info, made.part(0, 10), info, made.part(10, 20), fixedInfo(80, 8), made.from(20))
 
 	decoder, err = Open(t.Context(), bytes.NewReader(file))
 	require.NoError(t, err)
@@ -196,7 +196,7 @@ func TestCopied(t *testing.T) {
 	require.ErrorIs(t, decoder.end, errMarker, "a marker after a whole frame counts again")
 
 	decoder.source.afterMarker = true
-	decoder.moveTo(decoder.audio)
+	decoder.moveTo(decoder.position.start)
 	assert.False(t, decoder.source.afterMarker, "after a move")
 }
 
@@ -289,7 +289,7 @@ func TestBeginsGap(t *testing.T) {
 	require.NoError(t, err)
 
 	// Open has found the length, and the frames after it do not count anymore.
-	decoder.limit = place{offset: int64(len(file)), sample: unknown}
+	decoder.position.limit = place{offset: int64(len(file)), sample: unknown}
 
 	found, err := decoder.stretches(t.Context())
 	require.NoError(t, err)
