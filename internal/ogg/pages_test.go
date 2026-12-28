@@ -144,36 +144,78 @@ func TestPagesHeaderLikePage(t *testing.T) {
 	}
 }
 
-// TestPagesWholeHeader ends the metadata at a whole frame header that a failing source gives nothing after, however many
-// other bytes come between the last page and it. The header shows without the bytes that a page would need.
-func TestPagesWholeHeader(t *testing.T) {
+// TestPagesShortGap reads bytes before a page of which a failing source gives only the start. They come without the rest
+// of its header. The first byte of a sync code alone shows no frame.
+func TestPagesShortGap(t *testing.T) {
+	t.Parallel()
+
+	for _, gap := range []string{"b", "\xff", "bytes\xff"} {
+		source := io.MultiReader(strings.NewReader(gap+Capture+version), iotest.ErrReader(flactest.ErrBroken))
+		cut := NewReader(source, nil, 0, findHeader).pages
+
+		var got []byte
+
+		next, err := cut.next()
+		for ; err == nil; next, err = cut.next() {
+			assert.True(t, next.stray)
+			assert.False(t, next.framed)
+
+			got = append(got, next.body...)
+			cut.used = next.size
+		}
+
+		require.ErrorIs(t, err, flactest.ErrBroken)
+		assert.Equal(t, gap, string(got))
+	}
+}
+
+// TestPagesShortHeader ends the metadata at a frame header that a failing source gives little or nothing after, however
+// many other bytes come between the last page and it. The header is whole, or the start of a page cuts it. It shows
+// without the bytes that a page would need.
+func TestPagesShortHeader(t *testing.T) {
 	t.Parallel()
 
 	start := flactest.OggPacket(flacSerial, flagFirst, first)
 
-	for _, between := range []int{0, 1, headerSize - len(header), headerSize - 1, headerSize, 2 * headerSize} {
-		data := slices.Concat(start, bytes.Repeat([]byte("b"), between), []byte(header))
+	tests := []struct {
+		name  string
+		frame string
+		after string
+	}{
+		{"a whole header", header, ""},
+		{"a header that a page cuts", header[:3], Capture + version},
+		{"two bytes before a page", header[:2], Capture + version},
+	}
 
-		for _, source := range []io.Reader{bytes.NewReader(data), iotest.OneByteReader(bytes.NewReader(data))} {
-			reader := NewReader(io.MultiReader(source, iotest.ErrReader(flactest.ErrBroken)), nil, 0, findHeader)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-			part, err := reader.Metadata()
-			require.NoError(t, err, "%d bytes between", between)
-			assert.Len(t, part.Data, len(first)-mappingSize)
+			for _, between := range []int{0, 1, headerSize - len(header), headerSize - 1, headerSize, 2 * headerSize} {
+				data := slices.Concat(start, bytes.Repeat([]byte("b"), between), []byte(tt.frame+tt.after))
 
-			// The end stays the same when it is read again, and the audio goes on with the header.
-			for range 2 {
-				_, err = reader.Metadata()
-				require.ErrorIs(t, err, io.EOF, "%d bytes between", between)
+				for _, source := range []io.Reader{bytes.NewReader(data), iotest.OneByteReader(bytes.NewReader(data))} {
+					reader := NewReader(io.MultiReader(source, iotest.ErrReader(flactest.ErrBroken)), nil, 0, findHeader)
+
+					part, err := reader.Metadata()
+					require.NoError(t, err, "%d bytes between", between)
+					assert.Len(t, part.Data, len(first)-mappingSize)
+
+					// The end stays the same when it is read again, and the audio goes on with the header.
+					for range 2 {
+						_, err = reader.Metadata()
+						require.ErrorIs(t, err, io.EOF, "%d bytes between", between)
+					}
+
+					part, err = reader.all()
+					require.NoError(t, err)
+					assert.Equal(t, tt.frame, string(part.Data))
+
+					_, err = reader.all()
+					require.ErrorIs(t, err, flactest.ErrBroken)
+				}
 			}
-
-			part, err = reader.all()
-			require.NoError(t, err)
-			assert.Equal(t, header, string(part.Data))
-
-			_, err = reader.all()
-			require.ErrorIs(t, err, flactest.ErrBroken)
-		}
+		})
 	}
 }
 

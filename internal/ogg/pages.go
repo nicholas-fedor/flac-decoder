@@ -80,24 +80,6 @@ func (p *pages) followed(size int) (bool, error) {
 	return bytes.HasPrefix(data[size:], []byte(Capture)), err
 }
 
-// framed reports whether a whole frame header shows in the first bytes of what comes next. No page holds one that
-// early.
-//
-// Parameters:
-//   - head: the bytes, at most as many as a page header has.
-//
-// Returns:
-//   - bool: whether one does.
-func (p *pages) framed(head []byte) bool {
-	if p.find == nil || bytes.HasPrefix(head, []byte(Capture+version)) {
-		return false
-	}
-
-	_, found := p.find(head, false)
-
-	return found
-}
-
 // gap finds where the next page can start, at least one byte ahead.
 //
 // Returns:
@@ -108,6 +90,25 @@ func (p *pages) gap() (int, bool) {
 	at, found := Find(head[1:])
 
 	return at + 1, found
+}
+
+// loose reports whether the first bytes of what comes next show that they belong to no page. The start of a page after
+// them shows it, and so does a whole frame header.
+//
+// Parameters:
+//   - head: the bytes, at most as many as a page header has.
+//
+// Returns:
+//   - bool: whether they do.
+func (p *pages) loose(head []byte) bool {
+	at, found := Find(head)
+	if found || p.find == nil {
+		return found && at > 0
+	}
+
+	_, found = p.find(head, false)
+
+	return found
 }
 
 // moveTo goes to an offset in the file. The caller then has to move the source there.
@@ -134,20 +135,20 @@ func (p *pages) next() (page, error) {
 
 	p.used = 0
 
-	head, framed, err := p.start()
+	head, loose, err := p.start()
 
 	switch {
 	case err != nil:
 		return none, err
 	case len(head) == 0:
 		return none, io.EOF
-	case !framed && len(head) < headerSize:
+	case !loose && len(head) < headerSize:
 		return p.stray(len(head), true), nil
-	case framed || !bytes.HasPrefix(head, []byte(Capture+version)):
+	case loose || !bytes.HasPrefix(head, []byte(Capture+version)):
 		size, found := p.gap()
 
 		// The last bytes of a whole frame header can look like the start of a page. The rest of it still shows a frame.
-		return p.stray(size, found || framed), nil
+		return p.stray(size, found || loose), nil
 	default:
 	}
 
@@ -248,16 +249,16 @@ func (p *pages) read(segments int) (page, error) {
 	}, nil
 }
 
-// start reads until it shows what comes next. A whole frame header shows it, and so do as many bytes as a page header
-// has. It asks for no byte more, since the source can be slow to give it, or fail.
+// start reads until it shows what comes next. As many bytes as a page header has always show it. Fewer do when they
+// belong to no page. It asks for no byte more, since the source can be slow to give it, or fail.
 //
 // Returns:
-//   - head: the bytes. There are fewer than in a page header only at a frame or at the end of the file.
-//   - framed: whether they hold a whole frame header.
+//   - head: the bytes. There are fewer than in a page header only when they belong to no page or the file ends.
+//   - loose: whether they show that they belong to no page.
 //   - err: an error from the source.
 //
 //nolint:nonamedreturns // The returns need names.
-func (p *pages) start() (head []byte, framed bool, err error) {
+func (p *pages) start() (head []byte, loose bool, err error) {
 	for count := 1; ; count++ {
 		count = min(max(count, p.buffer.Buffered()), headerSize)
 
@@ -266,9 +267,9 @@ func (p *pages) start() (head []byte, framed bool, err error) {
 			return nil, false, err
 		}
 
-		framed = p.framed(head)
-		if framed || len(head) < count || count == headerSize {
-			return head, framed, nil
+		loose = p.loose(head)
+		if loose || len(head) < count || count == headerSize {
+			return head, loose, nil
 		}
 	}
 }
