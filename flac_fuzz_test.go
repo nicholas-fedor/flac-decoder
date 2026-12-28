@@ -140,8 +140,17 @@ func FuzzSeek(f *testing.F) {
 	})
 }
 
-// ambiguous reports whether a sample can have more than one place in a file. That is so when the index falls or a block
-// runs into the samples of the next frame. It can also be so when the file goes on where Read ends.
+// ambiguous reports whether a sample can have more than one place in a file.
+//
+// That is so when the index falls or a block runs into the samples of the next frame. It can also be so when the file
+// goes on where Read ends.
+//
+// Parameters:
+//   - t: the test, which fails when the file does not open.
+//   - data: the contents of the file.
+//
+// Returns:
+//   - bool: whether a sample can.
 func ambiguous(t *testing.T, data []byte) bool {
 	t.Helper()
 
