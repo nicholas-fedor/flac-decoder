@@ -63,13 +63,14 @@ func TestStarting(t *testing.T) {
 }
 
 // TestPassStart checks when the gap before the first whole frame gives silence. The bytes and the headers of the damaged
-// frames have to account for all of it, but for 50 blocks after the first of those. In a stream that is joined midway, they do not.
+// frames have to account for all of it, but for 50 blocks after the first of those. In a stream that is joined midway,
+// they do not.
 func TestPassStart(t *testing.T) {
 	t.Parallel()
 
 	// Each case has the first sample by the seek table, the number of the first whole frame and the bytes before it. The
-	// damaged frames with whole headers are in a row, and some bytes come before them. A whole frame takes 100 bytes and
-	// the largest one 150.
+	// damaged frames with whole headers are in a row, and some bytes come before them. A whole frame takes 100 bytes, the
+	// largest one 150 by STREAMINFO and an uncompressed one 320.
 	for name, test := range map[string]struct {
 		splice, number, lost int64
 		headers              []int64
@@ -87,13 +88,13 @@ func TestPassStart(t *testing.T) {
 		"joined in a frame before them":     {0, 120, 4100, sequence(80, 120), 100, 0},
 		"one damaged":                       {0, 1, 100, nil, 0, 80},
 		"many damaged":                      {0, 200, 20000, nil, 0, 200 * 80},
-		"half of their bytes":               {0, 200, 9950 + 150, nil, 0, 200 * 80},
-		"fewer bytes":                       {0, 200, 9949 + 150, nil, 0, 0},
+		"half of their bytes":               {0, 200, 9950 + 320, nil, 0, 200 * 80},
+		"fewer bytes":                       {0, 200, 9949 + 320, nil, 0, 0},
 		"quiet ones with headers":           {0, 200, 1600, sequence(0, 200), 0, 200 * 80},
 		"all but 50 of them":                {0, 200, 1600, sequence(0, 150), 0, 200 * 80},
 		"all but 51 of them":                {0, 200, 1600, sequence(0, 149), 0, 0},
-		"just enough bytes with headers":    {0, 198, 10000, sequence(0, 100), 0, 198 * 80},
-		"too few bytes with headers":        {0, 199, 10000, sequence(0, 100), 0, 0},
+		"just enough bytes with headers":    {0, 194, 10000, sequence(0, 100), 0, 194 * 80},
+		"too few bytes with headers":        {0, 195, 10000, sequence(0, 100), 0, 0},
 		"a low number that does not count":  {0, 200, 20000, slices.Insert(sequence(60, 200), 130, 3), 6000, 200 * 80},
 		"the same in a joined stream":       {0, 120, 8000, slices.Insert(sequence(40, 120), 78, 3), 0, 0},
 		"bytes before the first header":     {0, 400, 20000, []int64{100}, 19900, 0},
@@ -146,6 +147,38 @@ func TestPassStartUnknown(t *testing.T) {
 	}
 }
 
+// TestPassStartUnderstated checks that sizes in STREAMINFO that are too low do not make the rest of one frame account
+// for a long gap in a stream that is joined midway. The first whole frame is a silent one.
+func TestPassStartUnderstated(t *testing.T) {
+	t.Parallel()
+
+	// Each case has the maximum block size and the maximum frame size in STREAMINFO, and what the numbers count. Then come
+	// the size of the first whole block and how many blocks of that size are missing before it.
+	for name, test := range map[string]struct {
+		largest      int
+		largestFrame int64
+		step         Numbering
+		size         int
+		blocks, want int64
+	}{
+		"the right sizes":                    {4096, 12000, 4096, 4096, 1500, 0},
+		"a low frame size":                   {4096, 10, 4096, 4096, 1500, 0},
+		"the same over 51 blocks":            {4096, 10, 4096, 4096, 51, 0},
+		"the same over 50 blocks":            {4096, 10, 4096, 4096, 50, 50 * 4096},
+		"a low block size":                   {16, 0, 1, 4096, 3, 0},
+		"a low block size and a short block": {16, 12000, 1, 256, 60, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			stands := Position{Largest: test.largest, LargestFrame: test.largestFrame, Step: test.step}
+			header := numbered(test.blocks*int64(test.size)/int64(test.step), test.size, test.step == 1)
+
+			assert.Equal(t, test.want, stands.Pass(header, 11000, 14))
+		})
+	}
+}
+
 // TestPassStartBlocks checks that the size of the first whole block does not decide in a stream whose blocks differ. One
 // frame can hold as many samples as the longest block.
 func TestPassStartBlocks(t *testing.T) {
@@ -158,10 +191,11 @@ func TestPassStartBlocks(t *testing.T) {
 
 	for name, test := range map[string]struct{ blocks, lost, want int64 }{
 		"one damaged":       {1, largest * 3 / 4, longest},
+		"two damaged":       {2, 2 * largest * 3 / 4, 2 * longest},
 		"many damaged":      {60, 60 * largest * 3 / 4, 60 * longest},
 		"joined in a frame": {2, largest, 0},
 	} {
-		for _, size := range []int{256, 1024, longest} {
+		for _, size := range []int{128, 1024, longest} {
 			stands, header := Position{Largest: longest, LargestFrame: largest, Step: 1}, numbered(test.blocks*longest, size, true)
 
 			assert.Equal(t, test.want, stands.Pass(header, test.lost, int64(size)*2), "%s before %d samples", name, size)
@@ -204,29 +238,29 @@ func TestPassStartQuiet(t *testing.T) {
 	assert.Zero(t, stands.Pass(numbered(5000, 4096, false), 40000, 14))
 }
 
-// TestPassStartLargest checks that a wrong maximum block size in STREAMINFO does not let more frames be missing without a
-// trace where the numbers count frames.
-func TestPassStartLargest(t *testing.T) {
+// TestPassStartLimit checks that up to 50 blocks can be missing without a trace after a damaged header where the numbers
+// count frames. Neither a wrong maximum block size in STREAMINFO nor a short last block changes that.
+func TestPassStartLimit(t *testing.T) {
 	t.Parallel()
 
-	for number, want := range map[int64]int64{51: 51 * 80, 52: 0} {
-		stands := Position{Largest: 65535, LargestFrame: 150, Step: 80}
+	// Each case has the maximum block size, the size of the first whole block and its number.
+	for name, test := range map[string]struct {
+		largest, size int
+		number, want  int64
+	}{
+		"50 blocks and a wrong maximum":    {65535, 80, 51, 51 * 80},
+		"51 blocks and a wrong maximum":    {65535, 80, 52, 0},
+		"50 blocks before the short block": {80, 16, 51, 51 * 80},
+		"51 blocks before the short block": {80, 16, 52, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		stands.Miss(numbered(0, 80, false), 0)
-		assert.Equal(t, want, stands.Pass(numbered(number, 80, false), 20, 100), "frame %d", number)
-	}
-}
+			stands := Position{Largest: test.largest, LargestFrame: 150, Step: 80}
 
-// TestPassStartShort checks that up to 50 blocks can be missing without a trace before a first whole frame that is the
-// short last one of the stream.
-func TestPassStartShort(t *testing.T) {
-	t.Parallel()
-
-	for number, want := range map[int64]int64{51: 51 * 80, 52: 0} {
-		stands := Position{Largest: 80, LargestFrame: 150, Step: 80}
-
-		stands.Miss(numbered(0, 80, false), 0)
-		assert.Equal(t, want, stands.Pass(numbered(number, 16, false), 20, 14), "frame %d", number)
+			stands.Miss(numbered(0, 80, false), 0)
+			assert.Equal(t, test.want, stands.Pass(numbered(test.number, test.size, false), 20, 14))
+		})
 	}
 }
 

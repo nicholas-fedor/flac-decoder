@@ -3,11 +3,7 @@
 
 package timeline
 
-import (
-	"cmp"
-
-	"github.com/nicholas-fedor/flac-decoder/frame"
-)
+import "github.com/nicholas-fedor/flac-decoder/frame"
 
 // opening is what the headers of the damaged frames before the first whole frame of the stream show.
 type opening struct {
@@ -177,7 +173,7 @@ func (p *Position) longest(header frame.Header) int64 {
 		return p.Step.Unit(header)
 	}
 
-	return int64(cmp.Or(p.Largest, header.BlockSize))
+	return int64(max(p.Largest, header.BlockSize))
 }
 
 // lostStart returns how many samples damage has destroyed before the first whole frame.
@@ -247,7 +243,18 @@ func (p *Position) held(header frame.Header, samples, audio, size int64) bool {
 	}
 
 	longest := p.longest(header)
-	largest := cmp.Or(p.LargestFrame, longest*int64(header.Channels*header.BitDepth)/bitsPerByte)
+	largest := p.LargestFrame
+
+	// The missing blocks can be longer than the first whole one.
+	missing := header
+
+	missing.BlockSize = int(longest)
+
+	// The size in STREAMINFO can be unknown or too low. One that is too low lets the rest of one frame account for a
+	// long gap, so the largest frame is at least an uncompressed one there.
+	if largest == 0 || samples > p.maxSilence(missing) {
+		largest = max(largest, longest*int64(header.Channels*header.BitDepth)/bitsPerByte)
+	}
 
 	// Blocks can differ in size, so what counts is how many bytes a sample takes.
 	quiet := float64(largest) / float64(quietShare*longest)
