@@ -244,7 +244,7 @@ Audio data can hold a frame header by chance. `internal/block` takes a header fo
 
 ### Opening a Stream
 
-`OpenStream` reads STREAMINFO and steps over the other metadata. It then decodes the first whole frame, which settles the format. `Open` does the same from the start of a file, and also reads the seek table.
+`OpenStream` reads STREAMINFO and the seek table, and steps over the other metadata. It then decodes the first whole frame, which settles the format. `Open` does the same from the start of a file.
 
 A crafted stream can have metadata without an end, and the pages of other streams in an Ogg file can go on for gigabytes. The decoder therefore checks before every read whether the context of `Open`, `OpenStream` or `Seek` has ended.
 
@@ -310,13 +310,29 @@ A header can be damaged although its CRC-8 matches, and its number can then clai
 
 The length in STREAMINFO extends none of these, since a crafted file can claim any length.
 
+Before the first whole frame, a gap has two possible causes. Damage has destroyed the first frames, or the stream was joined midway. RFC 9639 lets the first sample number of an Ogg stream be above 0, so that a server can cast a live stream to clients that joined at different moments. The gap therefore gives silence for all of its samples or for none:
+
+- No bytes come between the metadata and the first whole frame. The stream then starts at that frame, whatever its number is.
+- Bytes come between the two. They give silence when they and the headers of damaged frames account for the whole gap. The first whole frame shows how many bytes a sample takes.
+
+A stream that is joined midway can start with bytes too, so three more rules keep it from getting silence:
+
+- **Damaged headers:** the lowest number in them shows a frame that the stream has. Only the bytes before that frame count for earlier ones.
+- **The rest of a frame:** a stream can be joined inside a frame. As many bytes as the largest frame has therefore count for one frame only. STREAMINFO gives that size. Without it, the largest frame is an uncompressed one with the maximum block size.
+- **Quiet frames:** the first whole frame can be silence, which takes a few bytes. A missing sample therefore takes at least a quarter of the bytes that one takes in the largest frame.
+
+A few damaged frames without a whole header can fall below that. The stream then starts at its first whole frame, with the right index.
+
+The gap starts at sample 0. A server that sends a file from the middle can put a seek table before the audio, with a point for the first frame. By RFC 9639, the offset of that point is 0. The gap then starts at its sample, unless a frame has a lower index. Without STREAMINFO, there is no gap. Nothing shows where damaged metadata ends, so no silence comes before the first whole frame after it. A wrong size can also end the metadata too early without an error. The rest of it then counts as damaged frames, so a stream that is joined midway gets silence in that case.
+
 After the last whole frame, the headers of damaged frames are all that shows how long the gap is. Silence goes up to the last of them that is not too far away by the last two rules. `Read` therefore gives as many samples as `Len` says.
 
 | Case | flac | libFLAC 1.5.0 |
 | --- | --- | --- |
 | Frames are damaged between two whole ones | Gives silence for those that their bytes or headers show, and for others up to the limits | Gives silence up to the limits |
 | Frames are missing between two whole ones | Gives silence up to the limits | Gives silence up to the same limits |
-| The first frames are damaged or missing | Gives silence from sample 0 when the stream has STREAMINFO and the gap is within the limits. Starts at the first whole frame otherwise | Starts at the first whole frame |
+| The first frames are damaged | Gives silence for all of them when the stream has STREAMINFO and their bytes or headers show them | Starts at the first whole frame |
+| The first frames are missing, or the stream is joined midway | Starts at the first whole frame | Starts at the first whole frame |
 | The last frames are damaged or cut | Gives silence up to the last one whose header is whole, unless too many are missing before it | Leaves them out |
 | A seek leads into a gap | Moves there, and `Read` gives the rest of the silence | Fails |
 
@@ -359,7 +375,7 @@ Another stream starts at that place for certain in these cases:
 
 - A marker comes there, and STREAMINFO has no length.
 - STREAMINFO has no length, the number is 0 after one above 0, and one of the first eight frames differs from that of the first stream. Only frames that start within 32 KiB count, since those further on can come from a third stream.
-- The frame before ends at the length in STREAMINFO, and the stream has already had the frame that comes next. It needs no frame where silence stands for its first ones, nor one at or after that length. When the stream still lacks that frame, the one before it is a foreign one that ends there by chance.
+- The frame before ends at the length in STREAMINFO, and the stream has already had the frame that comes next. It needs none of the frames that it has lost at its start, nor one at or after that length. When the stream still lacks that frame, the one before it is a foreign one that ends there by chance.
 
 When the numbers go up to the last frame of the file but past the length in STREAMINFO, that length is wrong or the last frames belong to another stream. In an Ogg file, the pages can show that those frames belong to the same stream, so the length is wrong. The first look jumps over most pages, and one of those can start another stream or end the first one. `Open` therefore reads every page up to the last frame first. In a native file, or when the pages do not show it, `Open` reads every header too, as described below.
 
@@ -410,7 +426,7 @@ The length is the highest end that the stream has, unless a stretch ends at the 
 
 Foreign frames and other streams can end at that length too. The last stretch there that is not known to be foreign therefore counts. When there is none, a foreign one counts in these cases:
 
-- The stretches before it lack its first frame. Another stream mostly starts with numbers that the first one has had. Frames at the start of the audio are not lacking when `Read` gives silence for them.
+- The stretches before it lack its first frame. Another stream mostly starts with numbers that the first one has had. Frames that the stream has lost at its start are not lacking. A gap before the first frame counts as that when it is within the [limits](#gaps) for frames that are missing without a trace, or when `Read` gives silence for it. So do the samples before the one that the seek table names for the first frame. After a longer one, the first frames can be foreign ones.
 - Its origin takes at least four times as many bytes as the frames with the same numbers from the origins before it. A frame that repeats counts once. Those frames are then the foreign ones, and the stream itself only looks foreign.
 - The numbers of the first stream go past the length, and the origin starts in the second half of the stream. Foreign frames with the next numbers have then come right after those of the stream, and look like a part of it.
 
@@ -516,7 +532,7 @@ A stream that cannot seek has no known length, so `Len` reports false.
 A seek narrows down which part of the file holds the sample. It starts with the part of the audio before or after the frame that the decoder stands on, so a short skip mostly needs no search. A skip forward then goes on from that frame without a move in the file. Each probe then decodes the first whole frame after an offset, and the index of that frame rules out the bytes before it or after it. The decoder relies only on frames that it has decoded.
 
 - A probe estimates the offset of the sample, as if each sample in the part that is left took the same number of bytes. It looks a little before the estimate, so that the frame it finds mostly starts before the sample.
-- With a seek table, the first probe estimates between the two points around the sample. It looks no further back than the first of them. Tables can be wrong, so a table never does more than save probes. In an Ogg file the table is not used, since its offsets are those of a native stream.
+- With a seek table, the first probe estimates between the two points around the sample. It looks no further back than the first of them. Tables can be wrong, so in a seek a table never does more than save probes. In an Ogg file the table is not used, since its offsets are those of a native stream.
 - Two probes in a row can each rule out less than a quarter of the bytes. The next one then looks up to twice as far ahead, which mostly passes the sample. Those after it look in the middle until one rules out more.
 - Every probe rules out bytes, so a seek ends even when the numbers of the frames make no sense.
 - A probe reads no further than the part that is left. Data after the last frame, such as the zeros of a download that never finished, is searched when the file opens. A seek into the audio then leaves it out.

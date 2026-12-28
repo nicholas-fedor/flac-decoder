@@ -199,3 +199,11 @@ func (w *Walker) Past() timeline.Place {
 func infoOf(header frame.Header) Info {
 	return Info{SampleRate: header.SampleRate, Channels: header.Channels, BitDepth: header.BitDepth}
 }
+
+// stated returns the format that STREAMINFO gives.
+//
+// Returns:
+//   - Info: the format, or the zero Info without STREAMINFO.
+func (w *Walker) stated() Info {
+	return Info{SampleRate: w.streamInfo.SampleRate, Channels: w.streamInfo.Channels, BitDepth: w.streamInfo.BitDepth}
+}

@@ -242,7 +242,7 @@ func TestSourceMove(t *testing.T) {
 	input.Pass(500)
 	input.MoveTo(timeline.Place{Offset: 100, Sample: 0, Stream: 90})
 	assert.Equal(t, int64(500), input.Place().Offset)
-	assert.Equal(t, int64(490), input.Place().Stream)
+	assert.Equal(t, int64(500), input.Place().Stream)
 	assert.Equal(t, data[500:], input.Bytes())
 
 	// The first move finds the size.

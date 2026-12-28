@@ -124,7 +124,7 @@ func quietStream(seed uint64, silent, frames, size int) *flactest.Recording {
 //   - *survey: the survey.
 func surveyOf(origins []int, ranges ...[2]int64) *survey {
 	found := &survey{traced: len(origins), origins: []origin{{}}}
-	found.within.Start.Sample = ranges[0][0] * partBlock
+	found.within.Lost = ranges[0][0] * partBlock
 
 	var offset int64
 

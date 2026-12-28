@@ -171,13 +171,13 @@ func (s *Source) More() ([]byte, error) {
 }
 
 // MoveTo moves to a place in the file. The next read finds out whether the file can. A stream that cannot seek moves
-// back only over unused bytes.
+// back only over unused bytes, and goes on counting its bytes as before.
 //
 // Parameters:
 //   - to: the place. The first unused byte is the first one of the stream that is not before it.
 func (s *Source) MoveTo(to timeline.Place) {
 	if s.input.file == nil && to.Offset < s.end {
-		to.Offset, to.Stream = s.end, to.Stream+s.end-to.Offset
+		to.Offset, to.Stream = s.end, s.stream
 	}
 
 	ahead, reached := s.places.before(to.Offset)

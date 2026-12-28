@@ -269,3 +269,116 @@ func TestSearchContinuedPage(t *testing.T) {
 		assert.Equal(t, made.Samples, play(walker).samples)
 	}
 }
+
+// TestStartSplice checks that the seek table names the start of a stream only when the frames do not show an earlier one.
+func TestStartSplice(t *testing.T) {
+	t.Parallel()
+
+	made := flactest.FixedRecording(63, 2, 40, 80)
+	metadata := flactest.FixedInfo(80, 0, flactest.SeekTable(flactest.SeekPoint{Sample: 9 * 80, Offset: 0, BlockSize: 80}))
+
+	for number := range 3 {
+		made.Frames[number] = flactest.Damaged(made.Frames[number])
+	}
+
+	clear(made.Samples[:3*2*80])
+
+	for _, walker := range startBoth(t, append(slices.Clone(metadata), made.From(0)...)) {
+		assert.Zero(t, walker.Index())
+		assert.Equal(t, made.Samples, play(walker).samples)
+	}
+
+	// No frame shows that the stream starts there.
+	for _, walker := range startBoth(t, metadata) {
+		assert.Zero(t, walker.Index())
+	}
+}
+
+// TestStartAfterDamage checks that damaged metadata does not count as lost audio.
+func TestStartAfterDamage(t *testing.T) {
+	t.Parallel()
+
+	made := flactest.FixedRecording(64, 2, 160, 80)
+	cover := flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 100_000), Last: true}
+
+	// Another block comes after the cover.
+	start := flactest.FixedInfo(80, 0, cover)
+	start[len(start)-len(cover.Bytes())] = flactest.TypePadding
+
+	// Each case has the last block. Its type is not allowed, or its size leads past the end or into the audio.
+	for name, block := range map[string][]byte{
+		"a wrong type":        slices.Concat([]byte{0xff, 1, 0, 0}, make([]byte, 1<<16)),
+		"a size past the end": {0x81, 0xff, 0xff, 0xff},
+		"a size into audio":   {0x81, 0, 0, 200},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, walker := range startBoth(t, slices.Concat(start, block, made.From(120))) {
+				first := walker.Index()
+				assert.GreaterOrEqual(t, first, int64(120*80))
+
+				got := play(walker)
+				assert.True(t, slices.Equal(made.Samples[2*first:], got.samples))
+				assert.Zero(t, got.stats.Silenced)
+			}
+		})
+	}
+}
+
+// TestStartChanceHeader checks that bytes that only look like a frame header do not take the silence for the first
+// frames away. They can lie in the metadata, or give another format.
+func TestStartChanceHeader(t *testing.T) {
+	t.Parallel()
+
+	const size = 80
+
+	made := flactest.FixedRecording(67, 2, 60, size)
+	header, other := slices.Clone(made.Frames[5][:20]), flactest.FixedRecording(68, 1, 20, size).Frames[15][:20]
+
+	for number := range 20 {
+		made.Frames[number][0] ^= 1
+	}
+
+	clear(made.Samples[:20*2*size])
+
+	// Each case has the body of a block in the metadata and the bytes that replace some of the third frame.
+	for name, tt := range map[string]struct{ body, planted []byte }{
+		"in the metadata": {slices.Concat(make([]byte, 100), header, make([]byte, 1000)), nil},
+		"another format":  {nil, other},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			frames := slices.Clone(made.Frames)
+			frames[2] = slices.Concat(frames[2][:50], tt.planted, frames[2][50+len(tt.planted):])
+
+			info := flactest.FixedInfo(size, 0, flactest.Block{Type: flactest.TypePadding, Body: tt.body, Last: true})
+
+			for _, walker := range startBoth(t, slices.Concat(info, slices.Concat(frames...))) {
+				assert.Zero(t, walker.Index())
+				assert.True(t, slices.Equal(made.Samples, play(walker).samples))
+			}
+		})
+	}
+}
+
+// TestStartBytesBetweenPages checks that bytes between the pages of the metadata do not count as lost audio when a file
+// reads them again. The stream is joined inside a frame, so no header follows the metadata.
+func TestStartBytesBetweenPages(t *testing.T) {
+	t.Parallel()
+
+	const first = 9
+
+	made := flactest.FixedRecording(69, 2, 40, 80)
+	info := flactest.FixedInfo(80, 0, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 3000), Last: true})
+	rest := made.Frames[first-1][200:]
+
+	pages := flactest.OggStream{Segments: 4, Serial: flactest.FLACSerial}.Pages(info, append([][]byte{rest}, made.Frames[first:]...)...)
+	file := slices.Concat(pages[0], pages[1], make([]byte, 4000), slices.Concat(pages[2:]...))
+
+	for _, walker := range startBoth(t, file) {
+		assert.Equal(t, int64(first*80), walker.Index())
+		assert.True(t, slices.Equal(made.Samples[first*2*80:], play(walker).samples))
+	}
+}

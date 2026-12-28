@@ -78,9 +78,14 @@ func (w *Walker) decodeFrame(header frame.Header) error {
 
 	w.charge(header)
 
-	// A frame of another format is none of the stream's.
-	if w.Fits(header) {
-		w.Position.Miss(header)
+	// A frame of another format is none of the stream's. Before the first whole one, only STREAMINFO shows the format.
+	fits := w.Fits(header)
+	if w.Position.Starting() {
+		fits = infoOf(header) == w.stated()
+	}
+
+	if fits {
+		w.Position.Miss(header, w.Source.Place().Stream)
 	}
 
 	// Damage can also lead the decoding of a whole frame past the end of the stream.

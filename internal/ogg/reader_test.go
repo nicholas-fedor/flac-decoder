@@ -365,7 +365,9 @@ func TestReaderMetadataOutside(t *testing.T) {
 
 		got := collect(t, []byte(file), reader.Metadata)
 		assert.Len(t, got, len(junk)-len(part.Data)+len("fLaCinfo\x04tags"))
+		assert.Equal(t, int64(len("other junk")), reader.Omitted())
 		assert.Len(t, collect(t, []byte(file), reader.all), len("\xff\xf8frame"))
+		assert.Zero(t, reader.Omitted())
 	}
 }
 

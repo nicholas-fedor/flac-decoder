@@ -25,6 +25,8 @@ type Position struct {
 	seen int64
 	// apart is the same for the damaged frames that give no silence unless a whole frame follows.
 	apart int64
+	// opening is one of the damaged frames before the first whole one.
+	opening opening
 	// Step is what the numbers count, as far as the frames up to here show.
 	Step Numbering
 	// Settled reports whether frames in a row have shown it.
@@ -87,22 +89,36 @@ func (p *Position) Keep() {
 
 // Miss notes a damaged frame, which gives silence even when no whole frame follows.
 //
-// It ignores one that starts before the next sample. One with too many samples before it that no header has shown gives
-// silence only when a whole frame follows. So does one after the end that STREAMINFO confirms.
+// Before the first whole frame of the stream, it only notes what the header shows. It ignores a header in the metadata,
+// which is there by chance.
+//
+// After the first whole frame, it ignores a frame that starts before the next sample. One with too many samples before
+// it that no header has shown gives silence only when a whole frame follows. So does one after the end that STREAMINFO
+// confirms.
 //
 // Parameters:
 //   - header: the frame's header.
-func (p *Position) Miss(header frame.Header) {
-	first := p.Step.First(header)
-
-	// Before the first whole frame, nothing shows what the number counts.
-	if p.Step == 0 || first < p.Next {
-		return
-	}
-
+//   - stream: the offset of the frame in the FLAC stream itself. It matters only before the first whole frame.
+func (p *Position) Miss(header frame.Header, stream int64) {
 	// The size of a block can be as wrong as a number, so a frame counts for no more samples than a block of the stream
 	// can have.
 	size := int64(min(header.BlockSize, max(p.Last.BlockSize, cmp.Or(p.Largest, header.BlockSize))))
+
+	// Nothing shows what the number counts yet.
+	if p.Starting() {
+		if stream >= 0 {
+			p.apart += size
+			p.opening.note(header, stream)
+		}
+
+		return
+	}
+
+	first := p.Step.First(header)
+	if first < p.Next {
+		return
+	}
+
 	silent, seen := p.Step.After(header)-p.Next, p.seen
 
 	// A frame that starts before the end of the one noted last corrects it.
@@ -143,10 +159,13 @@ func (p *Position) MoveTo(sample int64) {
 // The gap before it gives silence for all of its samples when the bytes there can have held them. Otherwise it gives
 // silence for the damaged frames whose headers were seen, and for as many others as can be missing without a trace.
 //
+// Before the first whole frame of the stream, the gap gives silence for all of its samples or none. A stream that is
+// joined midway starts with a higher index too, and nothing is missing there.
+//
 // Parameters:
 //   - header: the frame's header.
-//   - lost: the number of bytes between the two.
-//   - size: the size of the frame before in bytes.
+//   - lost: the number of bytes between the two. For the first whole frame, it is the offset in the FLAC stream itself.
+//   - size: the size of a missing frame in bytes, as far as the frames around the gap show it.
 //
 // Returns:
 //   - int64: the number of silent samples in the place of those that the stream lacks before the frame.
@@ -158,7 +177,11 @@ func (p *Position) Pass(header frame.Header, lost, size int64) int64 {
 	missing := max(p.Step.First(header)-p.Next, 0)
 	longest := p.maxSilence(header)
 
-	if p.Last.BlockSize > 0 {
+	switch {
+	case p.Starting():
+		missing = p.lostStart(header, lost, size)
+		longest = missing
+	case p.Last.BlockSize > 0:
 		// Frames with numbers in a row lack nothing between them, whatever their block sizes.
 		if header.Number == p.Last.Number+1 {
 			missing = 0
@@ -171,6 +194,7 @@ func (p *Position) Pass(header frame.Header, lost, size int64) int64 {
 
 			p.Broken = true
 		}
+	default:
 	}
 
 	p.stand(header, p.Step.After(header))
@@ -289,4 +313,5 @@ func (p *Position) restart(header frame.Header) {
 func (p *Position) stand(last frame.Header, next int64) {
 	p.Last, p.Next = last, next
 	p.silent, p.seen, p.apart = 0, 0, 0
+	p.opening = opening{number: 0, audio: 0, seen: false}
 }

@@ -5,6 +5,7 @@ package walk
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"slices"
 	"testing"
@@ -128,40 +129,115 @@ func TestOpenMarker(t *testing.T) {
 	}
 }
 
-// TestFirstFrameMissing checks that a stream whose first frames are gone keeps its place, and that
-// one that was joined midway starts at once.
-func TestFirstFrameMissing(t *testing.T) {
+// TestStartMidway checks that a stream that is joined midway starts at its first whole frame, without silence before it.
+// It can be joined right before a frame or inside one, and the metadata before it can be larger than all of the audio.
+func TestStartMidway(t *testing.T) {
 	t.Parallel()
 
 	made := flactest.FixedRecording(28, 2, 200, 80)
+	cover := flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 200_000), Last: true}
+	table := flactest.SeekTable(flactest.SeekPoint{Sample: 9 * 80, Offset: 0, BlockSize: 80})
 
+	// Each case has the metadata of a stream.
+	for name, metadata := range map[string][]byte{
+		"STREAMINFO":                    flactest.FixedInfo(80, 0),
+		"a length":                      flactest.FixedInfo(80, 200*80),
+		"a cover":                       flactest.FixedInfo(80, 0, cover),
+		"a seek table that starts late": flactest.FixedInfo(80, 0, table, cover),
+		"no metadata":                   nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// The rest of the frame before is damaged audio. Close to the start, it can also be the first frame itself.
+			for _, join := range []struct{ first, rest int }{
+				{1, 0}, {9, 0}, {9, 40}, {50, 0}, {50, 40}, {51, 0}, {51, 40}, {150, 0}, {150, 40},
+			} {
+				before, frames := made.Frames[join.first-1], slices.Clone(made.Frames[join.first:])
+				frames[0] = slices.Concat(before[len(before)-join.rest:], frames[0])
+
+				files := map[string][]byte{"native": slices.Concat(metadata, slices.Concat(frames...))}
+				if metadata != nil {
+					// Small pages have many headers, which are no part of the stream.
+					ogg := flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}
+					files["ogg"] = slices.Concat(ogg.Pages(metadata, frames...)...)
+				}
+
+				for kind, file := range files {
+					for _, walker := range startBoth(t, file) {
+						at := fmt.Sprintf("%s, frame %d, %d bytes before it", kind, join.first, join.rest)
+
+						assert.Equal(t, int64(join.first*80), walker.Index(), at)
+
+						got := play(walker)
+						assert.True(t, slices.Equal(made.Samples[2*80*join.first:], got.samples), at)
+						assert.Zero(t, got.stats.Silenced, at)
+						assert.Equal(t, int64(200*80), walker.Index(), at)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestStartDamaged checks that damaged frames at the start give silence for all of their samples, also when it takes
+// longer than the limits for frames that are missing without a trace. A seek into the silence gives what is left of it.
+func TestStartDamaged(t *testing.T) {
+	t.Parallel()
+
+	cover := flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 200_000), Last: true}
+	table := flactest.SeekTable(flactest.SeekPoint{Sample: 100 * 80, Offset: 0, BlockSize: 80})
+
+	// Each case has the first frame of the stream and the first whole one. The damaged ones can be quiet, or have damaged
+	// headers.
 	tests := []struct {
-		name     string
-		metadata []byte
-		gone     int
-		silent   int
+		name          string
+		metadata      []byte
+		start, whole  int
+		quiet, header bool
 	}{
-		{"one frame", flactest.FixedInfo(80, 0), 1, 80},
-		{"as many as silence can fill", flactest.FixedInfo(80, 0), 50, 50 * 80},
-		{"joined midway", flactest.FixedInfo(80, 0), 51, 0},
-		{"no metadata", nil, 1, 0},
+		{"one frame", flactest.FixedInfo(80, 0), 0, 1, false, false},
+		{"one header", flactest.FixedInfo(80, 0), 0, 1, false, true},
+		{"many frames", flactest.FixedInfo(80, 200*80), 0, 120, false, false},
+		{"many headers", flactest.FixedInfo(80, 0, cover), 0, 120, false, true},
+		{"quiet frames before loud ones", flactest.FixedInfo(80, 0), 0, 120, true, false},
+		{"after a splice", flactest.FixedInfo(80, 0, table, cover), 100, 103, false, false},
+		{"headers after a splice", flactest.FixedInfo(80, 0, table, cover), 100, 103, false, true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			stream := append(slices.Clone(tt.metadata), made.From(tt.gone)...)
-			start := int64(tt.gone*80 - tt.silent)
+			made := flactest.FixedRecording(29, 2, 200, 80)
 
-			for _, walker := range startBoth(t, stream) {
-				assert.Equal(t, start, walker.Index())
-				assert.Equal(t, Stats{Frames: 1, Resyncs: 0, Silenced: int64(tt.silent)}, walker.Stats)
+			for at := tt.start; at < tt.whole; at++ {
+				if tt.quiet {
+					made.Frames[at] = flactest.Silence(2, 80).ConstantFrame(uint64(at))
+				}
 
-				got, err := flactest.ReadAll(walker.Read, 1000)
-				require.Equal(t, io.EOF, err)
-				assert.Equal(t, slices.Concat(make([]int32, 2*tt.silent), made.Samples[2*80*tt.gone:]), got)
-				assert.Equal(t, int64(200*80), walker.Index())
+				made.Frames[at] = flactest.Damaged(made.Frames[at])
+
+				if tt.header {
+					made.Frames[at][0] ^= 1
+				}
+			}
+
+			clear(made.Samples[2*80*tt.start : 2*80*tt.whole])
+
+			walkers := startBoth(t, append(slices.Clone(tt.metadata), made.From(tt.start)...))
+
+			for _, walker := range walkers {
+				assert.Equal(t, int64(tt.start*80), walker.Index())
+
+				got := play(walker)
+				assert.True(t, slices.Equal(made.Samples[2*80*tt.start:], got.samples))
+				assert.Equal(t, int64((tt.whole-tt.start)*80), got.stats.Silenced)
+			}
+
+			for _, sample := range []int{tt.start * 80, tt.whole*80 - 1, tt.whole * 80} {
+				require.NoError(t, seek(t.Context(), walkers[1], int64(sample)))
+				assert.True(t, slices.Equal(made.Samples[2*sample:], play(walkers[1]).samples), "sample %d", sample)
 			}
 		})
 	}

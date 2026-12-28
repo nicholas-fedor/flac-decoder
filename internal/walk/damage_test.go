@@ -325,3 +325,54 @@ func TestOggDamage(t *testing.T) {
 		})
 	}
 }
+
+// TestStartJoinedInDamage checks that a stream that is joined midway starts without silence for frames that it never had.
+// Damaged frames can come first, or the rest of a frame that is far larger than the ones after it.
+func TestStartJoinedInDamage(t *testing.T) {
+	t.Parallel()
+
+	const (
+		size  = 80
+		whole = 120
+	)
+
+	loud, quiet := flactest.FixedRecording(65, 2, 160, size), flactest.FixedRecording(66, 2, 160, size)
+
+	for number := whole; number < 160; number++ {
+		quiet.Frames[number] = flactest.Silence(2, size).ConstantFrame(uint64(number))
+	}
+
+	clear(quiet.Samples[whole*2*size:])
+
+	headless := slices.Clone(quiet.Frames[whole-5 : whole])
+	for at, frame := range headless {
+		headless[at] = slices.Concat([]byte{0}, frame[1:])
+	}
+
+	damaged := slices.Clone(loud.Frames[80:whole])
+	for at, frame := range damaged {
+		damaged[at] = flactest.Damaged(frame)
+	}
+
+	// Each case has the bytes before the first whole frame.
+	for name, tt := range map[string]struct {
+		made   *flactest.Recording
+		before []byte
+	}{
+		"before damaged frames":       {loud, slices.Concat(damaged...)},
+		"in a loud frame":             {quiet, quiet.Frames[whole-1][30:]},
+		"before loud damaged headers": {quiet, slices.Concat(headless...)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, walker := range startBoth(t, slices.Concat(flactest.FixedInfo(size, 0), tt.before, tt.made.From(whole))) {
+				assert.Equal(t, int64(whole*size), walker.Index())
+
+				got := play(walker)
+				assert.True(t, slices.Equal(tt.made.Samples[whole*2*size:], got.samples))
+				assert.Zero(t, got.stats.Silenced)
+			}
+		})
+	}
+}

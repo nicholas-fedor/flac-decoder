@@ -82,7 +82,8 @@ func TestPosition(t *testing.T) {
 					stands.restart(header)
 				}
 
-				missing := stands.Pass(header, 0, 0)
+				// There are always bytes enough for the missing frames.
+				missing := stands.Pass(header, 1<<20, 0)
 				assert.Equal(t, want, met{want.number, want.blockSize, missing, stands.Next})
 			}
 		})
@@ -166,7 +167,7 @@ func TestPassSeen(t *testing.T) {
 			stands.StandAfter(numbered(4, 80, false), 80)
 
 			for number := range test.seen {
-				stands.Miss(numbered(test.first+number, 80, false))
+				stands.Miss(numbered(test.first+number, 80, false), 0)
 			}
 
 			assert.Equal(t, test.want, stands.Pass(numbered(test.number, 80, false), 1600, 10000))
@@ -225,39 +226,36 @@ func TestKeep(t *testing.T) {
 }
 
 // TestPositionMiss checks which damaged frames give silence at the end. Any number of them in a row give it for all of
-// their samples. One that starts before the next sample or too far after the others gives none. Neither does one before
-// the first whole frame.
+// their samples. One that starts before the next sample or too far after the others gives none.
 func TestPositionMiss(t *testing.T) {
 	t.Parallel()
 
 	// Each case has a number of damaged frames in a row after a whole one, and then another damaged one.
 	for name, test := range map[string]struct {
-		step  Numbering
 		inRow int64
 		then  frame.Header
 		want  int64
 	}{
-		"the next frame":                        {80, 0, numbered(5, 80, false), 80},
-		"a later frame":                         {80, 0, numbered(7, 80, false), 3 * 80},
-		"the last within reach":                 {80, 0, numbered(55, 80, false), 51 * 80},
-		"one beyond that":                       {80, 0, numbered(56, 80, false), 0},
-		"an earlier frame":                      {80, 0, numbered(4, 80, false), 0},
-		"before any frame proved":               {0, 0, numbered(5, 80, false), 0},
-		"after a row, the last within reach":    {80, 200, numbered(255, 80, false), 251 * 80},
-		"after a row, one beyond that":          {80, 200, numbered(256, 80, false), 200 * 80},
-		"after a row, a lower number":           {80, 200, numbered(150, 80, false), 146 * 80},
-		"after a row, a block longer than that": {80, 200, numbered(205, 52*80, false), 200 * 80},
+		"the next frame":                        {0, numbered(5, 80, false), 80},
+		"a later frame":                         {0, numbered(7, 80, false), 3 * 80},
+		"the last within reach":                 {0, numbered(55, 80, false), 51 * 80},
+		"one beyond that":                       {0, numbered(56, 80, false), 0},
+		"an earlier frame":                      {0, numbered(4, 80, false), 0},
+		"after a row, the last within reach":    {200, numbered(255, 80, false), 251 * 80},
+		"after a row, one beyond that":          {200, numbered(256, 80, false), 200 * 80},
+		"after a row, a lower number":           {200, numbered(150, 80, false), 146 * 80},
+		"after a row, a block longer than that": {200, numbered(205, 52*80, false), 200 * 80},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			stands := Position{Largest: 80, Last: numbered(4, 80, false), Next: 5 * 80, Step: test.step}
+			stands := Position{Largest: 80, Last: numbered(4, 80, false), Next: 5 * 80, Step: 80}
 
 			for number := range test.inRow {
-				stands.Miss(numbered(5+number, 80, false))
+				stands.Miss(numbered(5+number, 80, false), 0)
 			}
 
-			stands.Miss(test.then)
+			stands.Miss(test.then, 0)
 			assert.Equal(t, test.want, stands.Finish())
 			assert.Equal(t, 5*80+test.want, stands.Next)
 			assert.Zero(t, stands.Finish())
@@ -288,7 +286,7 @@ func TestMissBlockSize(t *testing.T) {
 			stands.StandAfter(numbered(0, test.last, false), 1)
 
 			for number := range int64(3) {
-				stands.Miss(numbered(int64(test.last)+number*4096, 4096, false))
+				stands.Miss(numbered(int64(test.last)+number*4096, 4096, false), 0)
 			}
 
 			assert.Equal(t, test.want, stands.Finish())
@@ -305,11 +303,11 @@ func TestMissConfirmed(t *testing.T) {
 		stands := Position{Total: total, Step: 80}
 
 		stands.MoveTo(5 * 80)
-		stands.Miss(numbered(5, 80, false))
+		stands.Miss(numbered(5, 80, false), 0)
 		assert.Equal(t, want, stands.Finish(), "a length of %d", total)
 
 		stands.StandAfter(numbered(4, 80, false), 80)
-		stands.Miss(numbered(5, 80, false))
+		stands.Miss(numbered(5, 80, false), 0)
 		assert.Equal(t, int64(51*80), stands.Pass(numbered(105, 80, false), 0, 100), "a length of %d", total)
 	}
 }
@@ -346,7 +344,7 @@ func TestStandAfter(t *testing.T) {
 
 	stands := Position{Step: 1, Settled: true}
 
-	stands.Miss(numbered(3, 80, false))
+	stands.Miss(numbered(3, 80, false), 0)
 	stands.StandAfter(numbered(9, 80, false), 80)
 	assert.Equal(t, int64(800), stands.Next)
 	assert.Zero(t, stands.Finish())
@@ -374,7 +372,7 @@ func TestStepBack(t *testing.T) {
 		stands := Position{Limit: Place{Offset: 900, Sample: 800}, Found: 80, proven: true, Surveyed: test.surveyed}
 
 		stands.StandAfter(numbered(5, 80, false), 80)
-		stands.Miss(numbered(7, 80, false))
+		stands.Miss(numbered(7, 80, false), 0)
 		assert.Equal(t, int64(2*80), stands.StepBack(numbered(test.number, 20, false), test.end), name)
 
 		assert.True(t, stands.Broken, name)
