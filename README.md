@@ -140,8 +140,8 @@ if stats.Silenced > 0 {
 
 Some gaps give less silence or none:
 
-- One gap gives at most 5 seconds and at most 50 blocks of silence. After a longer one, `Position` jumps ahead.
-- Before the first whole frame, silence needs STREAMINFO and a gap within those limits. The stream otherwise starts at that frame.
+- Frames that are missing without a trace give at most 5 seconds and at most 50 blocks of silence. One whole block always counts, even when it is longer than 5 seconds. After a longer gap, `Position` jumps ahead.
+- Before the first whole frame, silence needs STREAMINFO and a gap within those limits, damaged frames included. The stream otherwise starts at that frame.
 - After the last whole frame, only damaged frames with a whole header give silence. Nothing shows how many others are missing.
 
 ### Converting Samples

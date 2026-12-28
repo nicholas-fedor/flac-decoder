@@ -335,3 +335,48 @@ func TestSeekWrongNumbers(t *testing.T) {
 		})
 	}
 }
+
+// TestSeekLongDamage checks that a seek into a gap gives what is left of a decode from the start, when only a part of the
+// gap has damaged frames and the rest is missing without a trace. The silence there depends on all damaged frames since the
+// last whole one, wherever they are.
+func TestSeekLongDamage(t *testing.T) {
+	t.Parallel()
+
+	const (
+		start, half, whole = 20, 80, 140
+		// silent is the first frame that silence can stand for, as many frames before the whole one as were seen and 50.
+		silent = whole - (half - start) - 50
+	)
+
+	// Each case has the first damaged frame of the gap.
+	for name, damaged := range map[string]int{"damaged frames first": start, "damaged frames last": half} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			made := flactest.FixedRecording(231, 2, 300, partBlock)
+
+			for at := start; at < whole; at++ {
+				made.Frames[at] = nil
+			}
+
+			for at := damaged; at < damaged+half-start; at++ {
+				made.Frames[at] = flactest.Damaged(flactest.Silence(2, partBlock).ConstantFrame(uint64(at)))
+			}
+
+			clear(made.Samples[2*start*partBlock : 2*whole*partBlock])
+
+			walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, 0), made.From(0)...)))
+			require.NoError(t, err)
+
+			for _, number := range []int{100, silent, half - 1, half, half + 1, whole - 1, whole} {
+				sample := int64(number*partBlock + 3)
+
+				require.NoError(t, Find(t.Context(), walker, sample))
+				require.Equal(t, sample, walker.Index())
+				assert.True(t, slices.Equal(made.Samples[2*sample:], play(walker).samples), "sample %d", sample)
+			}
+
+			require.NotEmpty(t, walker.Parts)
+		})
+	}
+}

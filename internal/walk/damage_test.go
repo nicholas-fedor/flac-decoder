@@ -76,6 +76,7 @@ func TestDamagedEnd(t *testing.T) {
 	made.Frames[4][50] ^= 1
 	made.Frames[5][50] ^= 1
 
+	// Each case has what follows two damaged frames, and how the stream then ends.
 	tests := []struct {
 		name            string
 		after           []byte
@@ -108,27 +109,63 @@ func TestDamagedEnd(t *testing.T) {
 	}
 }
 
-// TestDamagedEndLimit checks that the silence at the end of a stream is no longer than in the middle.
-func TestDamagedEndLimit(t *testing.T) {
+// TestLongDamage checks that damaged frames give silence for all of their samples when it takes longer than the limits for
+// frames that are missing without a trace. A seek into the silence gives what a decode from the start gives.
+func TestLongDamage(t *testing.T) {
 	t.Parallel()
 
-	const (
-		size    = 60000
-		longest = 5 * 44100
-	)
-
-	made := flactest.FixedRecording(36, 1, 7, size)
-	for at := 2; at < 6; at++ {
-		made.Frames[at] = flactest.Damaged(made.Frames[at])
+	// Each case damages a range of the frames, which can be quiet ones.
+	tests := []struct {
+		name         string
+		frames, size int
+		from, to     int
+		quiet        bool
+	}{
+		{"more than 50 blocks", 200, 80, 20, 180, false},
+		{"more than 50 blocks at the end", 200, 80, 20, 200, false},
+		{"quiet frames between loud ones", 200, 80, 20, 180, true},
+		{"quiet frames at the end", 200, 80, 20, 200, true},
+		{"more than 5 seconds", 6, 60000, 1, 5, false},
 	}
 
-	for whole, frames := range [][][]byte{made.Frames[:6], made.Frames} {
-		for _, walker := range startBoth(t, slices.Concat(frames...)) {
-			_, err := flactest.ReadAll(walker.Read, 5000)
-			require.Equal(t, io.EOF, err)
-			assert.Equal(t, int64(len(frames)*size), walker.Index())
-			assert.Equal(t, Stats{Frames: int64(2 + whole), Resyncs: int64(whole), Silenced: longest}, walker.Stats)
-		}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			made, total := flactest.FixedRecording(36, 1, tt.frames, tt.size), tt.frames*tt.size
+
+			for at := tt.from; at < tt.to; at++ {
+				if tt.quiet {
+					made.Frames[at] = flactest.Silence(1, tt.size).ConstantFrame(uint64(at))
+				}
+
+				made.Frames[at] = flactest.Damaged(made.Frames[at])
+			}
+
+			clear(made.Samples[tt.from*tt.size : tt.to*tt.size])
+
+			info := flactest.VariableInfo(44100, 1, 16)
+			ogg := flactest.OggStream{Segments: 255, Serial: flactest.FLACSerial}.Pages(info, made.Frames...)
+
+			for name, stream := range map[string][]byte{"native": made.From(0), "ogg": slices.Concat(ogg...)} {
+				walkers := startBoth(t, stream)
+
+				for _, walker := range walkers {
+					got := play(walker)
+					require.Equal(t, io.EOF, got.end, name)
+					assert.True(t, slices.Equal(made.Samples, got.samples), name)
+					assert.Equal(t, int64((tt.to-tt.from)*tt.size), got.stats.Silenced, name)
+				}
+
+				file := walkers[1]
+				assert.Equal(t, int64(total), file.Position.Limit.Sample, name)
+
+				for _, sample := range []int{tt.from*tt.size - 1, tt.from * tt.size, tt.to*tt.size - 1} {
+					require.NoError(t, seek(t.Context(), file, int64(sample)), name)
+					assert.True(t, slices.Equal(made.Samples[sample:], play(file).samples), "%s, sample %d", name, sample)
+				}
+			}
+		})
 	}
 }
 
