@@ -10,7 +10,8 @@
 //
 // [OpenStream] decodes any [io.Reader], such as a network stream. [Open] decodes a file from its
 // start, finds its length and can seek. Both step over the metadata and find the first whole frame.
-// Neither closes its source.
+// A stream that is joined midway starts there. When it is joined inside its very first frame, it starts at
+// sample 0 with silence for that frame. Neither function closes its source.
 //
 // The stream can be a native one or the first FLAC stream in an Ogg file. Both functions tell the two apart.
 //

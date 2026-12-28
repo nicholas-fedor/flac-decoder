@@ -100,6 +100,8 @@ Samples are interleaved `int32` values:
 
 A stream that ends inside a frame, or before the length in its STREAMINFO, gives `io.ErrUnexpectedEOF` in place of `io.EOF`. You still get everything before the cut. Without that length, a stream that was cut between two frames looks complete and gives `io.EOF`.
 
+You can join a stream midway, such as a web radio. It then starts at its first whole frame, and `Position` gives the index of that. When you join inside the very first frame, the stream starts at sample 0 instead, with silence for that frame.
+
 The decoder does not close the reader you pass it.
 
 ### Decoding a File
@@ -141,7 +143,7 @@ if stats.Silenced > 0 {
 Some gaps give less silence or none:
 
 - Frames that are missing without a trace give at most 5 seconds and at most 50 blocks of silence. One whole block always counts, even when it is longer than 5 seconds. After a longer gap, `Position` jumps ahead.
-- Before the first whole frame, silence needs STREAMINFO and a gap within those limits, damaged frames included. The stream otherwise starts at that frame.
+- Before the first whole frame, damaged frames give silence when the stream has STREAMINFO and their bytes or headers account for the whole gap. The stream otherwise starts at that frame.
 - After the last whole frame, only damaged frames with a whole header give silence. Nothing shows how many others are missing.
 
 ### Converting Samples

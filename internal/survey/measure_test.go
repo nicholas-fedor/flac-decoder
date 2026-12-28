@@ -293,7 +293,7 @@ func TestMeasureLoneFrame(t *testing.T) {
 	got, again := flactest.ReadAll(walker.Read, 100)
 	assert.Equal(t, want, got)
 	assert.Equal(t, end, again)
-	assert.Len(t, got, 2*(1+7*20))
+	assert.Len(t, got, 2*7*20)
 }
 
 // TestSeekReplay checks that a file plays the same again after a seek, although the frames of its second stream have
@@ -362,5 +362,28 @@ func TestReadRepeatOther(t *testing.T) {
 		want, got := play(stream), play(walker)
 		assert.Equal(t, int64(2*size+size/2), got.stats.Silenced, name)
 		assert.True(t, slices.Equal(want.samples, got.samples), name)
+	}
+}
+
+// TestLenSplice checks that a stream that a server sends from the middle does not lack the samples before that. The
+// length is then that of the first stream, although another one after it reaches the length in STREAMINFO.
+func TestLenSplice(t *testing.T) {
+	t.Parallel()
+
+	made, other := flactest.FixedRecording(67, 2, 130, 80), flactest.FixedRecording(68, 2, 160, 80)
+
+	// Each case has the frame that the stream starts with.
+	for name, first := range map[string]int{"near the start": 9, "far from it": 70} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			table := flactest.SeekTable(flactest.SeekPoint{Sample: uint64(first * 80), Offset: 0, BlockSize: 80})
+
+			file := slices.Concat(flactest.FixedInfo(80, 160*80, table), made.From(first), other.From(0))
+
+			walker, err := openFile(t.Context(), bytes.NewReader(file))
+			require.NoError(t, err)
+			assert.Equal(t, int64(130*80), walker.Position.Limit.Sample)
+		})
 	}
 }

@@ -54,7 +54,12 @@ func TestEnter(t *testing.T) {
 	assert.Zero(t, walker.size)
 
 	require.NoError(t, seek(t.Context(), walker, 30*size))
-	assert.Equal(t, place(made, 30, size), walker.Here())
+
+	// The walker has come from the start of the file, where the bytes start to count.
+	want := place(made, 30, size)
+	want.Stream += before.Start.Stream
+
+	assert.Equal(t, want, walker.Here())
 }
 
 // TestReach checks where the walker comes to for a sample, and that it reads only the headers of the frames before it.

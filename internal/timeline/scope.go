@@ -10,6 +10,12 @@ import "github.com/nicholas-fedor/flac-decoder/frame"
 type Scope struct {
 	// Start is the place where the search for the first frame starts, and the index of the first sample there.
 	Start Place
+	// Splice is the index of the first sample by the seek table, or 0. A server names it when it sends a stream from
+	// the middle.
+	Splice int64
+	// Lost is the index of the first sample that the stream has lost before its first frame. When it has lost none, it
+	// is the index of that frame.
+	Lost int64
 	// Limit is the end of the stream that the file starts with, or the zero place for a stream that cannot seek.
 	Limit Place
 	// Total is the length in STREAMINFO. It is 0 when that is unknown, or when the frames have shown that the stream
@@ -17,6 +23,8 @@ type Scope struct {
 	Total int64
 	// Largest is the maximum block size in STREAMINFO, or 0 when that is unknown.
 	Largest int
+	// LargestFrame is the maximum frame size in STREAMINFO in bytes, or 0 when that is unknown.
+	LargestFrame int64
 	// Found is the numbering that every move goes back to. It is 0 until the end of the stream is known, except in
 	// a search inside some of the frames.
 	Found Numbering
@@ -58,7 +66,7 @@ func (s *Scope) Final() bool {
 
 // Needs reports whether the stream can only reach the length in STREAMINFO with a frame at a sample.
 //
-// Silence stands for the frames that are missing between the start of the audio and the first one.
+// It cannot get back the frames that it has lost before its first one.
 //
 // Parameters:
 //   - first: the first frame of the stream.
@@ -67,9 +75,9 @@ func (s *Scope) Final() bool {
 // Returns:
 //   - bool: whether it does. It is false when that length is unknown.
 func (s *Scope) Needs(first Place, sample int64) bool {
-	silent := s.Start.Sample <= sample && sample < first.Sample
+	lost := s.Lost <= sample && sample < first.Sample
 
-	return sample < s.Total && !silent
+	return sample < s.Total && !lost
 }
 
 // PartOf returns the part of the file to search for a sample.
@@ -117,7 +125,8 @@ func (s *Scope) Whole() Part {
 //   - Scope: the scope.
 func (s *Scope) Within(start, limit Place, step Numbering) Scope {
 	return Scope{
-		Start: start, Limit: limit, Total: s.Total, Largest: s.Largest, Found: step, proven: true, Surveyed: s.Surveyed,
+		Start: start, Splice: 0, Lost: start.Sample, Limit: limit, Total: s.Total, Largest: s.Largest,
+		LargestFrame: s.LargestFrame, Found: step, proven: true, Surveyed: s.Surveyed,
 	}
 }
 

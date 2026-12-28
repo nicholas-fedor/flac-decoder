@@ -91,9 +91,14 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 
 // OpenStream opens a stream for decoding. It can be a native stream or the first FLAC stream in an Ogg file.
 //
-// It reads STREAMINFO, steps over the other metadata and decodes the first frame. A stream with no
-// metadata starts at its first whole frame, and so does one whose metadata leads into the audio.
-// The stream can start after other bytes. The decoder does not close src.
+// It reads STREAMINFO and the first seek point, steps over the other metadata and decodes the first whole frame.
+// A stream that is joined midway starts at that frame. The stream can start after other bytes. The decoder does
+// not close src.
+//
+// Damaged frames before the first whole one give silence when the stream has STREAMINFO, and their bytes or
+// headers account for the gap. After a damaged frame whose header is whole, frames can also be missing without a
+// trace, up to the limits of [Decoder.Read]. The gap starts at sample 0, or at the sample that the seek table names
+// for the first frame. When a stream is joined inside its very first frame, the rest of that is a damaged frame too.
 //
 // Parameters:
 //   - ctx: cancels the search for the first frame.
@@ -161,6 +166,7 @@ func (d *Decoder) Position() int64 {
 // Damaged and missing frames give silence of the same length, so every later sample keeps its place.
 // Frames that are missing without a trace give silence for at most 5 seconds and at most 50 blocks. One whole block
 // always counts, even when it is longer than 5 seconds. After a longer gap, [Decoder.Position] jumps ahead.
+// Before the first whole frame, the whole gap gives silence or none of it does, as [OpenStream] describes.
 //
 // Read goes on with another stream that follows in the same format. It ends where the sample rate, the
 // number of channels or the bit depth changes. After a read error, the next Read goes on from the same

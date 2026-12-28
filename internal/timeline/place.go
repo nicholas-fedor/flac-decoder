@@ -13,7 +13,8 @@ type Place struct {
 	Sample int64
 	// Stream is the offset in the FLAC stream itself, which leaves out the other bytes of an Ogg file. A move to the
 	// place goes on counting from it. Two places compare only when the decoder has read on from one to the other. It
-	// means nothing in a place that only bounds a search, such as the end of the stream.
+	// means nothing in a place that only bounds a search, such as the end of the stream. The metadata ends at 0. When
+	// it is damaged or missing, every offset is below 0, since nothing shows where it ends.
 	Stream int64
 }
 

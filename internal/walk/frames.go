@@ -174,7 +174,7 @@ func (w *Walker) accept(header frame.Header) {
 
 	// Bytes used since the frame before this one, or since a move, were not a whole frame.
 	start, coded := w.Source.Place(), w.coded
-	lost := start.Stream - w.Past().Stream
+	lost := start.Since(w.Past())
 
 	w.resynced = lost > 0
 	w.current, w.stream = start.Offset, start.Stream
@@ -194,8 +194,13 @@ func (w *Walker) accept(header frame.Header) {
 		w.Position.Guess(header, w.streamInfo)
 	}
 
+	// The metadata before the first frame holds none of the missing ones.
+	if w.Position.Starting() {
+		lost = start.Stream
+	}
+
 	// The missing frames can be as small as either of the two around them.
-	w.Block.Silence = w.Position.Pass(header, lost, min(coded, w.coded))
+	w.Block.Silence = w.Position.Pass(header, lost, min(cmp.Or(coded, w.coded), w.coded))
 }
 
 // advance moves to the next samples that Read gives and leaves out those before an index. No samples are

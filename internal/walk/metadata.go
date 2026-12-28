@@ -20,14 +20,9 @@ import (
 //   - error: a read or seek error, or why the metadata cannot be followed to its end. Frames can still
 //     come after damaged metadata.
 func (w *Walker) readMetadata() error {
-	start := w.Source.Place().Offset
-	types := []metadata.Type{metadata.TypeStreamInfo}
+	start := w.Source.Place()
 
-	if w.Source.Seekable() {
-		types = append(types, metadata.TypeSeekTable)
-	}
-
-	blocks, damage := metadata.Read(w.Source, types...)
+	blocks, damage := metadata.Read(w.Source, metadata.TypeStreamInfo, metadata.TypeSeekTable)
 	if damage != nil {
 		damage = fmt.Errorf("open stream: %w", damage)
 	}
@@ -36,24 +31,36 @@ func (w *Walker) readMetadata() error {
 		return damage
 	}
 
-	w.streamInfo, w.seekTable = blocks.StreamInfo, blocks.SeekTable
+	w.streamInfo, w.seekTable = blocks.StreamInfo, nil
 	w.Position.Total, w.Position.Largest = w.streamInfo.Samples, w.streamInfo.MaxBlockSize
+	w.Position.LargestFrame, w.Position.Splice = int64(w.streamInfo.MaxFrameSize), splice(blocks.SeekTable)
 
-	// The offsets in a seek table are those of a native stream.
-	if w.Source.Paged() {
-		w.seekTable = nil
+	if w.Source.Indexed() {
+		w.seekTable = blocks.SeekTable
 	}
 
-	follows, err := w.Source.EndMetadata(damage)
+	start, err := w.Source.EndMetadata(start, damage)
 	if err != nil {
 		return err
 	}
 
-	w.Position.Start.Offset = start
-
-	if follows {
-		w.Position.Start.Offset = w.Source.Place().Offset
-	}
+	w.Position.Start = start
 
 	return damage
+}
+
+// splice returns the index of the sample that a seek table names for the first frame. The points are in order, so only
+// the first one can name it.
+//
+// Parameters:
+//   - points: the seek table, or nil.
+//
+// Returns:
+//   - int64: the index, or 0 when the table names none.
+func splice(points []metadata.SeekPoint) int64 {
+	if len(points) == 0 || points[0].Offset != 0 {
+		return 0
+	}
+
+	return points[0].Sample
 }

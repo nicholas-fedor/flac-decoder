@@ -30,6 +30,8 @@ type Reader struct {
 	pages pages
 	// loose reports whether the last part was outside the pages.
 	loose bool
+	// omitted is the number of bytes outside the pages that Metadata has left out since the last call of Next.
+	omitted int64
 }
 
 // NewReader returns a reader of the FLAC stream inside an Ogg stream.
@@ -54,7 +56,7 @@ func NewReader(source io.Reader, head []byte, offset int64, holds func(data []by
 			source: source, buffer: bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), source), ReadSize),
 			holds: holds, offset: offset, checked: 0, used: 0, mirror: [mirrorSize]byte{},
 		},
-		loose: false,
+		loose: false, omitted: 0,
 	}
 }
 
@@ -113,7 +115,13 @@ func (r *Reader) Metadata() (Part, error) {
 
 		r.pages.used = next.size
 
-		if len(part.Data) > 0 && loose == next.stray {
+		if loose != next.stray {
+			r.omitted += int64(len(part.Data))
+
+			continue
+		}
+
+		if len(part.Data) > 0 {
 			r.loose = loose
 
 			return part, nil
@@ -152,6 +160,8 @@ func (r *Reader) MoveTo(offset int64) int64 {
 //   - error: [io.EOF] when the stream has ended or has no such page, or an error from the source, after which the
 //     next call reads the same part again.
 func (r *Reader) Next(until int64) (Part, error) {
+	r.omitted = 0
+
 	start, within := r.Offset(), r.links.current
 
 	// What counts is where the next page starts. After a move, that can be before the target, unlike the offset above.
@@ -184,6 +194,14 @@ func (r *Reader) Next(until int64) (Part, error) {
 //     the source starts before that.
 func (r *Reader) Offset() int64 {
 	return max(r.pages.offset+int64(r.pages.used), r.links.from)
+}
+
+// Omitted returns how many bytes outside the pages Metadata has left out since the last call of Next, which gives them.
+//
+// Returns:
+//   - int64: the number of bytes.
+func (r *Reader) Omitted() int64 {
+	return r.omitted
 }
 
 // Read reads bytes of the metadata, as Metadata does.

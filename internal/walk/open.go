@@ -17,8 +17,8 @@ var ErrNoStream = errors.New("no FLAC stream")
 
 // Rewind goes to the first frame.
 //
-// A stream with STREAMINFO starts at sample 0, so a first frame with a higher index shows a gap. A
-// gap too long to fill with silence shows a stream that was joined midway instead.
+// The stream starts with silence when damage has destroyed its first frames. Otherwise it starts at the first whole
+// frame, whatever the index of that is.
 //
 // Parameters:
 //   - ctx: cancels the search for the frame.
@@ -45,11 +45,7 @@ func (w *Walker) Rewind(ctx context.Context) error {
 		return err
 	}
 
-	if w.Index() > 0 {
-		w.Block.Silence, w.Stats.Silenced = 0, 0
-	}
-
-	w.Position.Start.Sample = w.Index()
+	w.Position.Begin(w.Index())
 
 	return nil
 }
@@ -90,11 +86,7 @@ func (w *Walker) Start(ctx context.Context, src *source.Source) error {
 	default:
 	}
 
-	w.info = Info{
-		SampleRate: w.streamInfo.SampleRate,
-		Channels:   w.streamInfo.Channels,
-		BitDepth:   w.streamInfo.BitDepth,
-	}
+	w.info = w.stated()
 
 	return nil
 }

@@ -23,16 +23,28 @@ const latestShare = 4
 // Otherwise a wrong size can have led the metadata into the audio, so a search has to go over its bytes again. A file
 // can read them again, so only a stream that cannot seek keeps them.
 //
+// From then on, offsets in the FLAC stream itself count from the end of the metadata. When it is damaged or
+// missing, nothing shows where that is, so all of them are below 0.
+//
 // Parameters:
+//   - start: where the metadata starts.
 //   - damage: the error that reading the metadata has ended with, or nil.
 //
 // Returns:
-//   - bool: whether a frame header comes there. It is false after damage.
+//   - timeline.Place: where to search for the first frame. That is the end of the metadata when a frame header comes
+//     there, and its start otherwise.
 //   - error: [ErrRead]. The source has not moved then.
-func (s *Source) EndMetadata(damage error) (bool, error) {
+func (s *Source) EndMetadata(start timeline.Place, damage error) (timeline.Place, error) {
+	end, omitted := s.stream+int64(s.ahead), int64(0)
+
+	// A file reads the metadata again as a part of the stream, with the bytes between its pages.
+	if s.Paged() && s.input.file != nil {
+		omitted = s.pages.Omitted()
+	}
+
 	follows, err := s.startsFrame()
 	if err != nil {
-		return false, err
+		return start, err
 	}
 
 	follows = follows && damage == nil
@@ -41,7 +53,27 @@ func (s *Source) EndMetadata(damage error) (bool, error) {
 		s.Pass(s.ahead)
 	}
 
-	return follows, nil
+	if damage != nil {
+		end += timeline.Unknown / 2 //nolint:mnd // Half of the range leaves room to count on.
+	}
+
+	start.Stream -= end + omitted
+	s.stream -= end
+
+	if follows {
+		return s.Place(), nil
+	}
+
+	return start, nil
+}
+
+// Indexed reports whether the offsets in a seek table lead to the frames in the source. They do so only in a native
+// file. An Ogg file has its page headers between the frames, and a stream that cannot seek has no use for them.
+//
+// Returns:
+//   - bool: whether they do.
+func (s *Source) Indexed() bool {
+	return s.input.file != nil && s.pages == nil
 }
 
 // Read gives the next bytes of the metadata.
@@ -79,11 +111,13 @@ func (s *Source) Read(dst []byte) (int, error) {
 //   - error: [errors.ErrUnsupported] for any other whence, for a stream that cannot seek and for an Ogg stream,
 //     whose pages do not show how far to move.
 func (s *Source) Seek(offset int64, whence int) (int64, error) {
-	if s.input.file == nil || s.pages != nil || whence != io.SeekCurrent {
+	if !s.Indexed() || whence != io.SeekCurrent {
 		return 0, errors.ErrUnsupported
 	}
 
-	s.MoveTo(timeline.Place{Offset: s.offset + int64(s.ahead) + offset, Sample: timeline.Unknown, Stream: 0})
+	passed := int64(s.ahead) + offset
+
+	s.MoveTo(timeline.Place{Offset: s.offset + passed, Sample: timeline.Unknown, Stream: s.stream + passed})
 
 	return s.offset, nil
 }

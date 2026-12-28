@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
@@ -49,6 +50,47 @@ func TestSourceHold(t *testing.T) {
 			input.Pass(1)
 			assert.Equal(t, landmarkNone, input.held, "%s, which is used up", name)
 		}
+	}
+}
+
+// TestSourceIndexed checks that the metadata keeps a seek table only where its offsets lead to the frames. A stream that
+// cannot seek and an Ogg file give the first point, and what comes after the table.
+func TestSourceIndexed(t *testing.T) {
+	t.Parallel()
+
+	first := flactest.SeekPoint{Sample: 800, Offset: 0, BlockSize: 80}
+	table := flactest.SeekTable(first, flactest.SeekPoint{Sample: 1600, Offset: 900, BlockSize: 80})
+	native := flactest.FixedInfo(80, 0, table, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 100), Last: true})
+	paged := slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(native)...)
+
+	for name, tt := range map[string]struct {
+		data []byte
+		file bool
+		want int
+	}{
+		"a native file":   {native, true, 2},
+		"a native stream": {native, false, 1},
+		"an Ogg file":     {paged, true, 1},
+		"an Ogg stream":   {paged, false, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			input := New(t.Context(), bytes.NewReader(tt.data))
+
+			if tt.file {
+				var err error
+
+				input, err = NewFile(t.Context(), bytes.NewReader(tt.data))
+				require.NoError(t, err)
+			}
+
+			blocks, err := metadata.Read(input, metadata.TypeSeekTable)
+			require.NoError(t, err)
+			require.Len(t, blocks.SeekTable, tt.want)
+			assert.Equal(t, metadata.SeekPoint{Sample: 800, Offset: 0, BlockSize: 80}, blocks.SeekTable[0])
+			assert.Equal(t, tt.want == 2, input.Indexed())
+		})
 	}
 }
 
@@ -206,16 +248,22 @@ func TestEndMetadata(t *testing.T) {
 		_, err := metadata.Read(input)
 		require.NoError(t, err, name)
 
-		starts, err := input.EndMetadata(nil)
+		start, err := input.EndMetadata(timeline.Place{Offset: 0, Sample: timeline.Unknown, Stream: 0}, nil)
 		require.ErrorIs(t, err, tt.err, name)
-		assert.Equal(t, tt.want, starts, name)
 
-		end := int64(0)
-		if starts {
-			end = int64(len(head))
+		// The stream itself counts from the end of the metadata.
+		want := timeline.Place{Offset: 0, Sample: timeline.Unknown, Stream: 0}
+
+		switch {
+		case tt.want:
+			want.Offset = int64(len(head))
+		case tt.err == nil:
+			want.Stream = -int64(len(head))
+		default:
 		}
 
-		assert.Equal(t, end, input.Place().Offset, name)
+		assert.Equal(t, want, start, name)
+		assert.Equal(t, want, input.Place(), name)
 	}
 
 	for want, end := range map[error]int64{nil: int64(len(head)), io.ErrUnexpectedEOF: 0} {
@@ -229,12 +277,35 @@ func TestEndMetadata(t *testing.T) {
 			_, err = metadata.Read(input)
 			require.NoError(t, err)
 
-			starts, failure := input.EndMetadata(want)
+			start, failure := input.EndMetadata(timeline.Place{Offset: 0, Sample: timeline.Unknown, Stream: 0}, want)
 			require.NoError(t, failure)
-			assert.Equal(t, want == nil, starts, "after the error %v", want)
+			assert.Equal(t, end, start.Offset, "after the error %v", want)
+
+			// Nothing shows where damaged metadata ends.
+			assert.Equal(t, want != nil, start.Stream < 0, "after the error %v", want)
+			assert.LessOrEqual(t, input.Place().Stream, int64(0), "after the error %v", want)
 		}
 
 		assert.Equal(t, end, stream.Place().Offset)
 		assert.Equal(t, int64(len(head)), file.Place().Offset)
+	}
+}
+
+// TestEndMetadataAgain checks that offsets start at the same number after any damaged metadata, however often the source
+// has read some before.
+func TestEndMetadataAgain(t *testing.T) {
+	t.Parallel()
+
+	input := newSource(bytes.NewReader(pattern(300)))
+
+	first, err := input.EndMetadata(input.Place(), io.ErrUnexpectedEOF)
+	require.NoError(t, err)
+	assert.Negative(t, first.Stream)
+
+	for range 3 {
+		again, err := input.EndMetadata(input.Place(), io.ErrUnexpectedEOF)
+		require.NoError(t, err)
+		assert.Equal(t, first, again)
+		assert.Equal(t, first, input.Place())
 	}
 }

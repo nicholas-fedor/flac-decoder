@@ -16,6 +16,7 @@ import (
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 	"github.com/nicholas-fedor/flac-decoder/internal/source"
+	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
 // TestDamage checks that a damaged frame gives silence of the same length, and that bytes between
@@ -321,6 +322,77 @@ func TestOggDamage(t *testing.T) {
 				require.NoError(t, seek(t.Context(), want[1], sample))
 				require.NoError(t, seek(t.Context(), got[1], sample))
 				assert.Equal(t, play(want[1]), play(got[1]), "after a seek to %d", sample)
+			}
+		})
+	}
+}
+
+// TestStartWaste checks that a damaged frame before the first whole one counts from where it starts, also when it has
+// cost so much work that the search leaves out the bytes after it. Those would show frames that the stream never had.
+func TestStartWaste(t *testing.T) {
+	t.Parallel()
+
+	made := flactest.FixedRecording(71, 2, 60, 80)
+
+	walker := new(Walker)
+	walker.Source = source.New(t.Context(), bytes.NewReader(flactest.Damaged(made.Frames[50])))
+	walker.streamInfo = metadata.StreamInfo{SampleRate: 44100, Channels: 2, BitDepth: 16}
+	walker.Position.Step, walker.Position.LargestFrame = 80, 10
+
+	header, err := walker.NextHeader(t.Context(), source.NoLimit)
+	require.NoError(t, err)
+
+	walker.waste = 2 * maxWaste
+	require.ErrorIs(t, walker.decodeFrame(header), errDamaged)
+	require.Positive(t, walker.Source.Place().Offset)
+
+	header.Number++
+	assert.Zero(t, walker.Position.Pass(header, 1<<20, 1))
+}
+
+// TestStartJoinedInDamage checks that a stream that is joined midway starts without silence for frames that it never had.
+// Damaged frames can come first, or the rest of a frame that is far larger than the ones after it.
+func TestStartJoinedInDamage(t *testing.T) {
+	t.Parallel()
+
+	const size, whole = 80, 120
+
+	loud, quiet := flactest.FixedRecording(65, 2, 160, size), flactest.FixedRecording(66, 2, 160, size)
+
+	for number := whole; number < 160; number++ {
+		quiet.Frames[number] = flactest.Silence(2, size).ConstantFrame(uint64(number))
+	}
+
+	clear(quiet.Samples[whole*2*size:])
+
+	headless := slices.Clone(quiet.Frames[whole-5 : whole])
+	for at, frame := range headless {
+		headless[at] = slices.Concat([]byte{0}, frame[1:])
+	}
+
+	damaged := slices.Clone(loud.Frames[80:whole])
+	for at, frame := range damaged {
+		damaged[at] = flactest.Damaged(frame)
+	}
+
+	// Each case has the bytes before the first whole frame.
+	for name, tt := range map[string]struct {
+		made   *flactest.Recording
+		before []byte
+	}{
+		"before damaged frames":       {loud, slices.Concat(damaged...)},
+		"in a loud frame":             {quiet, quiet.Frames[whole-1][30:]},
+		"before loud damaged headers": {quiet, slices.Concat(headless...)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, walker := range startBoth(t, slices.Concat(flactest.FixedInfo(size, 0), tt.before, tt.made.From(whole))) {
+				assert.Equal(t, int64(whole*size), walker.Index())
+
+				got := play(walker)
+				assert.True(t, slices.Equal(tt.made.Samples[whole*2*size:], got.samples))
+				assert.Zero(t, got.stats.Silenced)
 			}
 		})
 	}

@@ -36,6 +36,8 @@ func (w *Walker) Enter(ctx context.Context, within timeline.Scope, sample int64)
 //
 // Parameters:
 //   - before: the position at that time.
+//
+//nolint:gocritic // A deferred call needs a copy of the position, since the walker moves on until then.
 func (w *Walker) Leave(before timeline.Position) {
 	w.Position = before
 

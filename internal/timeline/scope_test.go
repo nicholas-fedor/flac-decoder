@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// TestScopeNeeds checks which samples a stream still needs a frame for. Silence stands for those before the first frame.
+// TestScopeNeeds checks which samples a stream still needs a frame for. It has lost those before its first frame.
 func TestScopeNeeds(t *testing.T) {
 	t.Parallel()
 
@@ -18,13 +18,13 @@ func TestScopeNeeds(t *testing.T) {
 		want          bool
 	}{
 		"before the audio":   {900, 50, true},
-		"in the silence":     {900, 100, false},
+		"a lost one":         {900, 100, false},
 		"in the first frame": {900, 300, true},
 		"the last sample":    {900, 899, true},
 		"the end":            {900, 900, false},
 		"an unknown length":  {0, 300, false},
 	} {
-		within := Scope{Start: Place{Sample: 100}, Total: test.total}
+		within := Scope{Lost: 100, Total: test.total}
 
 		assert.Equal(t, test.want, within.Needs(Place{Sample: 300}, test.sample), name)
 	}
@@ -101,7 +101,7 @@ func TestScopeWithin(t *testing.T) {
 
 	for _, surveyed := range []bool{false, true} {
 		stream := Scope{Limit: Place{Offset: 5000}, Total: 800, Found: 1, Surveyed: surveyed}
-		want := Scope{Start: start, Limit: limit, Total: 800, Found: 80, proven: true, Surveyed: surveyed}
+		want := Scope{Start: start, Lost: 5, Limit: limit, Total: 800, Found: 80, proven: true, Surveyed: surveyed}
 
 		assert.Equal(t, want, stream.Within(start, limit, 80))
 	}
