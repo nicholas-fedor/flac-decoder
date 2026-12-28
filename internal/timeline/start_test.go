@@ -179,6 +179,41 @@ func TestPassStartUnderstated(t *testing.T) {
 	}
 }
 
+// TestPassStartSplit checks that a damaged header does not split a long gap into two short ones, each of which a maximum
+// frame size that is too low can account for. Frames that headers or bytes show do not make the gap longer.
+func TestPassStartSplit(t *testing.T) {
+	t.Parallel()
+
+	const size = 4096
+
+	// Each case has the maximum frame size in STREAMINFO and the bytes before and after the start of the first damaged
+	// frame with a whole header. Then come the numbers of all such frames and that of the first whole frame.
+	for name, test := range map[string]struct {
+		largestFrame, before, after int64
+		headers                     []int64
+		number, want                int64
+	}{
+		"50 blocks before the header":   {10, 11000, 9000, []int64{50}, 51, 51 * size},
+		"25 blocks before and 25 after": {10, 11000, 9000, []int64{25}, 51, 51 * size},
+		"25 blocks before and 26 after": {10, 11000, 9000, []int64{25}, 52, 0},
+		"50 blocks before and 50 after": {10, 11000, 9000, []int64{50}, 101, 0},
+		"many headers after two frames": {12000, 18000, 60 * 9000, sequence(2, 62), 62, 62 * size},
+		"many bytes after two frames":   {12000, 18000, 50 * 9000, []int64{2}, 52, 52 * size},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			stands := Position{Largest: size, LargestFrame: test.largestFrame, Step: size}
+
+			for at, number := range test.headers {
+				stands.Miss(numbered(number, size, false), test.before+int64(at)*9000)
+			}
+
+			assert.Equal(t, test.want, stands.Pass(numbered(test.number, size, false), test.before+test.after, 14))
+		})
+	}
+}
+
 // TestPassStartBlocks checks that the size of the first whole block does not decide in a stream whose blocks differ. One
 // frame can hold as many samples as the longest block.
 func TestPassStartBlocks(t *testing.T) {
@@ -201,6 +236,19 @@ func TestPassStartBlocks(t *testing.T) {
 			assert.Equal(t, test.want, stands.Pass(header, test.lost, int64(size)*2), "%s before %d samples", name, size)
 		}
 	}
+}
+
+// TestPassStartShort checks that the bytes after a damaged header account for long blocks before a short whole one. The
+// two blocks without a header take more than 50 blocks as short as that one.
+func TestPassStartShort(t *testing.T) {
+	t.Parallel()
+
+	const longest = 4096
+
+	stands := Position{Largest: longest, LargestFrame: 12000, Step: 1}
+
+	stands.Miss(numbered(0, longest, true), 0)
+	assert.EqualValues(t, 3*longest, stands.Pass(numbered(3*longest, 128, true), 3*7500, 256))
 }
 
 // TestPassStartOverlap checks that samples in more than one damaged frame count once. Numbers that count samples can be

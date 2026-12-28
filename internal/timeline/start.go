@@ -160,6 +160,31 @@ func (p *Position) origin(first int64) int64 {
 	return p.Start.Sample
 }
 
+// frameBound returns the size that the largest frame of the stream counts with.
+//
+// Parameters:
+//   - header: the header of the first whole frame.
+//   - unseen: the number of samples before that frame that nothing shows, or [Unknown].
+//
+// Returns:
+//   - int64: the size in bytes.
+func (p *Position) frameBound(header frame.Header, unseen int64) int64 {
+	longest := p.longest(header)
+
+	// The missing blocks can be longer than the first whole one.
+	missing := header
+
+	missing.BlockSize = int(longest)
+
+	if p.LargestFrame > 0 && unseen <= p.maxSilence(missing) {
+		return p.LargestFrame
+	}
+
+	// The size in STREAMINFO can be unknown or too low. One that is too low lets the rest of one frame account for a
+	// long gap, so the largest frame is at least an uncompressed one there.
+	return max(p.LargestFrame, longest*int64(header.Channels*header.BitDepth)/bitsPerByte)
+}
+
 // longest returns how many samples the longest block of the stream can have.
 //
 // Parameters:
@@ -201,24 +226,32 @@ func (p *Position) lostStart(header frame.Header, audio, size int64) int64 {
 	}
 
 	start := p.origin(lowest)
+	hidden := first - lowest - earlier.shown(p.Step, header)
+
+	// The bytes from the damaged frame on can show the rest of the gap, whatever the size of the largest frame is.
+	if p.held(header, first-lowest, audio-leading, size, p.frameBound(header, Unknown)) {
+		hidden = 0
+	}
+
+	// A wrong header can split a long gap into two short ones, so the samples before and after it count together.
+	largest := p.frameBound(header, max(lowest-start, 0)+hidden)
 
 	// The stream has the first of the damaged frames that count, so only bytes before that one show earlier frames.
-	if !p.held(header, lowest-start, leading, size) {
+	if !p.held(header, lowest-start, leading, size, largest) {
 		return 0
 	}
 
-	// From that frame on, frames can also be missing without a trace. Bytes and headers are not combined, since the
-	// frames with whole headers take some of the bytes. The first whole block can be far shorter than the others.
-	hidden := first - lowest - earlier.shown(p.Step, header)
-
-	// Where the numbers count frames, the last block of the stream can be shorter than the missing ones.
+	// Where the numbers count frames, the last block of the stream can be shorter than the missing ones. Where they
+	// count samples, the first whole block can be far shorter than the longest one.
 	usual := header
 
 	usual.BlockSize = int(p.Step.Unit(header))
 
 	longest := max(p.maxSilence(usual), p.longest(header))
 
-	if hidden > longest && !p.held(header, first-lowest, audio-leading, size) {
+	// From the damaged frame on, frames can also be missing without a trace. Bytes and headers are not combined, since
+	// the frames with whole headers take some of the bytes.
+	if hidden > longest && !p.held(header, first-lowest, audio-leading, size, largest) {
 		return 0
 	}
 
@@ -234,27 +267,16 @@ func (p *Position) lostStart(header frame.Header, audio, size int64) int64 {
 //   - samples: the number of samples.
 //   - audio: the number of bytes.
 //   - size: the size of the first whole frame in bytes.
+//   - largest: the size of the largest frame in bytes.
 //
 // Returns:
 //   - bool: whether they have. It is true when there are no samples to hold.
-func (p *Position) held(header frame.Header, samples, audio, size int64) bool {
+func (p *Position) held(header frame.Header, samples, audio, size, largest int64) bool {
 	if samples <= 0 {
 		return true
 	}
 
 	longest := p.longest(header)
-	largest := p.LargestFrame
-
-	// The missing blocks can be longer than the first whole one.
-	missing := header
-
-	missing.BlockSize = int(longest)
-
-	// The size in STREAMINFO can be unknown or too low. One that is too low lets the rest of one frame account for a
-	// long gap, so the largest frame is at least an uncompressed one there.
-	if largest == 0 || samples > p.maxSilence(missing) {
-		largest = max(largest, longest*int64(header.Channels*header.BitDepth)/bitsPerByte)
-	}
 
 	// Blocks can differ in size, so what counts is how many bytes a sample takes.
 	quiet := float64(largest) / float64(quietShare*longest)
