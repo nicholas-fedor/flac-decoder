@@ -5,32 +5,6 @@ package timeline
 
 import "github.com/nicholas-fedor/flac-decoder/frame"
 
-// opening is what the headers of the damaged frames before the first whole frame of the stream show.
-type opening struct {
-	// rising is the damaged frames whose numbers rise.
-	rising row
-	// before is the same without the last of them, whose number can be wrong.
-	before row
-}
-
-// row is damaged frames in the order of their numbers. Only the first whole frame shows whether the numbers count
-// frames or samples, so the row holds what both would mean.
-type row struct {
-	// first is the coded number of the first frame.
-	first int64
-	// audio is the number of bytes between the metadata and the first frame.
-	audio int64
-	// number is the coded number of the last frame.
-	number int64
-	// frames is the number of frames.
-	frames int64
-	// samples is how many samples the frames hold when the numbers count samples. Those that two frames share count
-	// once.
-	samples int64
-	// end is the index after the last of these samples.
-	end int64
-}
-
 // Sizes that show how many frames the bytes at the start of the audio can have held.
 const (
 	// bitsPerByte is the number of bits in a byte.
@@ -42,83 +16,6 @@ const (
 	// size.
 	spread = 2
 )
-
-// note notes a damaged frame.
-//
-// When its number is not above that of the frame before it, one of the two can be wrong. The frame takes the place of
-// that one when it fits there. Otherwise it is a repeat or has a wrong number, and does not count.
-//
-// Parameters:
-//   - number: the coded number of the frame.
-//   - audio: the number of bytes between the metadata and the frame.
-//   - size: the number of samples that the frame counts for.
-func (o *opening) note(number, audio, size int64) {
-	earlier, fits := o.upTo(number)
-	if fits {
-		o.before, o.rising = earlier, earlier.with(number, audio, size)
-	}
-}
-
-// upTo returns the damaged frames that come before another frame.
-//
-// Parameters:
-//   - number: the coded number of that frame.
-//
-// Returns:
-//   - row: the damaged frames, without the last one when its number is too high.
-//   - bool: whether the frame can come after them. It cannot when the number of the last but one is too high as well.
-func (o *opening) upTo(number int64) (row, bool) {
-	for _, earlier := range []row{o.rising, o.before} {
-		if earlier.frames == 0 || earlier.number < number {
-			return earlier, true
-		}
-	}
-
-	var none row
-
-	return none, false
-}
-
-// shown returns how many samples the frames of the row hold.
-//
-// Parameters:
-//   - step: what the numbers count.
-//   - header: the header of the first whole frame, whose number is above those in the row.
-//
-// Returns:
-//   - int64: the number of samples.
-func (r row) shown(step Numbering, header frame.Header) int64 {
-	if step.CountsFrames(header) {
-		return r.frames * step.Unit(header)
-	}
-
-	// The samples from the whole frame on are its own.
-	return r.samples - max(r.end-header.Number, 0)
-}
-
-// with returns the row with one more frame.
-//
-// Parameters:
-//   - number: the coded number of the frame, which is above those in the row.
-//   - audio: the number of bytes between the metadata and the frame.
-//   - size: the number of samples in the frame.
-//
-// Returns:
-//   - row: the longer row.
-func (r row) with(number, audio, size int64) row {
-	if r.frames == 0 {
-		r.first, r.audio = number, audio
-	}
-
-	end := max(r.end, number+size)
-
-	r.samples += end - max(r.end, number)
-
-	r.number, r.end = number, end
-	r.frames++
-
-	return r
-}
 
 // Begin notes where the audio starts, once the first whole frame of the stream has been passed.
 //
@@ -215,50 +112,45 @@ func (p *Position) longest(header frame.Header) int64 {
 //   - int64: all of the missing samples, or 0 when the stream was joined midway.
 func (p *Position) lostStart(header frame.Header, audio, size int64) int64 {
 	first := p.Step.First(header)
-	lowest, leading := first, audio
+	lowest, leading, hidden := first, audio, int64(0)
 
-	earlier, _ := p.opening.upTo(header.Number)
-	if earlier.frames > 0 {
-		damaged := header
+	earlier, _ := p.seen.upTo(header.Number)
+	if earlier.some {
+		noted := header
 
-		damaged.Number = earlier.first
-		lowest, leading = p.Step.First(damaged), earlier.audio
+		noted.Number = earlier.first
+		lowest, leading = p.Step.First(noted), earlier.audio
+		hidden = first - lowest - p.held(header, header.BlockSize, lowest, first)
 	}
 
 	start := p.origin(lowest)
-	hidden := first - lowest - earlier.shown(p.Step, header)
 
 	// The bytes from the damaged frame on can show the rest of the gap, whatever the size of the largest frame is.
-	if p.held(header, first-lowest, audio-leading, size, p.frameBound(header, Unknown)) {
+	if p.carried(header, first-lowest, audio-leading, size, p.frameBound(header, Unknown)) {
 		hidden = 0
 	}
 
 	// A wrong header can split a long gap into two short ones, so the samples before and after it count together.
 	largest := p.frameBound(header, max(lowest-start, 0)+hidden)
 
-	// The stream has the first of the damaged frames that count, so only bytes before that one show earlier frames.
-	if !p.held(header, lowest-start, leading, size, largest) {
+	// The stream has the first of the damaged frames in order, so only bytes before that one show earlier frames.
+	if !p.carried(header, lowest-start, leading, size, largest) {
 		return 0
 	}
 
-	// Where the numbers count frames, the last block of the stream can be shorter than the missing ones. Where they
-	// count samples, the first whole block can be far shorter than the longest one.
-	usual := header
-
-	usual.BlockSize = int(p.Step.Unit(header))
-
-	longest := max(p.maxSilence(usual), p.longest(header))
+	// Where the numbers count samples, the first whole block can be far shorter than the longest one.
+	longest := max(p.maxSilence(header), p.longest(header))
 
 	// From the damaged frame on, frames can also be missing without a trace. Bytes and headers are not combined, since
 	// the frames with whole headers take some of the bytes.
-	if hidden > longest && !p.held(header, first-lowest, audio-leading, size, largest) {
+	if hidden > longest && !p.carried(header, first-lowest, audio-leading, size, largest) {
 		return 0
 	}
 
 	return max(first-start, 0)
 }
 
-// held reports whether some bytes before the first whole frame have held a number of samples.
+// carried reports whether some bytes before the first whole frame have held a number of samples.
 //
 // A stream can be joined inside a frame. The rest of it can be as large as the largest frame, but it shows only one.
 //
@@ -271,7 +163,7 @@ func (p *Position) lostStart(header frame.Header, audio, size int64) int64 {
 //
 // Returns:
 //   - bool: whether they have. It is true when there are no samples to hold.
-func (p *Position) held(header frame.Header, samples, audio, size, largest int64) bool {
+func (p *Position) carried(header frame.Header, samples, audio, size, largest int64) bool {
 	if samples <= 0 {
 		return true
 	}

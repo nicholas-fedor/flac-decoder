@@ -55,7 +55,8 @@ func (n Numbering) Bound(header frame.Header) int64 {
 // Returns:
 //   - bool: whether it does.
 func (n Numbering) CountsFrames(header frame.Header) bool {
-	return n > 1 && !header.Variable
+	// A number that is too high to count frames is the index itself.
+	return n > 1 && !header.Variable && (header.Number == 0 || n.First(header) != header.Number)
 }
 
 // First returns the index of the first sample of a frame.

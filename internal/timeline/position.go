@@ -4,16 +4,17 @@
 package timeline
 
 import (
-	"cmp"
-
 	"github.com/nicholas-fedor/flac-decoder/frame"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
 // Position is where in the stream the decoder stands, as the coded numbers of the frames give it.
 type Position struct {
+	// seen is what the headers of the damaged frames after the last whole one show.
+	seen damaged
+
 	// Scope is the part of the file that searches keep to. No move changes it.
-	Scope
+	Scope //nolint:embeddedstructfieldcheck // With the slices first, the garbage collector scans less of the struct.
 
 	// Last is the header of the frame before, or the zero Header after a move and where the stream ends.
 	Last frame.Header
@@ -21,12 +22,6 @@ type Position struct {
 	Next int64
 	// silent is the number of samples from there to the end of the last damaged frame after it.
 	silent int64
-	// seen is how many samples the damaged frames up to there have, as far as their headers have shown them.
-	seen int64
-	// apart is the same for the damaged frames that give no silence unless a whole frame follows.
-	apart int64
-	// opening is what the damaged frames before the first whole one show.
-	opening opening
 	// Step is what the numbers count, as far as the frames up to here show.
 	Step Numbering
 	// Settled reports whether frames in a row have shown it.
@@ -100,38 +95,32 @@ func (p *Position) Keep() {
 //   - header: the frame's header.
 //   - stream: the offset of the frame in the FLAC stream itself. It matters only before the first whole frame.
 func (p *Position) Miss(header frame.Header, stream int64) {
-	// The size of a block can be as wrong as a number, so a frame counts for no more samples than a block of the stream
-	// can have.
-	size := int64(min(header.BlockSize, max(p.Last.BlockSize, cmp.Or(p.Largest, header.BlockSize))))
-
 	// Nothing shows what the number counts yet.
 	if p.Starting() {
 		if stream >= 0 {
-			p.opening.note(header.Number, stream, size)
+			p.seen.note(header, p.Largest)
+			p.seen.follow(header.Number, stream)
 		}
 
 		return
 	}
 
-	first := p.Step.First(header)
-	if first < p.Next {
+	if p.Step.First(header) < p.Next {
 		return
 	}
 
-	silent, seen := p.Step.After(header)-p.Next, p.seen
+	p.seen.note(header, p.Largest)
 
-	// A frame that starts before the end of the one noted last corrects it.
-	if first >= p.Next+p.silent {
-		seen += size
-	}
+	silent := p.Step.After(header) - p.Next
+	hidden := silent - p.held(header, 0, p.Next, p.Step.Bound(header))
 
-	if p.Confirmed(p.Next) || silent > seen+p.maxSilence(header) {
-		p.apart += size
-
+	if p.Confirmed(p.Next) || hidden > p.maxSilence(header) {
 		return
 	}
 
-	p.silent, p.seen = silent, seen
+	if p.seen.follow(p.Step.First(header), stream) {
+		p.silent = silent
+	}
 }
 
 // MoveTo stands before a frame that need not follow the one before.
@@ -189,7 +178,7 @@ func (p *Position) Pass(header frame.Header, lost, size int64) int64 {
 		if p.Step.Accounts(p.Last, missing, lost, size) {
 			longest = missing
 		} else {
-			longest += p.seen + p.apart
+			longest += p.held(header, header.BlockSize, p.Next, p.Step.First(header))
 
 			p.Broken = true
 		}
@@ -274,6 +263,7 @@ func (p *Position) goBack() {
 }
 
 // maxSilence returns the longest silence for frames that are missing without a trace. It is never shorter than a block.
+// Where the numbers count frames, a short last block does not make it shorter.
 //
 // Parameters:
 //   - header: the header of the frame after the gap.
@@ -281,14 +271,17 @@ func (p *Position) goBack() {
 // Returns:
 //   - int64: the number of samples.
 func (p *Position) maxSilence(header frame.Header) int64 {
-	size := cmp.Or(p.Last.BlockSize, header.BlockSize)
+	size := p.Step.Unit(header)
+	if p.Last.BlockSize > 0 {
+		size = p.Step.Unit(p.Last)
+	}
 
 	longest := maxSilentBlocks * size
 	if header.SampleRate > 0 {
-		longest = min(longest, maxSilentSeconds*header.SampleRate)
+		longest = min(longest, maxSilentSeconds*int64(header.SampleRate))
 	}
 
-	return int64(max(longest, size))
+	return max(longest, size)
 }
 
 // restart stands before a frame that can start another stream. What the coded numbers count is open again.
@@ -310,9 +303,8 @@ func (p *Position) restart(header frame.Header) {
 //   - last: the frame's header, or the zero Header when nothing is known of it.
 //   - next: the index.
 func (p *Position) stand(last frame.Header, next int64) {
-	var none opening
+	var none damaged
 
 	p.Last, p.Next = last, next
-	p.silent, p.seen, p.apart = 0, 0, 0
-	p.opening = none
+	p.silent, p.seen = 0, none
 }

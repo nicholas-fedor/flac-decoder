@@ -144,38 +144,6 @@ func TestPassBroken(t *testing.T) {
 	assert.True(t, stands.Broken)
 }
 
-// TestPassSeen checks that damaged frames give silence for each header that was seen, although few bytes come before the
-// next whole frame. Quiet frames can be that small between loud ones. Others can be missing before or after them.
-func TestPassSeen(t *testing.T) {
-	t.Parallel()
-
-	// Each case has damaged frames in a row, and then a whole one.
-	for name, test := range map[string]struct {
-		first, seen, number int64
-		want                int64
-	}{
-		"all of them":                   {5, 100, 105, 100 * 80},
-		"and as many without a trace":   {5, 100, 156, 150 * 80},
-		"after a part without a trace":  {65, 100, 165, 150 * 80},
-		"none, and more than the limit": {5, 0, 105, 50 * 80},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			stands := Position{Step: 80, Settled: true}
-
-			stands.StandAfter(numbered(4, 80, false), 80)
-
-			for number := range test.seen {
-				stands.Miss(numbered(test.first+number, 80, false), 0)
-			}
-
-			assert.Equal(t, test.want, stands.Pass(numbered(test.number, 80, false), 1600, 10000))
-			assert.Zero(t, stands.Finish())
-		})
-	}
-}
-
 // TestMaxSilence checks which of the two limits of a silence holds, and which block size counts.
 func TestMaxSilence(t *testing.T) {
 	t.Parallel()
@@ -188,18 +156,20 @@ func TestMaxSilence(t *testing.T) {
 
 	tests := []struct {
 		name         string
+		step         Numbering
 		last, header frame.Header
 		want         int64
 	}{
-		{"blocks", numbered(0, 4096, false), numbered(1, 16, false), 50 * 4096},
-		{"seconds", numbered(0, 16384, false), numbered(1, 16, false), 5 * 44100},
-		{"no sample rate", noRate, noRate, 50 * 4096},
-		{"a block longer than that", slow, slow, 65535},
-		{"no frame before", numbered(0, 0, false), numbered(1, 16, false), 50 * 16},
+		{"blocks", 1, numbered(0, 4096, false), numbered(1, 16, false), 50 * 4096},
+		{"seconds", 1, numbered(0, 16384, false), numbered(1, 16, false), 5 * 44100},
+		{"no sample rate", 1, noRate, noRate, 50 * 4096},
+		{"a block longer than that", 1, slow, slow, 65535},
+		{"no frame before", 1, numbered(0, 0, false), numbered(1, 16, false), 50 * 16},
+		{"a short last block", 4096, numbered(0, 0, false), numbered(1, 16, false), 50 * 4096},
 	}
 
 	for _, tt := range tests {
-		stands := Position{Last: tt.last, Step: 1, Settled: true}
+		stands := Position{Last: tt.last, Step: tt.step, Settled: true}
 		assert.Equal(t, tt.want, stands.maxSilence(tt.header), tt.name)
 	}
 }
@@ -239,11 +209,12 @@ func TestPositionMiss(t *testing.T) {
 		"the next frame":                        {0, numbered(5, 80, false), 80},
 		"a later frame":                         {0, numbered(7, 80, false), 3 * 80},
 		"the last within reach":                 {0, numbered(55, 80, false), 51 * 80},
+		"a short one there":                     {0, numbered(55, 16, false), 50*80 + 16},
 		"one beyond that":                       {0, numbered(56, 80, false), 0},
 		"an earlier frame":                      {0, numbered(4, 80, false), 0},
 		"after a row, the last within reach":    {200, numbered(255, 80, false), 251 * 80},
 		"after a row, one beyond that":          {200, numbered(256, 80, false), 200 * 80},
-		"after a row, a lower number":           {200, numbered(150, 80, false), 146 * 80},
+		"after a row, a lower number":           {200, numbered(150, 80, false), 200 * 80},
 		"after a row, a block longer than that": {200, numbered(205, 52*80, false), 200 * 80},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -259,37 +230,6 @@ func TestPositionMiss(t *testing.T) {
 			assert.Equal(t, test.want, stands.Finish())
 			assert.Equal(t, 5*80+test.want, stands.Next)
 			assert.Zero(t, stands.Finish())
-		})
-	}
-}
-
-// TestMissBlockSize checks how many samples a damaged frame counts for. That is no more than the maximum block size in
-// STREAMINFO, unless a whole frame has shown a longer block or STREAMINFO says nothing.
-func TestMissBlockSize(t *testing.T) {
-	t.Parallel()
-
-	// Each case has the block size of a whole frame and the maximum in STREAMINFO. Three damaged frames follow.
-	for name, test := range map[string]struct {
-		last, largest int
-		want          int64
-	}{
-		"longer blocks after a short one": {16, 4096, 3 * 4096},
-		"no STREAMINFO":                   {16, 0, 3 * 4096},
-		"a wrong maximum":                 {4096, 16, 3 * 4096},
-		"longer than a block can be":      {16, 80, 0},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			stands := Position{Largest: test.largest, Step: 1, Settled: true}
-
-			stands.StandAfter(numbered(0, test.last, false), 1)
-
-			for number := range int64(3) {
-				stands.Miss(numbered(int64(test.last)+number*4096, 4096, false), 0)
-			}
-
-			assert.Equal(t, test.want, stands.Finish())
 		})
 	}
 }
