@@ -16,8 +16,8 @@ import (
 type pages struct {
 	// source is the Ogg stream.
 	source io.Reader
-	// holds reports whether a frame can start among some bytes, or is nil when none can.
-	holds func(data []byte) bool
+	// find finds the first frame among some bytes, or is nil when none counts.
+	find func(data []byte) (int, bool)
 	// buffer holds the bytes read of the stream, with room for the largest page and the start of the next.
 	buffer *bufio.Reader
 	// offset is the offset in the file of the first byte in the buffer.
@@ -199,7 +199,11 @@ func (p *pages) prove(size int) (intact, whole bool, err error) {
 	return false, whole, err
 }
 
-// stray returns the bytes up to where the next page can start.
+// stray returns the bytes up to where the next page or a frame can start. When they start with a frame, they go on to
+// the next page.
+//
+// A frame header that the bytes read so far cut is left to the next call. That call has all of it, up to the next page
+// or the end of the file.
 //
 // Parameters:
 //   - head: the first of the bytes. They are the last ones of the file when they are fewer than a header.
@@ -207,23 +211,27 @@ func (p *pages) prove(size int) (intact, whole bool, err error) {
 // Returns:
 //   - page: the bytes, at least one.
 func (p *pages) stray(head []byte) page {
-	size := len(head)
+	size, framed := len(head), false
 
 	if size >= headerSize {
 		head, _ = p.buffer.Peek(p.buffer.Buffered()) //nolint:errcheck // The buffer holds these bytes.
 
-		at, found := Find(head[1:])
+		at, _ := Find(head[1:])
 
 		size = at + 1
+	}
 
-		// The bytes read so far can end after the first byte of a frame header. The next run then starts with it.
-		if !found && head[at] == syncFirst {
+	if p.find != nil {
+		at, found := p.find(head[:size])
+		if at > 0 {
 			size = at
+		} else {
+			framed = found
 		}
 	}
 
 	return page{
 		segments: nil, body: head[:size], end: p.offset + int64(size), size: size, serial: 0, flags: flagContinued,
-		intact: false, stray: true, framed: p.holds != nil && p.holds(head[:size]),
+		intact: false, stray: true, framed: framed,
 	}
 }

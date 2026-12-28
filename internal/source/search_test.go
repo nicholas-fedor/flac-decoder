@@ -291,17 +291,22 @@ func TestLookFrom(t *testing.T) {
 	}
 }
 
-// TestHoldsFrame checks that a header counts wherever it starts, also when the bytes end inside it. Its first byte alone
-// does not count, since a page of anything can end with it.
-func TestHoldsFrame(t *testing.T) {
+// TestFindFrame checks that a header counts wherever it starts, also when the bytes end inside it. Its first byte alone
+// gives the offset but does not count, since a page of anything can end with it.
+func TestFindFrame(t *testing.T) {
 	t.Parallel()
+
+	const before = "other"
 
 	header := flactest.Noise(1, 2, 100, 16).Header(0).Bytes()
 
-	assert.True(t, holdsFrame(append([]byte("other"), header...)))
-	assert.True(t, holdsFrame(append([]byte("other"), header[:3]...)))
-	assert.True(t, holdsFrame(append([]byte("other"), header[:2]...)))
-	assert.False(t, holdsFrame(append([]byte("other"), header[:1]...)))
-	assert.False(t, holdsFrame([]byte("other \xff bytes")))
-	assert.False(t, holdsFrame(nil))
+	for size := range len(header) + 1 {
+		at, found := findFrame(append([]byte(before), header[:size]...))
+		assert.Len(t, before, at, "%d bytes of the header", size)
+		assert.Equal(t, size > 1, found, "%d bytes of the header", size)
+	}
+
+	at, found := findFrame([]byte("other \xff bytes"))
+	assert.Len(t, "other \xff bytes", at)
+	assert.False(t, found)
 }

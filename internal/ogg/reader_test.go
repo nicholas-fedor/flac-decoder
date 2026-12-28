@@ -371,10 +371,10 @@ func TestReaderMetadataOutside(t *testing.T) {
 	}
 }
 
-// TestReaderHolds checks a file whose first stream has a frame only in a damaged page. The metadata ends before that
+// TestReaderDamagedAudio checks a file whose first stream has a frame only in a damaged page. The metadata ends before that
 // page. No byte from there on is lost, and the first page after it starts the next stream. Without a frame there, the
 // damaged page can be the first one of another stream, so the first page after it belongs to the same link.
-func TestReaderHolds(t *testing.T) {
+func TestReaderDamagedAudio(t *testing.T) {
 	t.Parallel()
 
 	const lost = "damaged"
@@ -385,7 +385,7 @@ func TestReaderHolds(t *testing.T) {
 		flactest.OggPacket(flacSerial, 0, "\x04tags"),
 	)
 
-	reader := NewReader(bytes.NewReader(file), nil, 0, func(data []byte) bool { return bytes.Equal(data, []byte(lost)) })
+	reader := NewReader(bytes.NewReader(file), nil, 0, func(data []byte) (int, bool) { return 0, string(data) == lost })
 
 	assert.Len(t, collect(t, file, reader.Metadata), len(first)-mappingSize)
 	assert.Len(t, collect(t, file, reader.all), len(lost)+len(first)-mappingSize+len("\xff\xf8frame"))

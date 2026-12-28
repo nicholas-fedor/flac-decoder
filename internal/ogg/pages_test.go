@@ -4,6 +4,7 @@
 package ogg
 
 import (
+	"bytes"
 	"io"
 	"strings"
 	"testing"
@@ -32,22 +33,75 @@ func TestPagesCheckedOnce(t *testing.T) {
 	}
 }
 
-// TestPagesCutHeader ends a read after the first byte of a frame header outside the pages. The header stays whole, so
-// that one run holds both bytes of its sync code.
+// TestPagesCutHeader reads bytes outside the pages in pieces of every size. A frame header among them always starts a
+// run of its own, and so does one that the next page or the end of the file cuts. Other bytes with the same sync code
+// never count as a frame, wherever a read ends inside them.
 func TestPagesCutHeader(t *testing.T) {
 	t.Parallel()
 
-	before, header := strings.Repeat("b", headerSize), "\xff\xf8"+strings.Repeat("h", headerSize)
+	const (
+		header = "\xff\xf8header"
+		other  = "\xff\xf8other"
+	)
 
-	cut := startReader(io.MultiReader(strings.NewReader(before+header[:1]), strings.NewReader(header[1:]))).pages
+	before, after := strings.Repeat("b", headerSize), strings.Repeat("a", headerSize)
+	page := string(flactest.OggPacket(flacSerial, 0, "body"))
 
-	for _, want := range []string{before, header} {
-		next, err := cut.next()
-		require.NoError(t, err)
-		assert.True(t, next.stray)
-		assert.Equal(t, want, string(next.body))
+	// find takes only the bytes of the header for one, as a checksum would. Its first byte alone shows none.
+	find := func(data []byte) (int, bool) {
+		for at := range data {
+			if rest := string(data[at:]); strings.HasPrefix(rest, header) || strings.HasPrefix(header, rest) {
+				return at, len(rest) > 1
+			}
+		}
 
-		cut.used = next.size
+		return len(data), false
+	}
+
+	// The runs with a frame are the bytes that the reader gives from it up to the next page or the end.
+	tests := []struct {
+		name string
+		data string
+		want string
+	}{
+		{"a header", before + header + after, header + after},
+		{"other bytes", before + other + after, ""},
+		{"other bytes before a header", before + other + header + after, header + after},
+		{"two headers", before + header + header + after, header + header + after},
+		{"a header that the end cuts", before + header[:3], header[:3]},
+		{"a header that a page cuts", before + header[:3] + page, header[:3]},
+		{"one byte at the end", before + header[:1], ""},
+		{"one byte before a page", before + header[:1] + page, ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			for size := 1; size <= len(tt.data); size++ {
+				source := &flactest.HiccupFile{Reader: bytes.NewReader([]byte(tt.data)), Left: 0, Size: size}
+				cut := NewReader(source, nil, 0, find).pages
+
+				var got string
+
+				for {
+					next, err := cut.next()
+					if err != nil {
+						require.ErrorIs(t, err, io.EOF)
+
+						break
+					}
+
+					if next.stray && (next.framed || got != "") {
+						got += string(next.body)
+					}
+
+					cut.used = next.size
+				}
+
+				assert.Equal(t, tt.want, got, "reads of %d bytes", size)
+			}
+		})
 	}
 }
 

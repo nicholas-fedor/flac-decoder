@@ -142,7 +142,7 @@ func (s *Source) Unwrap(head []byte) {
 
 	s.Pass(min(first, s.ahead-len(head)))
 
-	s.pages = ogg.NewReader(&s.input, bytes.Clone(s.buffer.Bytes()), s.offset, holdsFrame)
+	s.pages = ogg.NewReader(&s.input, bytes.Clone(s.buffer.Bytes()), s.offset, findFrame)
 
 	s.buffer.Reset()
 	s.places.clear()
