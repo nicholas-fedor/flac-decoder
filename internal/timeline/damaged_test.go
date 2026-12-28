@@ -327,18 +327,21 @@ func TestFollow(t *testing.T) {
 	t.Parallel()
 
 	// Each case has the numbers of the frames, whether the last one has a place, and the first and last number in order.
+	// The audio is the place in the list of the frame that the order starts with, since each frame starts a byte later.
 	for name, test := range map[string]struct {
 		numbers     []int64
 		fits        bool
 		first, last int64
+		audio       int64
 	}{
-		"one":                         {[]int64{3}, true, 3, 3},
-		"a later one":                 {[]int64{3, 7}, true, 3, 7},
-		"a lower one than the first":  {[]int64{8, 0}, true, 0, 0},
-		"a repeat of the last one":    {[]int64{3, 7, 7}, true, 3, 7},
-		"a repeat of one before it":   {[]int64{3, 7, 3}, false, 3, 7},
-		"one after a wrong number":    {[]int64{3, 90, 4}, true, 3, 4},
-		"one after two wrong numbers": {[]int64{3, 90, 91, 4}, false, 3, 91},
+		"one":                         {[]int64{3}, true, 3, 3, 0},
+		"a later one":                 {[]int64{3, 7}, true, 3, 7, 0},
+		"a lower one than the first":  {[]int64{8, 0}, true, 0, 0, 1},
+		"a repeat of the only one":    {[]int64{3, 3}, true, 3, 3, 0},
+		"a repeat of the last one":    {[]int64{3, 7, 7}, true, 3, 7, 0},
+		"a repeat of one before it":   {[]int64{3, 7, 3}, false, 3, 7, 0},
+		"one after a wrong number":    {[]int64{3, 90, 4}, true, 3, 4, 0},
+		"one after two wrong numbers": {[]int64{3, 90, 91, 4}, false, 3, 91, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -355,6 +358,7 @@ func TestFollow(t *testing.T) {
 			assert.Equal(t, test.fits, fits)
 			assert.Equal(t, test.first, seen.rising.first)
 			assert.Equal(t, test.last, seen.rising.number)
+			assert.Equal(t, test.audio, seen.rising.audio)
 		})
 	}
 }

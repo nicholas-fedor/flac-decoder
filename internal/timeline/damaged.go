@@ -49,6 +49,11 @@ type row struct {
 // Returns:
 //   - bool: whether it has a place there.
 func (d *damaged) follow(number, audio int64) bool {
+	// A repeat has the place of the first copy, which has fewer bytes before it.
+	if d.rising.some && number == d.rising.number {
+		return true
+	}
+
 	earlier, fits := d.upTo(number)
 	if !fits {
 		return false

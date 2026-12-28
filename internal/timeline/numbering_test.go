@@ -57,6 +57,7 @@ func TestBound(t *testing.T) {
 func TestCountsFrames(t *testing.T) {
 	t.Parallel()
 
+	// Each case has what the numbers count, the header of a frame, and whether its number counts frames.
 	for name, test := range map[string]struct {
 		step   Numbering
 		header frame.Header
