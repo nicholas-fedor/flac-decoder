@@ -6,8 +6,10 @@ package ogg
 import (
 	"bytes"
 	"io"
+	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -39,24 +41,10 @@ func TestPagesCheckedOnce(t *testing.T) {
 func TestPagesCutHeader(t *testing.T) {
 	t.Parallel()
 
-	const (
-		header = "\xff\xf8header"
-		other  = "\xff\xf8other"
-	)
+	const other = "\xff\xf8other"
 
 	before, after := strings.Repeat("b", headerSize), strings.Repeat("a", headerSize)
 	page := string(flactest.OggPacket(flacSerial, 0, "body"))
-
-	// find takes only the bytes of the header for one, as a checksum would. Its first byte alone shows none.
-	find := func(data []byte) (int, bool) {
-		for at := range data {
-			if rest := string(data[at:]); strings.HasPrefix(rest, header) || strings.HasPrefix(header, rest) {
-				return at, len(rest) > 1
-			}
-		}
-
-		return len(data), false
-	}
 
 	// The runs with a frame are the bytes that the reader gives from it up to the next page or the end.
 	tests := []struct {
@@ -69,6 +57,7 @@ func TestPagesCutHeader(t *testing.T) {
 		{"other bytes before a header", before + other + header + after, header + after},
 		{"two headers", before + header + header + after, header + header + after},
 		{"a header that the end cuts", before + header[:3], header[:3]},
+		{"few bytes before a header that the end cuts", "few" + header[:3], header[:3]},
 		{"a header that a page cuts", before + header[:3] + page, header[:3]},
 		{"one byte at the end", before + header[:1], ""},
 		{"one byte before a page", before + header[:1] + page, ""},
@@ -80,7 +69,7 @@ func TestPagesCutHeader(t *testing.T) {
 
 			for size := 1; size <= len(tt.data); size++ {
 				source := &flactest.HiccupFile{Reader: bytes.NewReader([]byte(tt.data)), Left: 0, Size: size}
-				cut := NewReader(source, nil, 0, find).pages
+				cut := NewReader(source, nil, 0, findHeader).pages
 
 				var got string
 
@@ -102,6 +91,89 @@ func TestPagesCutHeader(t *testing.T) {
 				assert.Equal(t, tt.want, got, "reads of %d bytes", size)
 			}
 		})
+	}
+}
+
+// TestPagesHeaderLikePage ends the metadata at a frame header whose last byte can start a page, for every read size. The
+// audio then has every byte from the header on. One case has the text of a page with a wrong version before the header.
+func TestPagesHeaderLikePage(t *testing.T) {
+	t.Parallel()
+
+	const like = "\xff\xf8headeO"
+
+	// find takes these bytes for a whole frame header.
+	find := func(data []byte, ended bool) (int, bool) {
+		return findHeader(bytes.ReplaceAll(data, []byte(like), []byte(header)), ended)
+	}
+
+	start, after := flactest.OggPacket(flacSerial, flagFirst, first), strings.Repeat("a", headerSize)
+
+	for _, before := range []string{"", "b", Capture + "\x01"} {
+		data := slices.Concat(start, []byte(before+like+after))
+
+		for size := 1; size <= len(data); size++ {
+			source := &flactest.HiccupFile{Reader: bytes.NewReader(data), Left: 0, Size: size}
+			reader := NewReader(source, nil, 0, find)
+
+			part, err := reader.Metadata()
+			require.NoError(t, err)
+			assert.Len(t, part.Data, len(first)-mappingSize)
+
+			_, err = reader.Metadata()
+			require.ErrorIs(t, err, io.EOF)
+
+			var got []byte
+
+			for part, err = reader.all(); err == nil; part, err = reader.all() {
+				got = append(got, part.Data...)
+			}
+
+			require.ErrorIs(t, err, io.EOF)
+			assert.Equal(t, like+after, string(got), "%q before, reads of %d bytes", before, size)
+		}
+
+		// The header alone ends the metadata, without the bytes after it.
+		broken := io.MultiReader(bytes.NewReader(data[:len(data)-len(after)]), iotest.ErrReader(flactest.ErrBroken))
+		reader := NewReader(broken, nil, 0, find)
+
+		_, err := reader.Metadata()
+		require.NoError(t, err)
+
+		_, err = reader.Metadata()
+		require.ErrorIs(t, err, io.EOF, "%q before", before)
+	}
+}
+
+// TestPagesWholeHeader ends the metadata at a whole frame header that a failing source gives nothing after, however many
+// other bytes come between the last page and it. The header shows without the bytes that a page would need.
+func TestPagesWholeHeader(t *testing.T) {
+	t.Parallel()
+
+	start := flactest.OggPacket(flacSerial, flagFirst, first)
+
+	for _, between := range []int{0, 1, headerSize - len(header), headerSize - 1, headerSize, 2 * headerSize} {
+		data := slices.Concat(start, bytes.Repeat([]byte("b"), between), []byte(header))
+
+		for _, source := range []io.Reader{bytes.NewReader(data), iotest.OneByteReader(bytes.NewReader(data))} {
+			reader := NewReader(io.MultiReader(source, iotest.ErrReader(flactest.ErrBroken)), nil, 0, findHeader)
+
+			part, err := reader.Metadata()
+			require.NoError(t, err, "%d bytes between", between)
+			assert.Len(t, part.Data, len(first)-mappingSize)
+
+			// The end stays the same when it is read again, and the audio goes on with the header.
+			for range 2 {
+				_, err = reader.Metadata()
+				require.ErrorIs(t, err, io.EOF, "%d bytes between", between)
+			}
+
+			part, err = reader.all()
+			require.NoError(t, err)
+			assert.Equal(t, header, string(part.Data))
+
+			_, err = reader.all()
+			require.ErrorIs(t, err, flactest.ErrBroken)
+		}
 	}
 }
 

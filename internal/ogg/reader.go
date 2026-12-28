@@ -40,13 +40,14 @@ type Reader struct {
 //   - source: the Ogg stream, after the bytes in head.
 //   - head: the bytes read of it before.
 //   - offset: the offset in the file of the first of them.
-//   - find: finds the first frame among some bytes. It returns the offset where one can start, or the number of bytes,
-//     and whether they show one there. It tells where the audio starts when the page there is damaged. It is nil when
-//     only the metadata counts, which then goes on after any damage.
+//   - find: finds the first frame among some bytes, and is told whether a header that they end inside counts. It
+//     returns the offset where a frame can start, or the number of bytes, and whether one does. It tells where the
+//     audio starts when the page there is damaged. It is nil when only the metadata counts, which then goes on after
+//     any damage.
 //
 // Returns:
 //   - *Reader: the reader.
-func NewReader(source io.Reader, head []byte, offset int64, find func(data []byte) (int, bool)) *Reader {
+func NewReader(source io.Reader, head []byte, offset int64, find func(data []byte, ended bool) (int, bool)) *Reader {
 	return &Reader{
 		rest: nil,
 		links: links{

@@ -37,6 +37,9 @@ const first = mapping + "\x00\x00\x00" + marker + "info"
 // audio is the body of a page that starts with a frame.
 const audio = "\xff\xf8"
 
+// header stands for a whole frame header. A frame search takes no other bytes for one, as a checksum would.
+const header = "\xff\xf8header"
+
 // madeFile is an Ogg file, along with which of its bytes belong to the FLAC stream.
 type madeFile struct {
 	// data holds the bytes of the file.
@@ -63,6 +66,18 @@ func (f *flakyReader) Read(buffer []byte) (int, error) {
 	}
 
 	return f.Reader.Read(buffer)
+}
+
+// findHeader is a frame search that finds the header, or its start where nothing can complete it. Its
+// first byte alone shows none.
+func findHeader(data []byte, ended bool) (int, bool) {
+	for at := range data {
+		if rest := string(data[at:]); strings.HasPrefix(rest, header) || strings.HasPrefix(header, rest) {
+			return at, len(rest) >= len(header) || ended && len(rest) > 1
+		}
+	}
+
+	return len(data), false
 }
 
 // all reads the next part, however far away it is.

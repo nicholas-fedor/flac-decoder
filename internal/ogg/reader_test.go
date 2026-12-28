@@ -385,7 +385,7 @@ func TestReaderDamagedAudio(t *testing.T) {
 		flactest.OggPacket(flacSerial, 0, "\x04tags"),
 	)
 
-	reader := NewReader(bytes.NewReader(file), nil, 0, func(data []byte) (int, bool) { return 0, string(data) == lost })
+	reader := NewReader(bytes.NewReader(file), nil, 0, func(data []byte, _ bool) (int, bool) { return 0, string(data) == lost })
 
 	assert.Len(t, collect(t, file, reader.Metadata), len(first)-mappingSize)
 	assert.Len(t, collect(t, file, reader.all), len(lost)+len(first)-mappingSize+len("\xff\xf8frame"))

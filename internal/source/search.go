@@ -232,19 +232,20 @@ func (s *Source) reach(skipped int, until int64) int64 {
 	return until
 }
 
-// findFrame finds the first frame in some bytes. A header that they end inside counts when they hold at least two bytes
-// of it.
+// findFrame finds the first frame in some bytes. A header that they end inside only counts when they hold at least two
+// bytes of it.
 //
 // Parameters:
 //   - data: the bytes.
+//   - ended: whether a header that they end inside can count.
 //
 // Returns:
 //   - int: the offset where a frame can start, or the number of bytes when none can.
-//   - bool: whether the bytes show one there.
-func findFrame(data []byte) (int, bool) {
+//   - bool: whether one does.
+func findFrame(data []byte, ended bool) (int, bool) {
 	at, _, found := frame.Find(data, nil)
 
-	return at, found || showsCut(data[at:])
+	return at, found || ended && showsCut(data[at:])
 }
 
 // showsCut reports whether bytes that end inside a possible frame header show one. A single byte does not. An ID3v1 tag
