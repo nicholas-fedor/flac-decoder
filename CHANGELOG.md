@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Count each damaged frame once in every gap by @nicholas-fedor in [#18](https://github.com/nicholas-fedor/flac-decoder/pull/18)
 - Open a damaged stream the same way for every read size by @nicholas-fedor in [#16](https://github.com/nicholas-fedor/flac-decoder/pull/16)
 - Start a stream that is joined midway at its first whole frame by @nicholas-fedor in [#10](https://github.com/nicholas-fedor/flac-decoder/pull/10)
 - Give silence for all damaged frames of a long gap by @nicholas-fedor in [#8](https://github.com/nicholas-fedor/flac-decoder/pull/8)
