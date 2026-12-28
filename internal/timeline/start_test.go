@@ -34,11 +34,16 @@ func TestBegin(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			stands := Position{Start: Place{Sample: test.start}, Splice: test.splice, Last: numbered(60, 80, false)}
+			// The first whole block can be the short last one.
+			for _, size := range []int{80, 16} {
+				stands := Position{
+					Start: Place{Sample: test.start}, Splice: test.splice, Last: numbered(60, size, false), Step: 80,
+				}
 
-			stands.Begin(test.index)
-			assert.Equal(t, test.index, stands.Start.Sample)
-			assert.Equal(t, test.want, stands.Lost)
+				stands.Begin(test.index)
+				assert.Equal(t, test.index, stands.Start.Sample)
+				assert.Equal(t, test.want, stands.Lost, "%d samples", size)
+			}
 		})
 	}
 }
@@ -77,22 +82,25 @@ func TestPassStart(t *testing.T) {
 		before               int64
 		want                 int64
 	}{
-		"the first frame":                   {0, 0, 0, nil, 0, 0},
-		"joined at the second frame":        {0, 1, 0, nil, 0, 0},
-		"joined far on":                     {0, 5000, 0, nil, 0, 0},
-		"joined in a frame":                 {0, 5000, 99, nil, 0, 0},
-		"joined in the first frame":         {0, 1, 40, nil, 0, 80},
-		"joined in the second frame":        {0, 2, 99, nil, 0, 0},
-		"joined in the largest frame":       {0, 2, 150, nil, 0, 0},
-		"joined before damaged frames":      {0, 120, 4000, sequence(80, 120), 0, 0},
-		"joined in a frame before them":     {0, 120, 4100, sequence(80, 120), 100, 0},
-		"one damaged":                       {0, 1, 100, nil, 0, 80},
-		"many damaged":                      {0, 200, 20000, nil, 0, 200 * 80},
-		"half of their bytes":               {0, 200, 9950 + 320, nil, 0, 200 * 80},
-		"fewer bytes":                       {0, 200, 9949 + 320, nil, 0, 0},
-		"quiet ones with headers":           {0, 200, 1600, sequence(0, 200), 0, 200 * 80},
-		"all but 50 of them":                {0, 200, 1600, sequence(0, 150), 0, 200 * 80},
-		"all but 51 of them":                {0, 200, 1600, sequence(0, 149), 0, 0},
+		"the first frame":               {0, 0, 0, nil, 0, 0},
+		"joined at the second frame":    {0, 1, 0, nil, 0, 0},
+		"joined far on":                 {0, 5000, 0, nil, 0, 0},
+		"joined in a frame":             {0, 5000, 99, nil, 0, 0},
+		"joined in the first frame":     {0, 1, 40, nil, 0, 80},
+		"joined in the second frame":    {0, 2, 99, nil, 0, 0},
+		"joined in the largest frame":   {0, 2, 150, nil, 0, 0},
+		"joined before damaged frames":  {0, 120, 4000, sequence(80, 120), 0, 0},
+		"joined in a frame before them": {0, 120, 4100, sequence(80, 120), 100, 0},
+		"one damaged":                   {0, 1, 100, nil, 0, 80},
+		"many damaged":                  {0, 200, 20000, nil, 0, 200 * 80},
+		"half of their bytes":           {0, 200, 9950 + 320, nil, 0, 200 * 80},
+		"fewer bytes":                   {0, 200, 9949 + 320, nil, 0, 0},
+		"quiet ones with headers":       {0, 200, 1600, sequence(0, 200), 0, 200 * 80},
+		"all but 50 of them":            {0, 200, 1600, sequence(0, 150), 0, 200 * 80},
+		"all but 51 of them":            {0, 200, 1600, sequence(0, 149), 0, 0},
+		"the same with a low one that does not count": {
+			0, 200, 1700, slices.Insert(sequence(1, 149), 70, 0), 100, 0,
+		},
 		"just enough bytes with headers":    {0, 194, 10000, sequence(0, 100), 0, 194 * 80},
 		"too few bytes with headers":        {0, 195, 10000, sequence(0, 100), 0, 0},
 		"a low number that does not count":  {0, 200, 20000, slices.Insert(sequence(60, 200), 130, 3), 6000, 200 * 80},
@@ -103,6 +111,7 @@ func TestPassStart(t *testing.T) {
 		"in the metadata":                   {0, 10, -5000, sequence(0, 10), -9000, 0},
 		"a header in the metadata":          {0, 10, 1000, []int64{5}, -200, 10 * 80},
 		"a header with a wrong number":      {0, 3, 300, []int64{5000}, 100, 3 * 80},
+		"two headers with wrong numbers":    {0, 3, 300, []int64{5000, 5001}, 100, 3 * 80},
 		"a wrong number among quiet ones":   {0, 200, 1600, slices.Insert(sequence(0, 200), 100, 5000), 0, 200 * 80},
 		"a repeat among them":               {0, 200, 1600, slices.Insert(sequence(0, 200), 100, 3), 0, 200 * 80},
 		"one header again and again":        {0, 200, 1600, make([]int64, 200), 0, 0},
@@ -339,6 +348,40 @@ func TestPassStartLong(t *testing.T) {
 			}
 
 			assert.Equal(t, test.want, stands.Pass(numbered(test.whole, 80, true), 20, 100))
+		})
+	}
+}
+
+// TestPassStartLargest checks that a maximum block size below that of the first whole block does not make damaged headers
+// count for less. A right one limits a block whose size is wrong.
+func TestPassStartLargest(t *testing.T) {
+	t.Parallel()
+
+	const size = 4096
+
+	// Each case has the maximum block size, the size in the header of the damaged frame and the silence.
+	for name, test := range map[string]struct {
+		largest, damaged int
+		want             int64
+	}{
+		"the right sizes":     {size, size, 200 * size},
+		"a maximum too low":   {16, size, 200 * size},
+		"an unknown maximum":  {0, size, 200 * size},
+		"a header with 65535": {size, 65535, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			stands := Position{Largest: test.largest, LargestFrame: 12000, Step: 1}
+
+			// Only the first header is there when its size is wrong.
+			for at := range int64(200) {
+				if at == 0 || test.damaged == size {
+					stands.Miss(numbered(at*size, test.damaged, true), at*8)
+				}
+			}
+
+			assert.Equal(t, test.want, stands.Pass(numbered(200*size, size, true), 1600, 12000))
 		})
 	}
 }

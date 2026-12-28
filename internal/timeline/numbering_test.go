@@ -53,6 +53,32 @@ func TestBound(t *testing.T) {
 	}
 }
 
+// TestCountsFrames checks which numbers count frames. No frame number has more than 31 bits.
+func TestCountsFrames(t *testing.T) {
+	t.Parallel()
+
+	// Each case has what the numbers count, the header of a frame, and whether its number counts frames.
+	for name, test := range map[string]struct {
+		step   Numbering
+		header frame.Header
+		want   bool
+	}{
+		"the first frame":      {80, numbered(0, 80, false), true},
+		"a later one":          {80, numbered(5, 80, false), true},
+		"the highest number":   {80, numbered(1<<31-1, 80, false), true},
+		"a higher one":         {80, numbered(1<<31, 80, false), false},
+		"a marked frame":       {80, numbered(0, 80, true), false},
+		"a step of one sample": {1, numbered(5, 80, false), false},
+		"a step still unknown": {0, numbered(5, 80, false), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, test.want, test.step.CountsFrames(test.header))
+		})
+	}
+}
+
 // TestRestarts checks which frames are not above the one before them, by their numbers or by their samples.
 func TestRestarts(t *testing.T) {
 	t.Parallel()
