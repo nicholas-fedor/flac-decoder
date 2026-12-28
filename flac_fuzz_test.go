@@ -5,7 +5,6 @@ package flac
 
 import (
 	"bytes"
-	"cmp"
 	"errors"
 	"io"
 	"os"
@@ -82,7 +81,7 @@ func FuzzRead(f *testing.F) {
 }
 
 // FuzzSeek checks that any file opens or fails, and that every seek within its length ends. In a file
-// whose numbers go up, a seek gives what is left of a decode from the start.
+// where each sample has one place, a seek gives what is left of a decode from the start.
 //
 // The seed corpus holds the fixtures and small files with a seek table, damage, a gap, a cut and pages of Ogg.
 func FuzzSeek(f *testing.F) {
@@ -115,7 +114,6 @@ func FuzzSeek(f *testing.F) {
 		indexes, samples, err := flactest.ReadGroups(decoder.Read, decoder.Position, decoder.Info().Channels, maxGroups)
 		require.True(t, err == nil || decoder.walk.End() != nil, "%v", err)
 
-		rising := slices.IsSortedFunc(indexes, func(after, before int64) int { return cmp.Compare(after, before+1) })
 		target := int64(place) % (length + 1)
 
 		require.NoError(t, decoder.Seek(t.Context(), target))
@@ -124,7 +122,7 @@ func FuzzSeek(f *testing.F) {
 		next, _ := slices.BinarySearch(indexes, target)
 
 		// A seek point can lead to a frame inside the audio of another one.
-		if !rising || next == len(indexes) || hasSeekTable(data) {
+		if next == len(indexes) || hasSeekTable(data) {
 			return
 		}
 
@@ -134,8 +132,52 @@ func FuzzSeek(f *testing.F) {
 
 		read, err := decoder.Read(got)
 		require.True(t, err == nil || decoder.walk.End() != nil, "%v", err)
-		assert.Equal(t, want, got[:read])
+
+		// A seek can find any of the places that a sample has.
+		if !slices.Equal(want, got[:read]) && !ambiguous(t, data) {
+			assert.Equal(t, want, got[:read])
+		}
 	})
+}
+
+// ambiguous reports whether a sample can have more than one place in a file.
+//
+// That is so when the index falls or a block runs into the samples of the next frame. It can also be so when the file
+// goes on where Read ends.
+//
+// Parameters:
+//   - t: the test, which fails when the file does not open.
+//   - data: the contents of the file.
+//
+// Returns:
+//   - bool: whether a sample can.
+func ambiguous(t *testing.T, data []byte) bool {
+	t.Helper()
+
+	decoder, err := Open(t.Context(), bytes.NewReader(data))
+	require.NoError(t, err)
+
+	for group := make([]int32, decoder.Info().Channels); ; {
+		// The index can only jump between blocks, so the first sample of each block shows every fall.
+		decoder.walk.Block.Skip(decoder.walk.Block.Left())
+
+		end, stands := decoder.Position(), &decoder.walk.Position
+
+		// When the next frame is damaged, a seek can find its silence, but Read gives the long block.
+		if stands.Step.Bound(stands.Last) < stands.Step.After(stands.Last) {
+			return true
+		}
+
+		_, err = decoder.Read(group)
+		if err != nil {
+			// Open can miss a frame of another format, where Read ends. A seek can then find the frames after it.
+			return decoder.walk.Past().Offset < stands.Limit.Offset
+		}
+
+		if decoder.Position() <= end {
+			return true
+		}
+	}
 }
 
 // fixtures returns the contents of every audio file in testdata.
