@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Start a stream that is joined midway at its first whole frame by @nicholas-fedor in [#10](https://github.com/nicholas-fedor/flac-decoder/pull/10)
 - Give silence for all damaged frames of a long gap by @nicholas-fedor in [#8](https://github.com/nicholas-fedor/flac-decoder/pull/8)
 
 ## [0.1.0] - 2026-12-27
