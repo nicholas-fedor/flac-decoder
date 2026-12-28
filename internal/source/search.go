@@ -160,8 +160,7 @@ func (s *Source) look(from int) (int, frame.Header, landmark) {
 	switch {
 	case found:
 		next = landmarkHeader
-	case len(window)-skipped >= syncSize:
-		// A single byte does not show that a header was cut. An ID3v1 tag can end with the same one.
+	case showsCut(window[skipped:]):
 		next = landmarkCut
 	default:
 	}
@@ -233,17 +232,30 @@ func (s *Source) reach(skipped int, until int64) int64 {
 	return until
 }
 
-// holdsFrame reports whether a frame header starts in some bytes. It can go on after them when they hold at least two
+// findFrame finds the first frame in some bytes. A header that they end inside only counts when they hold at least two
 // bytes of it.
 //
 // Parameters:
 //   - data: the bytes.
+//   - ended: whether a header that they end inside can count.
 //
 // Returns:
+//   - int: the offset where a frame can start, or the number of bytes when none can.
 //   - bool: whether one does.
-func holdsFrame(data []byte) bool {
-	skipped, _, found := frame.Find(data, nil)
+func findFrame(data []byte, ended bool) (int, bool) {
+	at, _, found := frame.Find(data, nil)
 
-	// A single byte does not show that a header was cut. Any page can end with the same one.
-	return found || len(data)-skipped >= syncSize
+	return at, found || ended && showsCut(data[at:])
+}
+
+// showsCut reports whether bytes that end inside a possible frame header show one. A single byte does not. An ID3v1 tag
+// or a page of anything can end with the same one.
+//
+// Parameters:
+//   - rest: the bytes from the start of the header, or none.
+//
+// Returns:
+//   - bool: whether they do.
+func showsCut(rest []byte) bool {
+	return len(rest) >= syncSize
 }

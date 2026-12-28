@@ -16,8 +16,8 @@ import (
 type pages struct {
 	// source is the Ogg stream.
 	source io.Reader
-	// holds reports whether a frame can start among some bytes, or is nil when none can.
-	holds func(data []byte) bool
+	// find finds the first frame among some bytes, or is nil when none counts.
+	find func(data []byte, ended bool) (int, bool)
 	// buffer holds the bytes read of the stream, with room for the largest page and the start of the next.
 	buffer *bufio.Reader
 	// offset is the offset in the file of the first byte in the buffer.
@@ -80,6 +80,37 @@ func (p *pages) followed(size int) (bool, error) {
 	return bytes.HasPrefix(data[size:], []byte(Capture)), err
 }
 
+// gap finds where the next page can start, at least one byte ahead.
+//
+// Returns:
+//   - int: the number of bytes before it.
+//   - bool: whether the start of a page shows there. Otherwise more bytes can follow those before it.
+func (p *pages) gap() (int, bool) {
+	head, _ := p.buffer.Peek(p.buffer.Buffered()) //nolint:errcheck // The buffer holds these bytes.
+	at, found := Find(head[1:])
+
+	return at + 1, found
+}
+
+// loose reports whether the first bytes of what comes next show that they belong to no page. The start of a page after
+// them shows it, and so does a whole frame header.
+//
+// Parameters:
+//   - head: the bytes, at most as many as a page header has.
+//
+// Returns:
+//   - bool: whether they do.
+func (p *pages) loose(head []byte) bool {
+	at, found := Find(head)
+	if found || p.find == nil {
+		return found && at > 0
+	}
+
+	_, found = p.find(head, false)
+
+	return found
+}
+
 // moveTo goes to an offset in the file. The caller then has to move the source there.
 //
 // Parameters:
@@ -104,40 +135,24 @@ func (p *pages) next() (page, error) {
 
 	p.used = 0
 
-	head, err := p.peek(headerSize)
+	head, loose, err := p.start()
 
 	switch {
 	case err != nil:
 		return none, err
 	case len(head) == 0:
 		return none, io.EOF
-	case len(head) < headerSize || !bytes.HasPrefix(head, []byte(Capture+version)):
-		return p.stray(head), nil
+	case !loose && len(head) < headerSize:
+		return p.stray(len(head), true), nil
+	case loose || !bytes.HasPrefix(head, []byte(Capture+version)):
+		size, found := p.gap()
+
+		// The last bytes of a whole frame header can look like the start of a page. The rest of it still shows a frame.
+		return p.stray(size, found || loose), nil
 	default:
 	}
 
-	header, size, err := p.extent(int(head[segmentsAt]))
-	if err != nil {
-		return none, err
-	}
-
-	intact, whole, err := p.prove(size)
-	if err != nil {
-		return none, err
-	}
-
-	data, err := p.peek(size)
-	if err != nil || !whole {
-		return p.stray(data), err
-	}
-
-	header = min(header, len(data))
-
-	return page{
-		segments: data[headerSize:header], body: data[header:], end: p.offset + int64(len(data)), size: len(data),
-		serial: binary.LittleEndian.Uint32(data[serialAt:]), flags: data[flagsAt], intact: intact, stray: false,
-		framed: false,
-	}, nil
+	return p.read(int(head[segmentsAt]))
 }
 
 // peek returns the next bytes without using them. They stay valid until the next call, which can move them.
@@ -199,31 +214,94 @@ func (p *pages) prove(size int) (intact, whole bool, err error) {
 	return false, whole, err
 }
 
-// stray returns the bytes up to where the next page can start.
+// read reads the page whose header the buffer starts with.
 //
 // Parameters:
-//   - head: the first of the bytes. They are the last ones of the file when they are fewer than a header.
+//   - segments: the number of segments in the header.
+//
+// Returns:
+//   - page: the page, or the bytes before the next one when the header is not that of a page.
+//   - error: an error from the source.
+func (p *pages) read(segments int) (page, error) {
+	var none page
+
+	header, size, err := p.extent(segments)
+	if err != nil {
+		return none, err
+	}
+
+	intact, whole, err := p.prove(size)
+	if err != nil {
+		return none, err
+	}
+
+	data, err := p.peek(size)
+	if err != nil || !whole {
+		return p.stray(p.gap()), err
+	}
+
+	header = min(header, len(data))
+
+	return page{
+		segments: data[headerSize:header], body: data[header:], end: p.offset + int64(len(data)), size: len(data),
+		serial: binary.LittleEndian.Uint32(data[serialAt:]), flags: data[flagsAt], intact: intact, stray: false,
+		framed: false,
+	}, nil
+}
+
+// start reads until it shows what comes next. As many bytes as a page header has always show it. Fewer do when they
+// belong to no page. It asks for no byte more, since the source can be slow to give it, or fail.
+//
+// Returns:
+//   - head: the bytes. There are fewer than in a page header only when they belong to no page or the file ends.
+//   - loose: whether they show that they belong to no page.
+//   - err: an error from the source.
+//
+//nolint:nonamedreturns // The returns need names.
+func (p *pages) start() (head []byte, loose bool, err error) {
+	for count := 1; ; count++ {
+		count = min(max(count, p.buffer.Buffered()), headerSize)
+
+		head, err = p.peek(count)
+		if err != nil {
+			return nil, false, err
+		}
+
+		loose = p.loose(head)
+		if loose || len(head) < count || count == headerSize {
+			return head, loose, nil
+		}
+	}
+}
+
+// stray returns the bytes up to where the next page or a frame can start. When they start with a frame, they go on to
+// the next page.
+//
+// A frame header that the bytes read so far cut is left to the next call. That call has all of it, up to the next page
+// or the end of the file.
+//
+// Parameters:
+//   - size: the number of bytes up to the next page, as far as they are read.
+//   - ended: whether a frame header that they end inside counts. It does when a page or the end of the file comes right
+//     after them, and when the bytes read so far show that it is whole.
 //
 // Returns:
 //   - page: the bytes, at least one.
-func (p *pages) stray(head []byte) page {
-	size := len(head)
+func (p *pages) stray(size int, ended bool) page {
+	head, _ := p.buffer.Peek(size) //nolint:errcheck // The buffer holds these bytes.
+	framed := false
 
-	if size >= headerSize {
-		head, _ = p.buffer.Peek(p.buffer.Buffered()) //nolint:errcheck // The buffer holds these bytes.
-
-		at, found := Find(head[1:])
-
-		size = at + 1
-
-		// The bytes read so far can end after the first byte of a frame header. The next run then starts with it.
-		if !found && head[at] == syncFirst {
+	if p.find != nil {
+		at, found := p.find(head, ended)
+		if at > 0 {
 			size = at
+		} else {
+			framed = found
 		}
 	}
 
 	return page{
 		segments: nil, body: head[:size], end: p.offset + int64(size), size: size, serial: 0, flags: flagContinued,
-		intact: false, stray: true, framed: p.holds != nil && p.holds(head[:size]),
+		intact: false, stray: true, framed: framed,
 	}
 }

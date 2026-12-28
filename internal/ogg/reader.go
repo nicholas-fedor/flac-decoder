@@ -40,12 +40,14 @@ type Reader struct {
 //   - source: the Ogg stream, after the bytes in head.
 //   - head: the bytes read of it before.
 //   - offset: the offset in the file of the first of them.
-//   - holds: reports whether a frame can start among some bytes. It tells where the audio starts when the page there is
-//     damaged. It is nil when only the metadata counts, which then goes on after any damage.
+//   - find: finds the first frame among some bytes, and is told whether a header that they end inside counts. It
+//     returns the offset where a frame can start, or the number of bytes, and whether one does. It tells where the
+//     audio starts when the page there is damaged. It is nil when only the metadata counts, which then goes on after
+//     any damage.
 //
 // Returns:
 //   - *Reader: the reader.
-func NewReader(source io.Reader, head []byte, offset int64, holds func(data []byte) bool) *Reader {
+func NewReader(source io.Reader, head []byte, offset int64, find func(data []byte, ended bool) (int, bool)) *Reader {
 	return &Reader{
 		rest: nil,
 		links: links{
@@ -54,7 +56,7 @@ func NewReader(source io.Reader, head []byte, offset int64, holds func(data []by
 		},
 		pages: pages{
 			source: source, buffer: bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), source), ReadSize),
-			holds: holds, offset: offset, checked: 0, used: 0, mirror: [mirrorSize]byte{},
+			find: find, offset: offset, checked: 0, used: 0, mirror: [mirrorSize]byte{},
 		},
 		loose: false, omitted: 0,
 	}
@@ -93,8 +95,8 @@ func (r *Reader) Joins(before, after int64) bool {
 
 // Metadata reads the next part of the metadata of the FLAC stream that the file starts with.
 //
-// It leaves out bytes outside the pages, since they would shift the blocks after them, and ends before those that a
-// frame can start among. When the last part was outside the pages, the metadata has started there and goes on there.
+// It leaves out bytes outside the pages, since they would shift the blocks after them, and ends before a frame that
+// starts among them. When the last part was outside the pages, the metadata has started there and goes on there.
 //
 // Returns:
 //   - Part: the part.

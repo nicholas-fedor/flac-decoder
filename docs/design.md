@@ -149,7 +149,7 @@ A page has a checksum, but each frame has its own. A damaged page therefore stil
 
 A page with a wrong checksum counts as one when another page or the end of the file comes right after it. The size in its header is then right.
 
-Bytes between two pages would shift the metadata blocks after them, so the metadata leaves them out. They can also be a damaged page with the first frames, and a stream that cannot seek reads them only once. In the decoder, bytes that can hold a frame header therefore end the metadata, and the search for the first frame goes on with them. Damage to the first page can put the start of the metadata itself outside the pages. The metadata then goes on there up to the next page.
+Bytes between two pages would shift the metadata blocks after them, so the metadata leaves them out. They can also be a damaged page with the first frames, and a stream that cannot seek reads them only once. In the decoder, a frame header among them therefore ends the metadata, and the search for the first frame goes on there. A header that the next page or the end of the file cuts counts too when both bytes of its sync code are there. A header that only the bytes read so far cut is judged once the rest of it is read, so the size of the reads never decides where the metadata ends. Damage to the first page can put the start of the metadata itself outside the pages. The metadata then goes on there up to the next page.
 
 A crafted file can hold the start of a page every few bytes, each with a checksum over the same 64 KiB. Bytes whose checksum has failed once are therefore not checked again, unless another page comes right after them.
 
