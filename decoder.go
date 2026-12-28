@@ -159,8 +159,8 @@ func (d *Decoder) Position() int64 {
 // Samples keep the stream's bit depth, so a 16-bit stream gives values from -32768 to 32767.
 //
 // Damaged and missing frames give silence of the same length, so every later sample keeps its place.
-// One gap gives silence for at most 5 seconds and at most 50 blocks. [Decoder.Position] then skips
-// the rest of the gap.
+// Frames that are missing without a trace give silence for at most 5 seconds and at most 50 blocks. One whole block
+// always counts, even when it is longer than 5 seconds. After a longer gap, [Decoder.Position] jumps ahead.
 //
 // Read goes on with another stream that follows in the same format. It ends where the sample rate, the
 // number of channels or the bit depth changes. After a read error, the next Read goes on from the same

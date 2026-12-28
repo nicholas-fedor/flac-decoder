@@ -29,9 +29,10 @@
 // # Damage
 //
 // Damage never ends a stream. The numbers of the whole frames show where others are damaged or missing.
-// [Decoder.Read] gives silence of the same length for those, so every later sample keeps its place. One
-// gap gives silence for at most 5 seconds and at most 50 blocks. After a longer one, [Decoder.Position]
-// jumps ahead. [Decoder.Stats] counts what was lost.
+// [Decoder.Read] gives silence of the same length for those, so every later sample keeps its place. Frames
+// that are missing without a trace give silence for at most 5 seconds and at most 50 blocks. One whole block
+// always counts, even when it is longer than 5 seconds. After a longer gap, [Decoder.Position] jumps ahead.
+// [Decoder.Stats] counts what was lost.
 //
 // A stream that ends inside a frame, or before the length that STREAMINFO gives, ends with
 // [io.ErrUnexpectedEOF] in place of [io.EOF].

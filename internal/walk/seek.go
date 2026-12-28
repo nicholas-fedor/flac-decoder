@@ -255,11 +255,21 @@ func (w *Walker) atLimit() bool {
 // Returns:
 //   - error: a read or seek error, or the context's error.
 func (w *Walker) bridge(ctx context.Context, within timeline.Part) error {
-	w.MoveTo(within.Before)
+	// Without a frame before the part, the walker decodes the first one with the silence before it.
+	if within.Before.Offset >= within.Low.Offset {
+		w.MoveTo(within.Before)
+
+		return nil
+	}
+
+	err := w.standAt(ctx, within.Before)
+	if err != nil {
+		return err
+	}
 
 	// The frame before the gap can have a higher index than the sample.
 	for w.end == nil && w.current < within.Low.Offset {
-		err := w.Next(ctx, source.NoLimit)
+		err = w.Next(ctx, source.NoLimit)
 		if err != nil {
 			return err
 		}
@@ -296,6 +306,26 @@ func (w *Walker) odd() bool {
 //   - bool: whether it has.
 func (w *Walker) passed(sample int64) bool {
 	return w.atLimit() || w.Position.Next > sample && sample != w.Position.Limit.Sample
+}
+
+// standAt decodes a frame, or a whole one before it when that frame is damaged. How much silence a gap gives depends on
+// all that comes after the last whole frame, so a decode that starts inside the damage would change it.
+//
+// Parameters:
+//   - ctx: cancels the search for the whole frame.
+//   - at: where the frame starts. It comes after the first frame of the stream, which is whole.
+//
+// Returns:
+//   - error: a read or seek error, or the context's error.
+func (w *Walker) standAt(ctx context.Context, at timeline.Place) error {
+	for back := int64(0); ; back += max(back, timeline.Reach(w.largest)) {
+		from := max(at.Offset-back, w.first)
+
+		found, err := w.Probe(ctx, from, at.Offset+1)
+		if err != nil || from == w.first || found != timeline.Nowhere() {
+			return err
+		}
+	}
 }
 
 // seekPoint returns where to look for a sample by the seek table. That is a little before its offset if each

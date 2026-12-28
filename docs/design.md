@@ -302,13 +302,22 @@ A frame whose number is one above that of the frame before it lacks nothing befo
 
 A damaged frame leaves a gap between the whole frames around it. So do frames that are missing. The coded number of the next whole frame shows how long the gap is, and the decoder gives that many silent samples.
 
-A header can be damaged although its CRC-8 matches, and its number can then claim a gap of years. One gap therefore gives silence for at most 5 seconds and at most 50 blocks, the limits of libFLAC. `Position` skips the rest.
+A header can be damaged although its CRC-8 matches, and its number can then claim a gap of years. A crafted file of a few bytes can claim the same. RFC 9639 forbids a decoder to take an excessive amount of resources for such a stream. So a gap gives silence only for what the stream shows of the missing frames:
+
+- **Bytes:** damaged frames leave their bytes in the stream. The gap gives silence for all of its samples when there are at least half as many bytes as the missing frames would take. The frames around the gap show how many that is.
+- **Headers:** quiet frames can be far smaller than the loud ones around them. When there are too few bytes, each damaged frame whose header is whole still counts, wherever in the gap it is. It counts for no more samples than the maximum block size in STREAMINFO.
+- **Neither:** frames can be missing without a trace. One gap gives silence for at most 5 seconds and at most 50 blocks of them, the limits of libFLAC. One whole block always counts, even when it is longer than 5 seconds. A block of 65,535 samples at 8,000 Hz takes about 8.19 seconds, and libFLAC gives only the first 5. `Position` skips the rest.
+
+The length in STREAMINFO extends none of these, since a crafted file can claim any length.
+
+After the last whole frame, the headers of damaged frames are all that shows how long the gap is. Silence goes up to the last of them that is not too far away by the last two rules. `Read` therefore gives as many samples as `Len` says.
 
 | Case | flac | libFLAC 1.5.0 |
 | --- | --- | --- |
-| Frames are damaged or missing between two whole ones | Gives silence up to the limits | Gives silence up to the same limits |
+| Frames are damaged between two whole ones | Gives silence for all of them | Gives silence up to the limits |
+| Frames are missing between two whole ones | Gives silence up to the limits | Gives silence up to the same limits |
 | The first frames are damaged or missing | Gives silence from sample 0 when the stream has STREAMINFO and the gap is within the limits. Starts at the first whole frame otherwise | Starts at the first whole frame |
-| The last frames are damaged or cut | Gives silence up to the same limits when the header of the last one is whole | Leaves them out |
+| The last frames are damaged or cut | Gives silence up to the last one whose header is whole, unless too many are missing before it | Leaves them out |
 | A seek leads into a gap | Moves there, and `Read` gives the rest of the silence | Fails |
 
 A last frame that was cut looks the same as one whose damage leads the decoding past the end of the stream. Both therefore give silence. So do damaged frames at the end of a stream that another one follows. Damaged frames after the end that the length in STREAMINFO confirms give none, since they belong to something else.
@@ -537,7 +546,7 @@ In one stretch the numbers only go up, so each search keeps to one stretch. More
 2. The others come next, those of the origin with the most bytes first. They can be foreign, but `Read` gives them too.
 3. Those of an origin with a frame that differs from one of the first origin come last.
 
-The first of several equal ones counts, which is the one that `Read` comes to first. When none holds the sample, the seek goes to the stretch with the next higher index. It starts at the frame before that stretch, so `Read` gives the same silence as in a decode from the start. When the file has more stretches than are told apart, the search covers the whole file for the samples that the known ones do not hold.
+The first of several equal ones counts, which is the one that `Read` comes to first. When none holds the sample, the seek goes to the stretch with the next higher index. It starts at the last whole frame before that stretch, so `Read` gives the same silence as in a decode from the start. When the file has more stretches than are told apart, the search covers the whole file for the samples that the known ones do not hold.
 
 A stream can start midway, and foreign frames inside it can then have lower numbers than its first frame. The stream has nothing there, so a seek below its first index leads to its start. The first frames can also be the foreign ones. Foreign frames take fewer bytes than the stream around them. Lower numbers than the first one therefore count only when their origin takes at least as many bytes as the first origin.
 

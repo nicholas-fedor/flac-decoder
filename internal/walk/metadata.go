@@ -37,7 +37,7 @@ func (w *Walker) readMetadata() error {
 	}
 
 	w.streamInfo, w.seekTable = blocks.StreamInfo, blocks.SeekTable
-	w.Position.Total = w.streamInfo.Samples
+	w.Position.Total, w.Position.Largest = w.streamInfo.Samples, w.streamInfo.MaxBlockSize
 
 	// The offsets in a seek table are those of a native stream.
 	if w.Source.Paged() {

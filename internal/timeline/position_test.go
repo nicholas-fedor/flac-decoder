@@ -90,7 +90,8 @@ func TestPosition(t *testing.T) {
 }
 
 // TestPassBroken checks which numbers do not fit to those before them. Damaged frames leave their bytes in the file, and
-// half as many as the frames had are enough. One frame can be gone without a trace.
+// half as many as the frames had are enough. One frame can be gone without a trace. Numbers that fit give silence for the
+// whole gap.
 func TestPassBroken(t *testing.T) {
 	t.Parallel()
 
@@ -98,21 +99,22 @@ func TestPassBroken(t *testing.T) {
 		number int64
 		lost   int64
 		want   bool
+		silent int64
 	}{
-		"the next frame":               {6, 0, false},
-		"one frame gone":               {7, 0, false},
-		"two gone":                     {8, 0, true},
-		"two gone, with bytes":         {8, 50, false},
-		"two gone, with fewer bytes":   {8, 49, true},
-		"a hundred damaged":            {106, 10000, false},
-		"a jump after a damaged frame": {900, 100, true},
+		"the next frame":               {6, 0, false, 0},
+		"one frame gone":               {7, 0, false, 80},
+		"two gone":                     {8, 0, true, 2 * 80},
+		"two gone, with bytes":         {8, 50, false, 2 * 80},
+		"two gone, with fewer bytes":   {8, 49, true, 2 * 80},
+		"a hundred damaged":            {106, 10000, false, 100 * 80},
+		"a jump after a damaged frame": {900, 100, true, 50 * 80},
 	} {
 		stands := Position{Step: 80, Settled: true}
 		stands.MoveTo(5 * 80)
 		stands.Pass(numbered(5, 80, false), 0, 0)
 		require.False(t, stands.Broken, name)
 
-		stands.Pass(numbered(test.number, 80, false), test.lost, 100)
+		assert.Equal(t, test.silent, stands.Pass(numbered(test.number, 80, false), test.lost, 100), name)
 		assert.Equal(t, test.want, stands.Broken, name)
 
 		stands.Pass(numbered(test.number+1, 80, false), 0, 100)
@@ -139,14 +141,33 @@ func TestPassBroken(t *testing.T) {
 	stands.Pass(numbered(5, 160, false), 0, 0)
 	stands.Pass(numbered(10, 80, false), 0, 100)
 	assert.True(t, stands.Broken)
+}
 
-	stands.MoveTo(0)
-	stands.goBack()
-	assert.True(t, stands.Broken)
+// TestPassSeen checks that damaged frames give silence for each header that was seen, although few bytes come before the
+// next whole frame. Quiet frames can be that small between loud ones. Others can be missing before or after them.
+func TestPassSeen(t *testing.T) {
+	t.Parallel()
 
-	stands.MoveTo(0)
-	stands.restart(numbered(0, 80, false))
-	assert.True(t, stands.Broken)
+	for name, test := range map[string]struct {
+		first, seen, number int64
+		want                int64
+	}{
+		"all of them":                   {5, 100, 105, 100 * 80},
+		"and as many without a trace":   {5, 100, 156, 150 * 80},
+		"after a part without a trace":  {65, 100, 165, 150 * 80},
+		"none, and more than the limit": {5, 0, 105, 50 * 80},
+	} {
+		stands := Position{Step: 80, Settled: true}
+
+		stands.StandAfter(numbered(4, 80, false), 80)
+
+		for number := range test.seen {
+			stands.Miss(numbered(test.first+number, 80, false))
+		}
+
+		assert.Equal(t, test.want, stands.Pass(numbered(test.number, 80, false), 1600, 10000), name)
+		assert.Zero(t, stands.Finish(), name)
+	}
 }
 
 // TestMaxSilence checks which of the two limits of a silence holds, and which block size counts.
@@ -156,6 +177,9 @@ func TestMaxSilence(t *testing.T) {
 	noRate := numbered(0, 4096, false)
 	noRate.SampleRate = 0
 
+	slow := numbered(0, 65535, false)
+	slow.SampleRate = 8000
+
 	tests := []struct {
 		name         string
 		last, header frame.Header
@@ -164,13 +188,12 @@ func TestMaxSilence(t *testing.T) {
 		{"blocks", numbered(0, 4096, false), numbered(1, 16, false), 50 * 4096},
 		{"seconds", numbered(0, 16384, false), numbered(1, 16, false), 5 * 44100},
 		{"no sample rate", noRate, noRate, 50 * 4096},
+		{"a block longer than that", slow, slow, 65535},
 		{"no frame before", numbered(0, 0, false), numbered(1, 16, false), 50 * 16},
 	}
 
 	for _, tt := range tests {
-		stands := Position{
-			Last: tt.last, lost: numbered(0, 0, false), Next: 0, Step: 1, Settled: true, Broken: false, Followed: false,
-		}
+		stands := Position{Last: tt.last, Step: 1, Settled: true}
 		assert.Equal(t, tt.want, stands.maxSilence(tt.header), tt.name)
 	}
 }
@@ -208,7 +231,7 @@ func TestPositionMiss(t *testing.T) {
 	}{
 		"the next frame":          {80, 5, 80},
 		"a later frame":           {80, 7, 3 * 80},
-		"the last within reach":   {80, 55, 50 * 80},
+		"the last within reach":   {80, 55, 51 * 80},
 		"one beyond that":         {80, 56, 0},
 		"an earlier frame":        {80, 4, 0},
 		"before any frame proved": {0, 5, 0},
@@ -227,7 +250,63 @@ func TestPositionMiss(t *testing.T) {
 	}
 }
 
-// TestMissConfirmed checks that a damaged frame after the end that STREAMINFO confirms gives no silence.
+// TestMissInRow checks that any number of damaged frames in a row give silence for all of their samples, and how far after
+// them another one can end. Frames whose headers were seen add no more than their own samples to that.
+func TestMissInRow(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		then frame.Header
+		want int64
+	}{
+		"the last within reach":    {numbered(255, 80, false), 251 * 80},
+		"one beyond that":          {numbered(256, 80, false), 200 * 80},
+		"a lower number":           {numbered(150, 80, false), 146 * 80},
+		"a block longer than that": {numbered(205, 52*80, false), 200 * 80},
+	} {
+		stands := Position{Largest: 80, Step: 80}
+
+		stands.StandAfter(numbered(4, 80, false), 80)
+
+		for number := range int64(200) {
+			stands.Miss(numbered(5+number, 80, false))
+		}
+
+		stands.Miss(test.then)
+		assert.Equal(t, test.want, stands.Finish(), name)
+		assert.Equal(t, 5*80+test.want, stands.Next, name)
+		assert.Zero(t, stands.Finish(), name)
+	}
+}
+
+// TestMissBlockSize checks how many samples a damaged frame counts for. That is no more than the maximum block size in
+// STREAMINFO, unless a whole frame has shown a longer block or STREAMINFO says nothing.
+func TestMissBlockSize(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		last, largest int
+		want          int64
+	}{
+		"longer blocks after a short one": {16, 4096, 3 * 4096},
+		"no STREAMINFO":                   {16, 0, 3 * 4096},
+		"a wrong maximum":                 {4096, 16, 3 * 4096},
+		"longer than a block can be":      {16, 80, 0},
+	} {
+		stands := Position{Largest: test.largest, Step: 1, Settled: true}
+
+		stands.StandAfter(numbered(0, test.last, false), 1)
+
+		for number := range int64(3) {
+			stands.Miss(numbered(int64(test.last)+number*4096, 4096, false))
+		}
+
+		assert.Equal(t, test.want, stands.Finish(), name)
+	}
+}
+
+// TestMissConfirmed checks that a damaged frame after the end that STREAMINFO confirms gives silence only when a whole
+// frame follows. The length is then wrong.
 func TestMissConfirmed(t *testing.T) {
 	t.Parallel()
 
@@ -237,6 +316,10 @@ func TestMissConfirmed(t *testing.T) {
 		stands.MoveTo(5 * 80)
 		stands.Miss(numbered(5, 80, false))
 		assert.Equal(t, want, stands.Finish(), "a length of %d", total)
+
+		stands.StandAfter(numbered(4, 80, false), 80)
+		stands.Miss(numbered(5, 80, false))
+		assert.Equal(t, int64(51*80), stands.Pass(numbered(105, 80, false), 0, 100), "a length of %d", total)
 	}
 }
 

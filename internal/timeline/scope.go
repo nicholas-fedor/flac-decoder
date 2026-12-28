@@ -15,6 +15,8 @@ type Scope struct {
 	// Total is the length in STREAMINFO. It is 0 when that is unknown, or when the frames have shown that the stream
 	// does not end there.
 	Total int64
+	// Largest is the maximum block size in STREAMINFO, or 0 when that is unknown.
+	Largest int
 	// Found is the numbering that every move goes back to. It is 0 until the end of the stream is known, except in
 	// a search inside some of the frames.
 	Found Numbering
@@ -114,7 +116,9 @@ func (s *Scope) Whole() Part {
 // Returns:
 //   - Scope: the scope.
 func (s *Scope) Within(start, limit Place, step Numbering) Scope {
-	return Scope{Start: start, Limit: limit, Total: s.Total, Found: step, proven: true, Surveyed: s.Surveyed}
+	return Scope{
+		Start: start, Limit: limit, Total: s.Total, Largest: s.Largest, Found: step, proven: true, Surveyed: s.Surveyed,
+	}
 }
 
 // misses reports whether a frame before the limit can start another stream, so that the limit is not the end.
