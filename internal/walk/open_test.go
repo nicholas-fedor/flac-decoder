@@ -225,19 +225,23 @@ func TestStartDamaged(t *testing.T) {
 
 			clear(made.Samples[2*80*tt.start : 2*80*tt.whole])
 
-			walkers := startBoth(t, append(slices.Clone(tt.metadata), made.From(tt.start)...))
+			ogg := flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(tt.metadata, made.Frames[tt.start:]...)
 
-			for _, walker := range walkers {
-				assert.Equal(t, int64(tt.start*80), walker.Index())
+			for _, file := range [][]byte{append(slices.Clone(tt.metadata), made.From(tt.start)...), slices.Concat(ogg...)} {
+				walkers := startBoth(t, file)
 
-				got := play(walker)
-				assert.True(t, slices.Equal(made.Samples[2*80*tt.start:], got.samples))
-				assert.Equal(t, int64((tt.whole-tt.start)*80), got.stats.Silenced)
-			}
+				for _, walker := range walkers {
+					assert.Equal(t, int64(tt.start*80), walker.Index())
 
-			for _, sample := range []int{tt.start * 80, tt.whole*80 - 1, tt.whole * 80} {
-				require.NoError(t, seek(t.Context(), walkers[1], int64(sample)))
-				assert.True(t, slices.Equal(made.Samples[2*sample:], play(walkers[1]).samples), "sample %d", sample)
+					got := play(walker)
+					assert.True(t, slices.Equal(made.Samples[2*80*tt.start:], got.samples))
+					assert.Equal(t, int64((tt.whole-tt.start)*80), got.stats.Silenced)
+				}
+
+				for _, sample := range []int{tt.start * 80, tt.whole*80 - 1, tt.whole * 80} {
+					require.NoError(t, seek(t.Context(), walkers[1], int64(sample)))
+					assert.True(t, slices.Equal(made.Samples[2*sample:], play(walkers[1]).samples), "sample %d", sample)
+				}
 			}
 		})
 	}

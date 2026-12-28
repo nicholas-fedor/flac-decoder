@@ -318,12 +318,12 @@ Before the first whole frame, a gap has two possible causes. Damage has destroye
 A stream that is joined midway can start with bytes too, so three more rules keep it from getting silence:
 
 - **Damaged headers:** the lowest number in them shows a frame that the stream has. Only the bytes before that frame count for earlier ones.
-- **The rest of a frame:** a stream can be joined inside a frame. As many bytes as the largest frame has therefore count for one frame only. STREAMINFO gives that size. Without it, the largest frame is an uncompressed one with the maximum block size.
+- **The rest of a frame:** a stream can be joined inside a frame. As many bytes as the largest frame has therefore count for one frame only. STREAMINFO gives that size. Without it, the largest frame is an uncompressed one with the maximum block size. When the stream is joined inside its very first frame, the gap is that one frame, so it gives silence.
 - **Quiet frames:** the first whole frame can be silence, which takes a few bytes. A missing sample therefore takes at least a quarter of the bytes that one takes in the largest frame.
 
 A few damaged frames without a whole header can fall below that. The stream then starts at its first whole frame, with the right index.
 
-The gap starts at sample 0. A server that sends a file from the middle can put a seek table before the audio, with a point for the first frame. By RFC 9639, the offset of that point is 0. The gap then starts at its sample, unless a frame has a lower index. Without STREAMINFO, there is no gap. Nothing shows where damaged metadata ends, so no silence comes before the first whole frame after it. A wrong size can also end the metadata too early without an error. The rest of it then counts as damaged frames, so a stream that is joined midway gets silence in that case.
+The gap starts at sample 0. A server that sends a file from the middle can put a seek table before the audio, with a point for the first frame. By RFC 9639, the offset of that point is 0. The gap then starts at its sample, unless a frame has a lower index. This holds in an Ogg file too, since the offset counts from the first frame and not from the start of the file. Without STREAMINFO, there is no gap. Nothing shows where damaged metadata ends, so no silence comes before the first whole frame after it. A wrong size can also end the metadata too early without an error. The rest of it then counts as damaged frames, so a stream that is joined midway gets silence in that case.
 
 After the last whole frame, the headers of damaged frames are all that shows how long the gap is. Silence goes up to the last of them that is not too far away by the last two rules. `Read` therefore gives as many samples as `Len` says.
 
@@ -332,7 +332,7 @@ After the last whole frame, the headers of damaged frames are all that shows how
 | Frames are damaged between two whole ones | Gives silence for those that their bytes or headers show, and for others up to the limits | Gives silence up to the limits |
 | Frames are missing between two whole ones | Gives silence up to the limits | Gives silence up to the same limits |
 | The first frames are damaged | Gives silence for all of them when the stream has STREAMINFO and their bytes or headers show them | Starts at the first whole frame |
-| The first frames are missing, or the stream is joined midway | Starts at the first whole frame | Starts at the first whole frame |
+| The first frames are missing, or the stream is joined midway | Starts at the first whole frame, unless the bytes or headers of damaged frames account for the whole gap | Starts at the first whole frame |
 | The last frames are damaged or cut | Gives silence up to the last one whose header is whole, unless too many are missing before it | Leaves them out |
 | A seek leads into a gap | Moves there, and `Read` gives the rest of the silence | Fails |
 
@@ -532,7 +532,7 @@ A stream that cannot seek has no known length, so `Len` reports false.
 A seek narrows down which part of the file holds the sample. It starts with the part of the audio before or after the frame that the decoder stands on, so a short skip mostly needs no search. A skip forward then goes on from that frame without a move in the file. Each probe then decodes the first whole frame after an offset, and the index of that frame rules out the bytes before it or after it. The decoder relies only on frames that it has decoded.
 
 - A probe estimates the offset of the sample, as if each sample in the part that is left took the same number of bytes. It looks a little before the estimate, so that the frame it finds mostly starts before the sample.
-- With a seek table, the first probe estimates between the two points around the sample. It looks no further back than the first of them. Tables can be wrong, so in a seek a table never does more than save probes. In an Ogg file the table is not used, since its offsets are those of a native stream.
+- With a seek table, the first probe estimates between the two points around the sample. It looks no further back than the first of them. Tables can be wrong, so in a seek a table never does more than save probes. In an Ogg file a seek does not use the table, since its offsets are those of a native stream.
 - Two probes in a row can each rule out less than a quarter of the bytes. The next one then looks up to twice as far ahead, which mostly passes the sample. Those after it look in the middle until one rules out more.
 - Every probe rules out bytes, so a seek ends even when the numbers of the frames make no sense.
 - A probe reads no further than the part that is left. Data after the last frame, such as the zeros of a download that never finished, is searched when the file opens. A seek into the audio then leaves it out.

@@ -31,19 +31,13 @@ func (w *Walker) readMetadata() error {
 		return damage
 	}
 
-	points := blocks.SeekTable
-
-	// The offsets in a seek table are those of a native stream.
-	if w.Source.Paged() {
-		points = nil
-	}
-
 	w.streamInfo, w.seekTable = blocks.StreamInfo, nil
 	w.Position.Total, w.Position.Largest = w.streamInfo.Samples, w.streamInfo.MaxBlockSize
-	w.Position.LargestFrame, w.Position.Splice = int64(w.streamInfo.MaxFrameSize), splice(points)
+	w.Position.LargestFrame, w.Position.Splice = int64(w.streamInfo.MaxFrameSize), splice(blocks.SeekTable)
 
-	if w.Source.Seekable() {
-		w.seekTable = points
+	// The offsets in a seek table are those of a native stream. Only the first frame has the same one in an Ogg stream.
+	if w.Source.Seekable() && !w.Source.Paged() {
+		w.seekTable = blocks.SeekTable
 	}
 
 	start, err := w.Source.EndMetadata(start, damage)

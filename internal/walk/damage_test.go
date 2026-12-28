@@ -16,6 +16,7 @@ import (
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 	"github.com/nicholas-fedor/flac-decoder/internal/source"
+	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
 // TestDamage checks that a damaged frame gives silence of the same length, and that bytes between
@@ -326,15 +327,35 @@ func TestOggDamage(t *testing.T) {
 	}
 }
 
+// TestStartWaste checks that a damaged frame before the first whole one counts from where it starts, also when it has
+// cost so much work that the search leaves out the bytes after it. Those would show frames that the stream never had.
+func TestStartWaste(t *testing.T) {
+	t.Parallel()
+
+	made := flactest.FixedRecording(71, 2, 60, 80)
+
+	walker := new(Walker)
+	walker.Source = source.New(t.Context(), bytes.NewReader(flactest.Damaged(made.Frames[50])))
+	walker.streamInfo = metadata.StreamInfo{SampleRate: 44100, Channels: 2, BitDepth: 16}
+	walker.Position.Step, walker.Position.LargestFrame = 80, 10
+
+	header, err := walker.NextHeader(t.Context(), source.NoLimit)
+	require.NoError(t, err)
+
+	walker.waste = 2 * maxWaste
+	require.ErrorIs(t, walker.decodeFrame(header), errDamaged)
+	require.Positive(t, walker.Source.Place().Offset)
+
+	header.Number++
+	assert.Zero(t, walker.Position.Pass(header, 1<<20, 1))
+}
+
 // TestStartJoinedInDamage checks that a stream that is joined midway starts without silence for frames that it never had.
 // Damaged frames can come first, or the rest of a frame that is far larger than the ones after it.
 func TestStartJoinedInDamage(t *testing.T) {
 	t.Parallel()
 
-	const (
-		size  = 80
-		whole = 120
-	)
+	const size, whole = 80, 120
 
 	loud, quiet := flactest.FixedRecording(65, 2, 160, size), flactest.FixedRecording(66, 2, 160, size)
 

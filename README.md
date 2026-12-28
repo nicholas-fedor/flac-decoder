@@ -100,7 +100,7 @@ Samples are interleaved `int32` values:
 
 A stream that ends inside a frame, or before the length in its STREAMINFO, gives `io.ErrUnexpectedEOF` in place of `io.EOF`. You still get everything before the cut. Without that length, a stream that was cut between two frames looks complete and gives `io.EOF`.
 
-You can join a stream midway, such as a web radio. It then starts at its first whole frame, and `Position` gives the index of that.
+You can join a stream midway, such as a web radio. It then starts at its first whole frame, and `Position` gives the index of that. When you join inside the very first frame, the stream starts at sample 0 instead, with silence for that frame.
 
 The decoder does not close the reader you pass it.
 
