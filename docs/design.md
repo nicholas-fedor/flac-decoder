@@ -244,7 +244,7 @@ Audio data can hold a frame header by chance. `internal/block` takes a header fo
 
 ### Opening a Stream
 
-`OpenStream` reads STREAMINFO and the seek table, and steps over the other metadata. It then decodes the first whole frame, which settles the format. `Open` does the same from the start of a file.
+`OpenStream` reads STREAMINFO and the first point of the seek table, and steps over the other metadata. It then decodes the first whole frame, which settles the format. `Open` does the same from the start of a file. In a native file it reads the whole seek table, since only a seek there uses the other points.
 
 A crafted stream can have metadata without an end, and the pages of other streams in an Ogg file can go on for gigabytes. The decoder therefore checks before every read whether the context of `Open`, `OpenStream` or `Seek` has ended.
 
@@ -313,7 +313,7 @@ The length in STREAMINFO extends none of these, since a crafted file can claim a
 Before the first whole frame, a gap has two possible causes. Damage has destroyed the first frames, or the stream was joined midway. RFC 9639 lets the first sample number of an Ogg stream be above 0, so that a server can cast a live stream to clients that joined at different moments. The gap therefore gives silence for all of its samples or for none:
 
 - No bytes come between the metadata and the first whole frame. The stream then starts at that frame, whatever its number is.
-- Bytes come between the two. They give silence when they and the headers of damaged frames account for the whole gap. The first whole frame shows how many bytes a sample takes.
+- Bytes come between the two. They give silence when they and the headers of damaged frames account for the whole gap. The first whole frame shows how many bytes a sample takes. A header counts when its number is above those before it and below that of the first whole frame. A repeat therefore shows nothing more, and one wrong number does not hide the headers around it. Samples that two damaged frames share count once.
 
 A stream that is joined midway can start with bytes too, so three more rules keep it from getting silence:
 
@@ -323,7 +323,7 @@ A stream that is joined midway can start with bytes too, so three more rules kee
 
 A few damaged frames without a whole header can fall below that. The stream then starts at its first whole frame, with the right index.
 
-The gap starts at sample 0. A server that sends a file from the middle can put a seek table before the audio, with a point for the first frame. By RFC 9639, the offset of that point is 0. The gap then starts at its sample, unless a frame has a lower index. This holds in an Ogg file too, since the offset counts from the first frame and not from the start of the file. Without STREAMINFO, there is no gap. Nothing shows where damaged metadata ends, so no silence comes before the first whole frame after it. A wrong size can also end the metadata too early without an error. The rest of it then counts as damaged frames, so a stream that is joined midway gets silence in that case.
+The gap starts at sample 0. A server that sends a file from the middle can put a seek table before the audio, with a point for the first frame. By RFC 9639, the offset of that point is 0 and the points are in order, so it is the first one. The gap then starts at its sample, unless a frame has a lower index. This holds in an Ogg file too, since the offset counts from the first frame and not from the start of the file. Without STREAMINFO, there is no gap. Nothing shows where damaged metadata ends, so no silence comes before the first whole frame after it. A wrong size can also end the metadata too early without an error. The rest of it then counts as damaged frames, so a stream that is joined midway gets silence in that case.
 
 After the last whole frame, the headers of damaged frames are all that shows how long the gap is. Silence goes up to the last of them that is not too far away by the last two rules. `Read` therefore gives as many samples as `Len` says.
 

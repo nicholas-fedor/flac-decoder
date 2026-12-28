@@ -25,7 +25,7 @@ type Position struct {
 	seen int64
 	// apart is the same for the damaged frames that give no silence unless a whole frame follows.
 	apart int64
-	// opening is one of the damaged frames before the first whole one.
+	// opening is what the damaged frames before the first whole one show.
 	opening opening
 	// Step is what the numbers count, as far as the frames up to here show.
 	Step Numbering
@@ -107,8 +107,7 @@ func (p *Position) Miss(header frame.Header, stream int64) {
 	// Nothing shows what the number counts yet.
 	if p.Starting() {
 		if stream >= 0 {
-			p.apart += size
-			p.opening.note(header, stream)
+			p.opening.note(header.Number, stream, size)
 		}
 
 		return
@@ -311,7 +310,9 @@ func (p *Position) restart(header frame.Header) {
 //   - last: the frame's header, or the zero Header when nothing is known of it.
 //   - next: the index.
 func (p *Position) stand(last frame.Header, next int64) {
+	var none opening
+
 	p.Last, p.Next = last, next
 	p.silent, p.seen, p.apart = 0, 0, 0
-	p.opening = opening{number: 0, audio: 0, seen: false}
+	p.opening = none
 }

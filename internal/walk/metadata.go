@@ -35,8 +35,7 @@ func (w *Walker) readMetadata() error {
 	w.Position.Total, w.Position.Largest = w.streamInfo.Samples, w.streamInfo.MaxBlockSize
 	w.Position.LargestFrame, w.Position.Splice = int64(w.streamInfo.MaxFrameSize), splice(blocks.SeekTable)
 
-	// The offsets in a seek table are those of a native stream. Only the first frame has the same one in an Ogg stream.
-	if w.Source.Seekable() && !w.Source.Paged() {
+	if w.Source.Indexed() {
 		w.seekTable = blocks.SeekTable
 	}
 
@@ -50,7 +49,8 @@ func (w *Walker) readMetadata() error {
 	return damage
 }
 
-// splice returns the index of the sample that a seek table names for the first frame.
+// splice returns the index of the sample that a seek table names for the first frame. The points are in order, so only
+// the first one can name it.
 //
 // Parameters:
 //   - points: the seek table, or nil.
@@ -58,11 +58,9 @@ func (w *Walker) readMetadata() error {
 // Returns:
 //   - int64: the index, or 0 when the table names none.
 func splice(points []metadata.SeekPoint) int64 {
-	for _, point := range points {
-		if point.Offset == 0 {
-			return point.Sample
-		}
+	if len(points) == 0 || points[0].Offset != 0 {
+		return 0
 	}
 
-	return 0
+	return points[0].Sample
 }

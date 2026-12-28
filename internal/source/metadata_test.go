@@ -53,6 +53,47 @@ func TestSourceHold(t *testing.T) {
 	}
 }
 
+// TestSourceIndexed checks that the metadata keeps a seek table only where its offsets lead to the frames. A stream that
+// cannot seek and an Ogg file give the first point, and what comes after the table.
+func TestSourceIndexed(t *testing.T) {
+	t.Parallel()
+
+	first := flactest.SeekPoint{Sample: 800, Offset: 0, BlockSize: 80}
+	table := flactest.SeekTable(first, flactest.SeekPoint{Sample: 1600, Offset: 900, BlockSize: 80})
+	native := flactest.FixedInfo(80, 0, table, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 100), Last: true})
+	paged := slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(native)...)
+
+	for name, tt := range map[string]struct {
+		data []byte
+		file bool
+		want int
+	}{
+		"a native file":   {native, true, 2},
+		"a native stream": {native, false, 1},
+		"an Ogg file":     {paged, true, 1},
+		"an Ogg stream":   {paged, false, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			input := New(t.Context(), bytes.NewReader(tt.data))
+
+			if tt.file {
+				var err error
+
+				input, err = NewFile(t.Context(), bytes.NewReader(tt.data))
+				require.NoError(t, err)
+			}
+
+			blocks, err := metadata.Read(input, metadata.TypeSeekTable)
+			require.NoError(t, err)
+			require.Len(t, blocks.SeekTable, tt.want)
+			assert.Equal(t, metadata.SeekPoint{Sample: 800, Offset: 0, BlockSize: 80}, blocks.SeekTable[0])
+			assert.Equal(t, tt.want == 2, input.Indexed())
+		})
+	}
+}
+
 // TestSourceHoldLimit checks that metadata ends once it has led over 16 MiB up to audio, and that every byte from the
 // first header on is then still unused. Damage to some of the frames does not matter.
 func TestSourceHoldLimit(t *testing.T) {

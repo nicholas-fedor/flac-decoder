@@ -41,6 +41,9 @@ type follower interface {
 	// Parameters:
 	//   - head: the bytes read last, from the start of the Ogg stream.
 	Unwrap(head []byte)
+	// Indexed reports whether the offsets in a seek table lead to the frames in the reader. When they do not, [Read]
+	// gives only the first point.
+	Indexed() bool
 }
 
 // Metadata block headers.
@@ -153,7 +156,13 @@ func Read(r io.Reader, types ...Type) (Blocks, error) {
 		if wanted[head.kind] {
 			var body []byte
 
-			body, err = source.body(head.size)
+			kept := source.kept(head)
+
+			body, err = source.body(kept)
+			if err == nil {
+				err = source.skip(head.size - kept)
+			}
+
 			if err == nil {
 				wanted[head.kind] = blocks.add(head.kind, body)
 			}
@@ -248,6 +257,22 @@ func (i *input) header() (blockHeader, error) {
 	i.head = i.head[:0]
 
 	return parsed, nil
+}
+
+// kept returns how much of a block to read. The rest of it is passed over.
+//
+// Parameters:
+//   - head: the block's header.
+//
+// Returns:
+//   - int64: the number of bytes. It is the size of one point for a seek table whose offsets do not lead to the frames.
+func (i *input) kept(head blockHeader) int64 {
+	source, ok := i.reader.(follower)
+	if ok && head.kind == TypeSeekTable && !source.Indexed() {
+		return min(head.size, seekPointSize)
+	}
+
+	return head.size
 }
 
 // readMarker reads the stream's marker and the ID3v2 tags before it. In an Ogg stream, it goes on with the

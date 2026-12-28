@@ -91,7 +91,7 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 
 // OpenStream opens a stream for decoding. It can be a native stream or the first FLAC stream in an Ogg file.
 //
-// It reads STREAMINFO and the seek table, steps over the other metadata and decodes the first whole frame.
+// It reads STREAMINFO and the first seek point, steps over the other metadata and decodes the first whole frame.
 // A stream that is joined midway starts at that frame. The stream can start after other bytes. The decoder does
 // not close src.
 //

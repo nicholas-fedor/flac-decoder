@@ -67,6 +67,15 @@ func (s *Source) EndMetadata(start timeline.Place, damage error) (timeline.Place
 	return start, nil
 }
 
+// Indexed reports whether the offsets in a seek table lead to the frames in the source. They do so only in a native
+// file. An Ogg file has its page headers between the frames, and a stream that cannot seek has no use for them.
+//
+// Returns:
+//   - bool: whether they do.
+func (s *Source) Indexed() bool {
+	return s.input.file != nil && s.pages == nil
+}
+
 // Read gives the next bytes of the metadata.
 //
 // Parameters:
@@ -102,7 +111,7 @@ func (s *Source) Read(dst []byte) (int, error) {
 //   - error: [errors.ErrUnsupported] for any other whence, for a stream that cannot seek and for an Ogg stream,
 //     whose pages do not show how far to move.
 func (s *Source) Seek(offset int64, whence int) (int64, error) {
-	if s.input.file == nil || s.pages != nil || whence != io.SeekCurrent {
+	if !s.Indexed() || whence != io.SeekCurrent {
 		return 0, errors.ErrUnsupported
 	}
 
