@@ -15,24 +15,24 @@ type opening struct {
 	rising row
 	// before is the same without the last of them, whose number can be wrong.
 	before row
-	// number is the lowest coded number.
-	number int64
-	// audio is the number of bytes between the metadata and the frame with that number.
-	audio int64
 }
 
 // row is damaged frames in the order of their numbers. Only the first whole frame shows whether the numbers count
 // frames or samples, so the row holds what both would mean.
 type row struct {
+	// first is the coded number of the first frame.
+	first int64
+	// audio is the number of bytes between the metadata and the first frame.
+	audio int64
 	// number is the coded number of the last frame.
 	number int64
-	// size is the number of samples in the last frame.
-	size int64
 	// frames is the number of frames.
 	frames int64
-	// samples is how many samples the frames before the last one hold when the numbers count samples. Those that two
-	// frames share count once.
+	// samples is how many samples the frames hold when the numbers count samples. Those that two frames share count
+	// once.
 	samples int64
+	// end is the index after the last of these samples.
+	end int64
 }
 
 // Sizes that show how many frames the bytes at the start of the audio can have held.
@@ -57,22 +57,10 @@ const (
 //   - audio: the number of bytes between the metadata and the frame.
 //   - size: the number of samples that the frame counts for.
 func (o *opening) note(number, audio, size int64) {
-	if !o.seen() || number < o.number {
-		o.number, o.audio = number, audio
-	}
-
 	earlier, fits := o.upTo(number)
 	if fits {
-		o.before, o.rising = earlier, earlier.with(number, size)
+		o.before, o.rising = earlier, earlier.with(number, audio, size)
 	}
-}
-
-// seen reports whether there is a damaged frame.
-//
-// Returns:
-//   - bool: whether there is.
-func (o *opening) seen() bool {
-	return o.rising.frames > 0
 }
 
 // upTo returns the damaged frames that come before another frame.
@@ -108,19 +96,32 @@ func (r row) shown(step Numbering, header frame.Header) int64 {
 		return r.frames * step.Unit(header)
 	}
 
-	return r.with(header.Number, 0).samples
+	// The samples from the whole frame on are its own.
+	return r.samples - max(r.end-header.Number, 0)
 }
 
 // with returns the row with one more frame.
 //
 // Parameters:
 //   - number: the coded number of the frame, which is above those in the row.
+//   - audio: the number of bytes between the metadata and the frame.
 //   - size: the number of samples in the frame.
 //
 // Returns:
 //   - row: the longer row.
-func (r row) with(number, size int64) row {
-	return row{number: number, size: size, frames: r.frames + 1, samples: r.samples + min(r.size, number-r.number)}
+func (r row) with(number, audio, size int64) row {
+	if r.frames == 0 {
+		r.first, r.audio = number, audio
+	}
+
+	end := max(r.end, number+size)
+
+	r.samples += end - max(r.end, number)
+
+	r.number, r.end = number, end
+	r.frames++
+
+	return r
 }
 
 // Begin notes where the audio starts, once the first whole frame of the stream has been passed.
@@ -163,6 +164,22 @@ func (p *Position) origin(first int64) int64 {
 	return p.Start.Sample
 }
 
+// longest returns how many samples the longest block of the stream can have.
+//
+// Parameters:
+//   - header: the header of the first whole frame.
+//
+// Returns:
+//   - int64: the number of samples. Where the numbers count frames, all blocks but the last have the same size,
+//     whatever STREAMINFO says.
+func (p *Position) longest(header frame.Header) int64 {
+	if p.Step.CountsFrames(header) {
+		return p.Step.Unit(header)
+	}
+
+	return int64(cmp.Or(p.Largest, header.BlockSize))
+}
+
 // lostStart returns how many samples damage has destroyed before the first whole frame.
 //
 // A stream that is joined midway lacks samples there too, but its bytes do not account for them.
@@ -177,32 +194,42 @@ func (p *Position) origin(first int64) int64 {
 //   - int64: all of the missing samples, or 0 when the stream was joined midway.
 func (p *Position) lostStart(header frame.Header, audio, size int64) int64 {
 	first := p.Step.First(header)
-	lowest := first
+	lowest, leading := first, audio
 
-	if p.opening.seen() {
+	earlier, _ := p.opening.upTo(header.Number)
+	if earlier.frames > 0 {
 		damaged := header
 
-		damaged.Number = min(header.Number, p.opening.number)
-		lowest = p.Step.First(damaged)
+		damaged.Number = earlier.first
+		lowest, leading = p.Step.First(damaged), earlier.audio
 	}
 
 	start := p.origin(lowest)
-	missing := max(first-start, 0)
 
-	// The stream has the damaged frame with the lowest number, so only bytes before that one show earlier frames.
-	if lowest < first && !p.held(header, lowest-start, p.opening.audio, size) {
+	// The stream has the first of the damaged frames that count, so only bytes before that one show earlier frames.
+	if !p.held(header, lowest-start, leading, size) {
 		return 0
 	}
 
-	earlier, _ := p.opening.upTo(header.Number)
-	if !p.held(header, missing-earlier.shown(p.Step, header), audio, size) {
+	// From that frame on, frames can also be missing without a trace. Bytes and headers are not combined, since the
+	// frames with whole headers take some of the bytes. The first whole block can be far shorter than the others.
+	hidden := first - lowest - earlier.shown(p.Step, header)
+
+	// Where the numbers count frames, the last block of the stream can be shorter than the missing ones.
+	usual := header
+
+	usual.BlockSize = int(p.Step.Unit(header))
+
+	longest := max(p.maxSilence(usual), p.longest(header))
+
+	if hidden > longest && !p.held(header, first-lowest, audio-leading, size) {
 		return 0
 	}
 
-	return missing
+	return max(first-start, 0)
 }
 
-// held reports whether the bytes at the start of the audio have held a number of samples.
+// held reports whether some bytes before the first whole frame have held a number of samples.
 //
 // A stream can be joined inside a frame. The rest of it can be as large as the largest frame, but it shows only one.
 //
@@ -219,11 +246,7 @@ func (p *Position) held(header frame.Header, samples, audio, size int64) bool {
 		return true
 	}
 
-	longest := int64(cmp.Or(p.Largest, header.BlockSize))
-	if p.Step.CountsFrames(header) {
-		longest = p.Step.Unit(header)
-	}
-
+	longest := p.longest(header)
 	largest := cmp.Or(p.LargestFrame, longest*int64(header.Channels*header.BitDepth)/bitsPerByte)
 
 	// Blocks can differ in size, so what counts is how many bytes a sample takes.

@@ -96,8 +96,9 @@ func Open(ctx context.Context, src io.ReadSeeker) (*Decoder, error) {
 // not close src.
 //
 // Damaged frames before the first whole one give silence when the stream has STREAMINFO, and their bytes or
-// headers account for the whole gap. The gap starts at sample 0, or at the sample that the seek table names for
-// the first frame. When a stream is joined inside its very first frame, the rest of that is a damaged frame too.
+// headers account for the gap. After a damaged frame whose header is whole, frames can also be missing without a
+// trace, up to the limits of [Decoder.Read]. The gap starts at sample 0, or at the sample that the seek table names
+// for the first frame. When a stream is joined inside its very first frame, the rest of that is a damaged frame too.
 //
 // Parameters:
 //   - ctx: cancels the search for the first frame.

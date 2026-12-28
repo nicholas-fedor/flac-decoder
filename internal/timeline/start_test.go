@@ -63,7 +63,7 @@ func TestStarting(t *testing.T) {
 }
 
 // TestPassStart checks when the gap before the first whole frame gives silence. The bytes and the headers of the damaged
-// frames have to account for all of it. In a stream that is joined midway, they do not.
+// frames have to account for all of it, but for 50 blocks after the first of those. In a stream that is joined midway, they do not.
 func TestPassStart(t *testing.T) {
 	t.Parallel()
 
@@ -90,7 +90,13 @@ func TestPassStart(t *testing.T) {
 		"half of their bytes":               {0, 200, 9950 + 150, nil, 0, 200 * 80},
 		"fewer bytes":                       {0, 200, 9949 + 150, nil, 0, 0},
 		"quiet ones with headers":           {0, 200, 1600, sequence(0, 200), 0, 200 * 80},
-		"most of them":                      {0, 200, 1600, sequence(0, 150), 0, 0},
+		"all but 50 of them":                {0, 200, 1600, sequence(0, 150), 0, 200 * 80},
+		"all but 51 of them":                {0, 200, 1600, sequence(0, 149), 0, 0},
+		"just enough bytes with headers":    {0, 198, 10000, sequence(0, 100), 0, 198 * 80},
+		"too few bytes with headers":        {0, 199, 10000, sequence(0, 100), 0, 0},
+		"a low number that does not count":  {0, 200, 20000, slices.Insert(sequence(60, 200), 130, 3), 6000, 200 * 80},
+		"the same in a joined stream":       {0, 120, 8000, slices.Insert(sequence(40, 120), 78, 3), 0, 0},
+		"bytes before the first header":     {0, 400, 20000, []int64{100}, 19900, 0},
 		"later headers":                     {0, 200, 20000, sequence(100, 200), 10000, 200 * 80},
 		"headers out of order":              {0, 10, 1000, []int64{8, 0, 1, 2, 3, 4, 5, 6, 7, 9}, 0, 10 * 80},
 		"in the metadata":                   {0, 10, -5000, sequence(0, 10), -9000, 0},
@@ -187,15 +193,72 @@ func TestPassStartOverlap(t *testing.T) {
 	}
 }
 
-// TestPassStartLast checks that the last damaged frame counts for its whole block, also when that is far longer than the
-// first whole one.
-func TestPassStartLast(t *testing.T) {
+// TestPassStartQuiet checks that a damaged header with a wrong number does not make a silent frame give minutes of silence
+// in a stream that is joined midway.
+func TestPassStartQuiet(t *testing.T) {
 	t.Parallel()
 
-	stands := Position{LargestFrame: 150, Step: 1}
+	stands := Position{Largest: 4096, LargestFrame: 12000, Step: 4096}
 
-	stands.Miss(numbered(0, 4096, true), 0)
-	assert.Equal(t, int64(4096), stands.Pass(numbered(4096, 80, true), 10, 100))
+	stands.Miss(numbered(0, 4096, false), 0)
+	assert.Zero(t, stands.Pass(numbered(5000, 4096, false), 40000, 14))
+}
+
+// TestPassStartLargest checks that a wrong maximum block size in STREAMINFO does not let more frames be missing without a
+// trace where the numbers count frames.
+func TestPassStartLargest(t *testing.T) {
+	t.Parallel()
+
+	for number, want := range map[int64]int64{51: 51 * 80, 52: 0} {
+		stands := Position{Largest: 65535, LargestFrame: 150, Step: 80}
+
+		stands.Miss(numbered(0, 80, false), 0)
+		assert.Equal(t, want, stands.Pass(numbered(number, 80, false), 20, 100), "frame %d", number)
+	}
+}
+
+// TestPassStartShort checks that up to 50 blocks can be missing without a trace before a first whole frame that is the
+// short last one of the stream.
+func TestPassStartShort(t *testing.T) {
+	t.Parallel()
+
+	for number, want := range map[int64]int64{51: 51 * 80, 52: 0} {
+		stands := Position{Largest: 80, LargestFrame: 150, Step: 80}
+
+		stands.Miss(numbered(0, 80, false), 0)
+		assert.Equal(t, want, stands.Pass(numbered(number, 16, false), 20, 14), "frame %d", number)
+	}
+}
+
+// TestPassStartLong checks how many samples long damaged blocks count for before a short whole one. Up to 4,000 samples
+// can be missing there without a trace, or one block of the maximum size.
+func TestPassStartLong(t *testing.T) {
+	t.Parallel()
+
+	// Each case has the maximum block size, the numbers and the block sizes of the damaged frames, and the number of the
+	// whole one.
+	for name, test := range map[string]struct {
+		largest     int
+		damaged     [][2]int
+		whole, want int64
+	}{
+		"a header inside a long block":    {0, [][2]int{{0, 65535}, {100, 80}}, 65535, 65535},
+		"a block that leads into the end": {0, [][2]int{{0, 80}, {4100, 4096}}, 4200, 0},
+		"one long block without a header": {4096, [][2]int{{0, 4096}, {2 * 4096, 4096}}, 3 * 4096, 3 * 4096},
+		"two of them":                     {4096, [][2]int{{0, 4096}, {3 * 4096, 4096}}, 4 * 4096, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			stands := Position{Largest: test.largest, LargestFrame: 150, Step: 1}
+
+			for at, damaged := range test.damaged {
+				stands.Miss(numbered(int64(damaged[0]), damaged[1], true), int64(at)*10)
+			}
+
+			assert.Equal(t, test.want, stands.Pass(numbered(test.whole, 80, true), 20, 100))
+		})
+	}
 }
 
 // sequence returns the numbers from one up to another one, which it leaves out.
