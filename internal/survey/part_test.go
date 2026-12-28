@@ -348,6 +348,7 @@ func TestSeekLongDamage(t *testing.T) {
 		silent = whole - (half - start) - 50
 	)
 
+	// Each case has the first damaged frame of the gap.
 	for name, damaged := range map[string]int{"damaged frames first": start, "damaged frames last": half} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

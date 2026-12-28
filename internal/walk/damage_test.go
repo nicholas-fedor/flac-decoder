@@ -76,6 +76,7 @@ func TestDamagedEnd(t *testing.T) {
 	made.Frames[4][50] ^= 1
 	made.Frames[5][50] ^= 1
 
+	// Each case has what follows two damaged frames, and how the stream then ends.
 	tests := []struct {
 		name            string
 		after           []byte
@@ -113,6 +114,7 @@ func TestDamagedEnd(t *testing.T) {
 func TestLongDamage(t *testing.T) {
 	t.Parallel()
 
+	// Each case damages a range of the frames, which can be quiet ones.
 	tests := []struct {
 		name         string
 		frames, size int

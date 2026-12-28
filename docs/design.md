@@ -314,7 +314,7 @@ After the last whole frame, the headers of damaged frames are all that shows how
 
 | Case | flac | libFLAC 1.5.0 |
 | --- | --- | --- |
-| Frames are damaged between two whole ones | Gives silence for all of them | Gives silence up to the limits |
+| Frames are damaged between two whole ones | Gives silence for those that their bytes or headers show, and for others up to the limits | Gives silence up to the limits |
 | Frames are missing between two whole ones | Gives silence up to the limits | Gives silence up to the same limits |
 | The first frames are damaged or missing | Gives silence from sample 0 when the stream has STREAMINFO and the gap is within the limits. Starts at the first whole frame otherwise | Starts at the first whole frame |
 | The last frames are damaged or cut | Gives silence up to the last one whose header is whole, unless too many are missing before it | Leaves them out |

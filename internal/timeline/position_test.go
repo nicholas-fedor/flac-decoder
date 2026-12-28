@@ -148,6 +148,7 @@ func TestPassBroken(t *testing.T) {
 func TestPassSeen(t *testing.T) {
 	t.Parallel()
 
+	// Each case has damaged frames in a row, and then a whole one.
 	for name, test := range map[string]struct {
 		first, seen, number int64
 		want                int64
@@ -157,16 +158,20 @@ func TestPassSeen(t *testing.T) {
 		"after a part without a trace":  {65, 100, 165, 150 * 80},
 		"none, and more than the limit": {5, 0, 105, 50 * 80},
 	} {
-		stands := Position{Step: 80, Settled: true}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		stands.StandAfter(numbered(4, 80, false), 80)
+			stands := Position{Step: 80, Settled: true}
 
-		for number := range test.seen {
-			stands.Miss(numbered(test.first+number, 80, false))
-		}
+			stands.StandAfter(numbered(4, 80, false), 80)
 
-		assert.Equal(t, test.want, stands.Pass(numbered(test.number, 80, false), 1600, 10000), name)
-		assert.Zero(t, stands.Finish(), name)
+			for number := range test.seen {
+				stands.Miss(numbered(test.first+number, 80, false))
+			}
+
+			assert.Equal(t, test.want, stands.Pass(numbered(test.number, 80, false), 1600, 10000))
+			assert.Zero(t, stands.Finish())
+		})
 	}
 }
 
@@ -219,63 +224,44 @@ func TestKeep(t *testing.T) {
 	assert.True(t, stands.Final())
 }
 
-// TestPositionMiss checks which damaged frames give silence at the end. One that starts before the next sample or too far
-// after it does not, and neither does one before the first whole frame.
+// TestPositionMiss checks which damaged frames give silence at the end. Any number of them in a row give it for all of
+// their samples. One that starts before the next sample or too far after the others gives none. Neither does one before
+// the first whole frame.
 func TestPositionMiss(t *testing.T) {
 	t.Parallel()
 
+	// Each case has a number of damaged frames in a row after a whole one, and then another damaged one.
 	for name, test := range map[string]struct {
-		step   Numbering
-		number int64
-		want   int64
+		step  Numbering
+		inRow int64
+		then  frame.Header
+		want  int64
 	}{
-		"the next frame":          {80, 5, 80},
-		"a later frame":           {80, 7, 3 * 80},
-		"the last within reach":   {80, 55, 51 * 80},
-		"one beyond that":         {80, 56, 0},
-		"an earlier frame":        {80, 4, 0},
-		"before any frame proved": {0, 5, 0},
+		"the next frame":                        {80, 0, numbered(5, 80, false), 80},
+		"a later frame":                         {80, 0, numbered(7, 80, false), 3 * 80},
+		"the last within reach":                 {80, 0, numbered(55, 80, false), 51 * 80},
+		"one beyond that":                       {80, 0, numbered(56, 80, false), 0},
+		"an earlier frame":                      {80, 0, numbered(4, 80, false), 0},
+		"before any frame proved":               {0, 0, numbered(5, 80, false), 0},
+		"after a row, the last within reach":    {80, 200, numbered(255, 80, false), 251 * 80},
+		"after a row, one beyond that":          {80, 200, numbered(256, 80, false), 200 * 80},
+		"after a row, a lower number":           {80, 200, numbered(150, 80, false), 146 * 80},
+		"after a row, a block longer than that": {80, 200, numbered(205, 52*80, false), 200 * 80},
 	} {
-		stands := Position{Step: test.step}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		stands.MoveTo(5 * 80)
-		stands.Miss(numbered(test.number, 80, false))
-		assert.Equal(t, test.want, stands.Finish(), name)
+			stands := Position{Largest: 80, Last: numbered(4, 80, false), Next: 5 * 80, Step: test.step}
 
-		if test.want > 0 {
-			assert.Equal(t, (test.number+1)*80, stands.Next, name)
-		} else {
-			assert.Equal(t, int64(5*80), stands.Next, name)
-		}
-	}
-}
+			for number := range test.inRow {
+				stands.Miss(numbered(5+number, 80, false))
+			}
 
-// TestMissInRow checks that any number of damaged frames in a row give silence for all of their samples, and how far after
-// them another one can end. Frames whose headers were seen add no more than their own samples to that.
-func TestMissInRow(t *testing.T) {
-	t.Parallel()
-
-	for name, test := range map[string]struct {
-		then frame.Header
-		want int64
-	}{
-		"the last within reach":    {numbered(255, 80, false), 251 * 80},
-		"one beyond that":          {numbered(256, 80, false), 200 * 80},
-		"a lower number":           {numbered(150, 80, false), 146 * 80},
-		"a block longer than that": {numbered(205, 52*80, false), 200 * 80},
-	} {
-		stands := Position{Largest: 80, Step: 80}
-
-		stands.StandAfter(numbered(4, 80, false), 80)
-
-		for number := range int64(200) {
-			stands.Miss(numbered(5+number, 80, false))
-		}
-
-		stands.Miss(test.then)
-		assert.Equal(t, test.want, stands.Finish(), name)
-		assert.Equal(t, 5*80+test.want, stands.Next, name)
-		assert.Zero(t, stands.Finish(), name)
+			stands.Miss(test.then)
+			assert.Equal(t, test.want, stands.Finish())
+			assert.Equal(t, 5*80+test.want, stands.Next)
+			assert.Zero(t, stands.Finish())
+		})
 	}
 }
 
@@ -284,6 +270,7 @@ func TestMissInRow(t *testing.T) {
 func TestMissBlockSize(t *testing.T) {
 	t.Parallel()
 
+	// Each case has the block size of a whole frame and the maximum in STREAMINFO. Three damaged frames follow.
 	for name, test := range map[string]struct {
 		last, largest int
 		want          int64
@@ -293,15 +280,19 @@ func TestMissBlockSize(t *testing.T) {
 		"a wrong maximum":                 {4096, 16, 3 * 4096},
 		"longer than a block can be":      {16, 80, 0},
 	} {
-		stands := Position{Largest: test.largest, Step: 1, Settled: true}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		stands.StandAfter(numbered(0, test.last, false), 1)
+			stands := Position{Largest: test.largest, Step: 1, Settled: true}
 
-		for number := range int64(3) {
-			stands.Miss(numbered(int64(test.last)+number*4096, 4096, false))
-		}
+			stands.StandAfter(numbered(0, test.last, false), 1)
 
-		assert.Equal(t, test.want, stands.Finish(), name)
+			for number := range int64(3) {
+				stands.Miss(numbered(int64(test.last)+number*4096, 4096, false))
+			}
+
+			assert.Equal(t, test.want, stands.Finish())
+		})
 	}
 }
 
