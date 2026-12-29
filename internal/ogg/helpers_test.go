@@ -163,6 +163,14 @@ func chainFile() *madeFile {
 	return made
 }
 
+// filmStart returns the start of a file with a video beside the FLAC stream, up to the first page with audio.
+func filmStart() []byte {
+	return slices.Concat(
+		flactest.OggPacket(otherSerial, flagFirst, "other"), flactest.OggPacket(flacSerial, flagFirst, first),
+		flactest.OggPacket(flacSerial, 0, audio),
+	)
+}
+
 // startReader returns a reader that starts at the first byte of a file.
 func startReader(source io.Reader) *Reader {
 	return NewReader(source, nil, 0, nil)

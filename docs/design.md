@@ -295,10 +295,15 @@ The samples of a frame stay in the decoder until `Read` has given all of them, s
 
 A read error loses nothing. The bytes of a frame that is not complete stay in the buffer, and the next `Read` tries again.
 
-A stream that was cut ends with `io.ErrUnexpectedEOF` in place of `io.EOF`. Either of these shows the cut:
+A stream that was cut ends with `io.ErrUnexpectedEOF` in place of `io.EOF`. Any of these shows the cut:
 
 - The stream ends inside a frame or its header. A single byte that could start a header does not count, since an ID3v1 tag after the audio can end with the same one.
-- The frames end before the length that STREAMINFO gives. Nothing else in a native stream shows a cut between two frames. The last page of an Ogg stream has a flag, but the decoder does not take a missing one for a cut. The length does not count once the numbers of the frames have started again, as they do where one file follows another. A decoder from `Open` knows where the first stream ends, so a repeat before that end does not matter.
+- The frames end before the length that STREAMINFO gives. Nothing else in a native stream shows a cut between two frames. The length does not count once the numbers of the frames have started again, as they do where one file follows another. A decoder from `Open` knows where the first stream ends, so a repeat before that end does not matter.
+- An Ogg stream lacks its last page, or ends inside it. RFC 3533 gives that page a flag. This counts when STREAMINFO has no length, when the stream goes past that length, and when the length does not count. A stream that ends exactly at that length is complete without the flag.
+
+The flag matters most without a length. FFmpeg writes none into an Ogg file, and a live stream has none. `flac`, FFmpeg and GStreamer set the flag on every stream with audio that they finish, so such a stream without it was broken off. `flac` and FFmpeg leave it out when a stream has no audio. A missing flag therefore counts only after a frame. libFLAC and FFmpeg read such a stream to its end and report nothing. RFC 7845 calls an Ogg Opus stream without the flag truncated, and asks decoders to play it. This decoder plays all of its frames too, and only the error at the end differs.
+
+Damage can hide the flag. The decoder cannot tell then, and gives `io.EOF`. That is so when the last page of the stream is damaged and has no flag. It is also so when bytes that belong to no page follow it, or a damaged page with another number. Such a page does not count in a later group without a FLAC stream, since the stream has to end before that group. A last page whose header gives a larger size than the rest of the file looks cut, so it gives `io.ErrUnexpectedEOF`. All of this only matters when the length in STREAMINFO does not decide.
 
 RFC 9639 leaves it to the decoder what to do with a frame whose CRC does not match, so this error is a choice of its own. When silence for the last frame ends exactly at the length in STREAMINFO, the stream has all of its length and ends with `io.EOF`. The audio of that frame is still lost, so the samples do not match the MD5 in STREAMINFO. Damage in that frame can lead the decoding past the end of the file, so the error would otherwise depend on which byte is damaged. A cut last frame looks the same, so only `Stats` shows it. The `flac` tool goes by the number of samples too. It fails when there are fewer than STREAMINFO says, but it leaves a damaged last frame out. In three cases, an end inside a frame still counts as a cut:
 

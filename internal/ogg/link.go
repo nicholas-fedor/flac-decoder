@@ -28,6 +28,8 @@ type link struct {
 	passed bool
 	// proven reports whether an intact page has shown the number of the FLAC stream.
 	proven bool
+	// sounds reports whether the reader has met a frame in an intact page of the FLAC stream.
+	sounds bool
 }
 
 // choose finds out whether a page shows the FLAC stream of the link. The first page that does chooses it. The number in
@@ -107,7 +109,7 @@ func (l *link) doubts(next page) bool {
 // Parameters:
 //   - next: the page.
 func (l *link) extend(next page) {
-	l.proven = true
+	l.proven, l.sounds = true, l.sounds || next.sounds()
 
 	if next.flags&flagLast != 0 {
 		l.closed = next.end

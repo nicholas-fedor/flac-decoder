@@ -109,7 +109,9 @@ func (w *Walker) Described() bool {
 // Returns:
 //   - error: nil while the stream goes on. [io.EOF] at its end, [io.ErrUnexpectedEOF] when it ends before the length
 //     that STREAMINFO gives or inside a frame whose silence does not complete that length, or [source.ErrMarker] at
-//     the marker of another stream. The length says nothing once the numbers of the frames have started again.
+//     the marker of another stream. The length says nothing once the numbers of the frames have started again. When
+//     it says nothing or is too low, an Ogg stream that seems to lack its last page also ends with
+//     [io.ErrUnexpectedEOF].
 func (w *Walker) End() error {
 	return w.end
 }

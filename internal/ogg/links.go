@@ -13,17 +13,25 @@ import (
 type links struct {
 	// current is the link that the reader is in, or nil when the next page starts one.
 	current *link
-	// ending tells where the FLAC stream ends.
-	ending ending
 	// met holds the links that the reader has met, in the order of the file.
 	met []*link
+	// ending tells where the FLAC stream ends.
+	ending ending
 	// from is the offset of the last move, or where the reader started. Bytes before it are left out.
 	from int64
+	// tail is the offset after the last bytes of a FLAC stream that the reader has met.
+	tail int64
+	// doubt is the offset of a damaged page with another number that can be the last one of the FLAC stream. One
+	// before the tail does not count.
+	doubt int64
 	// count is the number of streams that the links hold.
 	count int
 	// opening reports whether every page since the start of the current link was the first one of a stream, with no
 	// frame outside the pages.
 	opening bool
+	// unclosed reports whether those bytes are a page that the end of the file cuts, or an intact one without the flag
+	// for the last page.
+	unclosed bool
 }
 
 // maxMet is the most links that a reader remembers, and the most streams in all of them. A real file has a few.
@@ -110,6 +118,7 @@ func (l *links) meet(next page) (bool, error) {
 
 	if next.stray {
 		l.pass(next)
+		l.trail(next)
 
 		return true, nil
 	}
@@ -124,6 +133,13 @@ func (l *links) meet(next page) (bool, error) {
 	taken := l.current.takes(next)
 
 	l.place(next)
+
+	if l.current.owns(next) {
+		l.trail(next)
+	} else if !next.intact && l.current.confirms(next) {
+		l.suspect(next)
+	}
+
 	l.ending.limit(l.current)
 
 	return taken, nil
@@ -149,7 +165,7 @@ func (l *links) open(start int64) {
 	} else {
 		l.current = &link{
 			streams: map[uint32]bool{}, start: start, body: start, end: start, reach: start, closed: 0, serial: 0,
-			found: false, passed: false, proven: false,
+			found: false, passed: false, proven: false, sounds: false,
 		}
 
 		if len(l.met) < maxMet {
@@ -246,4 +262,68 @@ func (l *links) settle() {
 	}
 
 	l.opening = false
+}
+
+// suspect notes a damaged page with another number, which can be the last one of the FLAC stream. The number of such a
+// page can be wrong. The first one after the last known page of the stream counts.
+//
+// A page that the end of the file cuts is not the last one.
+//
+// Parameters:
+//   - next: the page.
+func (l *links) suspect(next page) {
+	start := next.start()
+	if next.cut || !l.current.found || start < l.tail {
+		return
+	}
+
+	if !l.suspects() || start < l.doubt {
+		l.doubt = start
+	}
+}
+
+// suspects reports whether a damaged page after the last known one of the FLAC stream can be the last one of it.
+//
+// A page in a later link without a FLAC stream cannot, since the stream has to end before that link. A move can pass
+// over the start of that link, so the links that the reader has met by now decide.
+//
+// Returns:
+//   - bool: whether one can.
+func (l *links) suspects() bool {
+	if l.doubt < l.tail {
+		return false
+	}
+
+	around := l.at(l.doubt)
+
+	return around != nil && around.found
+}
+
+// trail notes whether a page of the FLAC stream is whole and has the flag for the last page, when no later bytes are
+// known to belong to one.
+//
+// Encoders put no flag on the last page of a stream without audio, so only a stream with a frame lacks it. The flags of
+// a damaged page can be wrong, so it does not lack it either.
+//
+// Bytes outside the pages can be a damaged page that had the flag. Those that the end of the file cuts cannot, so they
+// change nothing.
+//
+// Parameters:
+//   - next: a page with the number of the FLAC stream, or bytes outside the pages.
+func (l *links) trail(next page) {
+	if next.end < l.tail || next.cut && next.stray {
+		return
+	}
+
+	lacks := next.intact && next.flags&flagLast == 0 && l.current.sounds
+
+	l.tail, l.unclosed = next.end, next.cut || lacks
+}
+
+// unended reports whether the FLAC stream lacks its last page, with no later page that can be it.
+//
+// Returns:
+//   - bool: whether it does.
+func (l *links) unended() bool {
+	return l.unclosed && !l.suspects()
 }

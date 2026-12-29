@@ -98,7 +98,9 @@ Samples are interleaved `int32` values:
 - `Read` only returns whole groups, so the buffer needs room for at least one. A smaller one gives `io.ErrShortBuffer`.
 - Values keep the stream's bit depth. 16-bit audio runs from -32,768 to 32,767.
 
-A stream that ends inside a frame, or before the length in its STREAMINFO, gives `io.ErrUnexpectedEOF` in place of `io.EOF`. You still get everything before the cut. When silence for a damaged or cut last frame completes that length, the stream ends with `io.EOF`. The audio of that frame is lost, and only `Stats` shows it. The length says nothing once the numbers of the frames have started again, as where another stream follows. An end inside a frame then always gives `io.ErrUnexpectedEOF`. Without that length, a stream that was cut between two frames looks complete and gives `io.EOF`.
+A stream that ends inside a frame, or before the length in its STREAMINFO, gives `io.ErrUnexpectedEOF` in place of `io.EOF`. You still get everything before the cut. When silence for a damaged or cut last frame completes that length, the stream ends with `io.EOF`. The audio of that frame is lost, and only `Stats` shows it. The length says nothing once the numbers of the frames have started again, as where another stream follows. An end inside a frame then always gives `io.ErrUnexpectedEOF`. Without that length, a native stream that was cut between two frames looks complete and gives `io.EOF`.
+
+An Ogg stream with audio also marks its last page. The decoder goes by that when the length says nothing or is too low. A stream without that page, or cut inside it, then gives `io.ErrUnexpectedEOF`. A web radio that breaks off ends this way. The stream gives `io.EOF` when damage to that page or other bytes after it can hide the mark. Damage that makes the page seem longer than the file looks like a cut.
 
 You can join a stream midway, such as a web radio. It then starts at its first whole frame, and `Position` gives the index of that. When you join inside the very first frame, the stream starts at sample 0 instead, with silence for that frame.
 

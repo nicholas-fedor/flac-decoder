@@ -28,6 +28,8 @@ type pages struct {
 	used int
 	// mirror is where a checksum reverses bytes.
 	mirror [mirrorSize]byte
+	// ended reports whether no bytes were left when the next page was last asked for.
+	ended bool
 }
 
 // Sizes of the buffer.
@@ -59,7 +61,7 @@ func newPages(source io.Reader, head []byte, offset int64, find func(data []byte
 
 	return pages{
 		source: source, find: find, buffer: bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), source), size),
-		offset: offset, checked: 0, used: 0, mirror: [mirrorSize]byte{},
+		offset: offset, checked: 0, used: 0, mirror: [mirrorSize]byte{}, ended: false,
 	}
 }
 
@@ -145,7 +147,7 @@ func (p *pages) loose(head []byte) bool {
 // Parameters:
 //   - offset: the offset.
 func (p *pages) moveTo(offset int64) {
-	p.offset, p.checked, p.used = offset, 0, 0
+	p.offset, p.checked, p.used, p.ended = offset, 0, 0, false
 
 	p.buffer.Reset(p.source)
 }
@@ -166,13 +168,15 @@ func (p *pages) next() (page, error) {
 
 	head, loose, err := p.start()
 
+	p.ended = err == nil && len(head) == 0
+
 	switch {
 	case err != nil:
 		return none, err
-	case len(head) == 0:
+	case p.ended:
 		return none, io.EOF
 	case !loose && len(head) < headerSize:
-		return p.stray(len(head), true), nil
+		return p.rest(head), nil
 	case loose || !bytes.HasPrefix(head, []byte(Capture+version)):
 		size, found := p.gap()
 
@@ -279,8 +283,29 @@ func (p *pages) read(segments int) (page, error) {
 	return page{
 		segments: data[headerSize:header], body: data[header:], end: p.offset + int64(len(data)), size: len(data),
 		serial: binary.LittleEndian.Uint32(data[serialAt:]), flags: data[flagsAt], intact: intact, stray: false,
-		framed: false,
+		framed: false, cut: len(data) < size,
 	}, nil
+}
+
+// rest returns the last bytes of the file, when they are too few for a page header.
+//
+// The start of a page header stays whole, although a frame could start inside it. It then still shows that the file
+// ends inside a page.
+//
+// Parameters:
+//   - head: the bytes, at least one.
+//
+// Returns:
+//   - page: the bytes, or those before the start of a frame among them.
+func (p *pages) rest(head []byte) page {
+	if at, _ := Find(head); at > 0 {
+		return p.stray(len(head), true)
+	}
+
+	return page{
+		segments: nil, body: head, end: p.offset + int64(len(head)), size: len(head), serial: 0, flags: flagContinued,
+		intact: false, stray: true, framed: false, cut: true,
+	}
 }
 
 // start reads until it shows what comes next. As many bytes as a page header has always show it. Fewer do when they
@@ -336,6 +361,6 @@ func (p *pages) stray(size int, ended bool) page {
 
 	return page{
 		segments: nil, body: head[:size], end: p.offset + int64(size), size: size, serial: 0, flags: flagContinued,
-		intact: false, stray: true, framed: framed,
+		intact: false, stray: true, framed: framed, cut: false,
 	}
 }

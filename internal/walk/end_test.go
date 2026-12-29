@@ -32,6 +32,26 @@ func TestCutBetweenFrames(t *testing.T) {
 	}
 }
 
+// TestCutBetweenPages checks an Ogg stream that lacks its last page. It has all of its frames only when it ends at the
+// length in STREAMINFO.
+func TestCutBetweenPages(t *testing.T) {
+	t.Parallel()
+
+	made := flactest.FixedRecording(29, 2, 3, 80)
+
+	for total, want := range map[uint64]error{0: io.ErrUnexpectedEOF, 160: io.EOF, 80: io.ErrUnexpectedEOF} {
+		pages := flactest.OggStream{Segments: 2, Serial: flactest.FLACSerial}.Pages(
+			flactest.FixedInfo(80, total), made.Frames...,
+		)
+
+		for _, walker := range startBoth(t, slices.Concat(pages[:len(pages)-1]...)) {
+			got, err := flactest.ReadAll(walker.Read, 64)
+			require.Equal(t, want, err, "%d samples in STREAMINFO", total)
+			assert.Equal(t, made.Samples[:2*160], got)
+		}
+	}
+}
+
 // TestCutStream checks that a stream that ends inside a frame gives every whole frame, then an error
 // that stays, wherever the sync code is whole. The cut frame gives silence once its header is whole.
 func TestCutStream(t *testing.T) {

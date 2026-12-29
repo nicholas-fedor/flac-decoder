@@ -43,6 +43,11 @@
 // ends with [io.EOF], and only [Decoder.Stats] shows the loss. The length says nothing once the numbers of the
 // frames have started again, as where another stream follows.
 //
+// An Ogg stream with audio also marks its last page. The decoder goes by that when the length says nothing or is too
+// low. A stream without that page, or cut inside it, then ends with [io.ErrUnexpectedEOF]. It ends with [io.EOF] when
+// damage to that page or other bytes after it can hide the mark. Damage that makes the page seem longer than the file
+// looks like a cut.
+//
 // # Parsing Without Decoding
 //
 // The packages [github.com/nicholas-fedor/flac-decoder/frame] and

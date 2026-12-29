@@ -35,6 +35,13 @@ func filmed() ([][]byte, []int) {
 	return slices.Insert(pages, 2, video, video), places
 }
 
+// drain passes over everything up to the end of the file.
+func drain(input *Source) {
+	for input.fill(NoLimit) == nil {
+		input.Pass(len(input.Bytes()))
+	}
+}
+
 // openPages returns a source for an Ogg file that has gone into its first page.
 func openPages(t *testing.T, pages ...[]byte) *Source {
 	t.Helper()
@@ -112,9 +119,7 @@ func TestConfine(t *testing.T) {
 
 		input.MoveTo(timeline.Place{Offset: offset, Sample: 0, Stream: 0})
 
-		for input.fill(NoLimit) == nil {
-			input.Pass(len(input.Bytes()))
-		}
+		drain(input)
 
 		assert.Equal(t, confined, input.End().Offset <= start)
 	}
@@ -138,4 +143,24 @@ func TestConfine(t *testing.T) {
 	assert.False(t, native.Paged())
 	assert.Zero(t, native.MoveCost())
 	assert.False(t, native.Joins(0, 1))
+}
+
+// TestCut checks that a source tells an Ogg file without its last page from a whole one, once it has come to the end.
+func TestCut(t *testing.T) {
+	t.Parallel()
+
+	pages := flactest.OggStream{Segments: 2, Serial: flactest.FLACSerial}.Pages(
+		flactest.FixedInfo(80, 0), flactest.FixedRecording(1, 2, 3, 80).Frames...,
+	)
+
+	for missing, want := range []bool{false, true} {
+		input := openPages(t, pages[:len(pages)-missing]...)
+		assert.False(t, input.Cut(), "before the end")
+
+		drain(input)
+
+		assert.Equal(t, want, input.Cut(), "%d pages missing", missing)
+	}
+
+	assert.False(t, newSource(bytes.NewReader(nil)).Cut(), "a native file")
 }

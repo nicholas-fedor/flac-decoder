@@ -20,6 +20,7 @@ Each part of the decoder gets a row here in the change that adds it. The row nam
 | `internal/ogg`: the first page of a FLAC stream, and metadata that ends with its page | RFC 9639, section 10.1. FFmpeg, libavformat/oggparseflac.c (`old_flac_header`), for streams that start with the native marker |
 | `internal/ogg`: streams side by side and one after the other | RFC 3533, section 4. libFLAC, src/libFLAC/ogg_decoder_aspect.c, which also remembers the streams that start together |
 | `internal/ogg`: the end of a stream, and a stream whose first page is lost | RFC 3533, section 6, for the flag of the last page. FFmpeg, libavformat/oggdec.c (`ogg_read_page`), for a page with an unknown number |
+| `internal/ogg` and `internal/walk`: a missing last page as a sign of a cut | RFC 3533, sections 4 and 6. RFC 7845, section 3, which calls an Ogg Opus stream without that page truncated. libFLAC, src/libFLAC/ogg_encoder_aspect.c, FFmpeg, libavformat/oggenc.c (`ogg_write_pages`), and GStreamer, ext/ogg/gstoggmux.c, which all set the flag |
 | `internal/ogg`: a first page that comes again | RFC 3533, section 4, for the number that only one stream has. libogg, src/framing.c (`ogg_stream_pagein`), FFmpeg, libavformat/oggdec.c (`ogg_read_page`), and libFLAC, src/libFLAC/ogg_decoder_aspect.c, which all go on with the stream of that number |
 | `internal/ogg`: the search for the next page after damage | libogg, src/framing.c (`ogg_sync_pageseek`) |
 | `internal/bits`: Rice codes and the size limit of a residual sample | RFC 9639, sections 9.2.7.2 and 9.2.7.3 |
