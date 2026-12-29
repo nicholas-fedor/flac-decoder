@@ -18,7 +18,7 @@ type pages struct {
 	source io.Reader
 	// find finds the first frame among some bytes, or is nil when none counts.
 	find func(data []byte, ended bool) (int, bool)
-	// buffer holds the bytes read of the stream, with room for the largest page and the start of the next.
+	// buffer holds the bytes read of the stream. It grows once a page needs more room than it has.
 	buffer *bufio.Reader
 	// offset is the offset in the file of the first byte in the buffer.
 	offset int64
@@ -30,9 +30,38 @@ type pages struct {
 	mirror [mirrorSize]byte
 }
 
-// ReadSize is the number of bytes that the reader asks its source for at once. A move reads that many before it can
-// find a page.
-const ReadSize = 64 << 10
+// Sizes of the buffer.
+const (
+	// ReadSize is the number of bytes that a reader of the audio asks its source for at once. A move reads that many
+	// before it can find a page. The largest page and the start of the next one fit in them.
+	ReadSize = 64 << 10
+	// metadataReadSize is the number of bytes that a reader of the metadata alone asks its source for at first. A page
+	// with the 8 KiB of padding that encoders often write fits in them.
+	metadataReadSize = 16 << 10
+)
+
+// newPages returns the pages of an Ogg stream.
+//
+// Parameters:
+//   - source: the Ogg stream, after the bytes in head.
+//   - head: the bytes read of it before.
+//   - offset: the offset in the file of the first of them.
+//   - find: finds the first frame among some bytes, or is nil when only the metadata counts. The buffer then starts
+//     small.
+//
+// Returns:
+//   - pages: the pages.
+func newPages(source io.Reader, head []byte, offset int64, find func(data []byte, ended bool) (int, bool)) pages {
+	size := ReadSize
+	if find == nil {
+		size = metadataReadSize
+	}
+
+	return pages{
+		source: source, find: find, buffer: bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), source), size),
+		offset: offset, checked: 0, used: 0, mirror: [mirrorSize]byte{},
+	}
+}
 
 // extent reads the sizes of the page that the buffer starts with.
 //
@@ -158,12 +187,17 @@ func (p *pages) next() (page, error) {
 // peek returns the next bytes without using them. They stay valid until the next call, which can move them.
 //
 // Parameters:
-//   - count: the number of bytes, at most the size of the buffer.
+//   - count: the number of bytes, at most 64 KiB.
 //
 // Returns:
 //   - []byte: the bytes. There are fewer only at the end of the file.
 //   - error: an error from the source.
 func (p *pages) peek(count int) ([]byte, error) {
+	if count > p.buffer.Size() {
+		// The larger buffer first takes the bytes that the smaller one holds.
+		p.buffer = bufio.NewReaderSize(p.buffer, ReadSize)
+	}
+
 	data, err := p.buffer.Peek(count)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return data, fmt.Errorf("read page: %w", err)

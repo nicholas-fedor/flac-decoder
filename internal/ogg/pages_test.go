@@ -94,6 +94,45 @@ func TestPagesCutHeader(t *testing.T) {
 	}
 }
 
+// TestPagesGrow checks how much a reader of the metadata asks its source for. Small pages take little, and a page that
+// needs more comes whole, with the bytes that were read before it. A reader of the audio starts with full reads.
+func TestPagesGrow(t *testing.T) {
+	t.Parallel()
+
+	info := flactest.OggPacket(flacSerial, flagFirst, first)
+	picture := flactest.OggPacket(flacSerial, 0, strings.Repeat("p", maxSegments*maxSegments))
+	data := slices.Concat(info, picture, picture)
+
+	for name, reads := range map[string]func(io.Reader) io.Reader{
+		"whole": func(source io.Reader) io.Reader { return source }, "bytes": iotest.OneByteReader,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			file := bytes.NewReader(data)
+			reader := startReader(reads(file))
+
+			part, err := reader.Metadata()
+			require.NoError(t, err)
+			assert.Equal(t, first[mappingSize:], string(part.Data))
+			assert.LessOrEqual(t, len(data)-file.Len(), metadataReadSize)
+
+			for range 2 {
+				part, err = reader.Metadata()
+				require.NoError(t, err)
+				assert.Equal(t, picture[len(picture)-maxSegments*maxSegments:], part.Data)
+				assert.Equal(t, ReadSize, reader.pages.buffer.Size())
+			}
+		})
+	}
+
+	file := bytes.NewReader(data)
+
+	_, err := NewReader(file, nil, 0, findHeader).Metadata()
+	require.NoError(t, err)
+	assert.Equal(t, ReadSize, len(data)-file.Len())
+}
+
 // TestPagesHeaderLikePage ends the metadata at a frame header whose last byte can start a page, for every read size. The
 // audio then has every byte from the header on. One case has the text of a page with a wrong version before the header.
 func TestPagesHeaderLikePage(t *testing.T) {

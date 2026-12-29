@@ -4,8 +4,6 @@
 package ogg
 
 import (
-	"bufio"
-	"bytes"
 	"errors"
 	"io"
 )
@@ -54,11 +52,7 @@ func NewReader(source io.Reader, head []byte, offset int64, find func(data []byt
 			current: nil, ending: ending{last: nil, within: nil, barren: 0, bound: 0}, met: nil, from: offset, count: 0,
 			opening: false,
 		},
-		pages: pages{
-			source: source, buffer: bufio.NewReaderSize(io.MultiReader(bytes.NewReader(head), source), ReadSize),
-			find: find, offset: offset, checked: 0, used: 0, mirror: [mirrorSize]byte{},
-		},
-		loose: false, omitted: 0,
+		pages: newPages(source, head, offset, find), loose: false, omitted: 0,
 	}
 }
 
