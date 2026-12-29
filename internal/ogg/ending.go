@@ -18,6 +18,8 @@ type ending struct {
 	// bound is the offset where the stream has ended, or 0 before the reader has found it. No link that starts there or
 	// after it counts.
 	bound int64
+	// drained reports whether the search that has shown the barren offset came to the end of the file.
+	drained bool
 }
 
 // covers reports whether the last page of the FLAC stream can be in a link. The stream goes on after any link before
@@ -108,6 +110,6 @@ func (e *ending) remember(start int64, within *link, next page) {
 	certain := next.size == 0 || start < e.bound && next.start() >= e.bound
 
 	if e.last != nil && within != nil && within.proven && certain && !e.empty(start, within) {
-		e.barren, e.within = start, within
+		e.barren, e.within, e.drained = start, within, next.size == 0
 	}
 }

@@ -13,8 +13,6 @@ import (
 // finish ends the stream, after silence for the damaged frames that no whole frame follows. At a marker, it gives only
 // that silence when STREAMINFO has a length.
 //
-// When that silence goes exactly up to that length, the stream has all of its length, even when it ends inside a frame.
-//
 // Parameters:
 //   - end: [io.EOF], [io.ErrUnexpectedEOF] when the stream ends inside a frame, or an error for the marker of another
 //     stream.
@@ -29,19 +27,7 @@ func (w *Walker) finish(end error) {
 		return
 	}
 
-	// Only the length in STREAMINFO shows whether samples are missing at the end. It says nothing of a stream whose
-	// numbers start again.
-	switch {
-	case w.Position.Followed:
-	case w.Position.Next < w.streamInfo.Samples:
-		end = io.ErrUnexpectedEOF
-	case w.Block.Silence > 0 && w.Position.Confirmed(w.Position.Next):
-		// Damage in the last frame can lead the decoding past the end.
-		end = io.EOF
-	default:
-	}
-
-	w.end = end
+	w.end = w.judge(end)
 }
 
 // harmless reports whether the marker that the unused bytes start with starts no other stream.
@@ -65,6 +51,34 @@ func (w *Walker) harmless() (bool, error) {
 	}
 
 	return w.Source.CopiesStart(w.streamInfo)
+}
+
+// judge finds out whether the stream was cut, once the index is after its last sample.
+//
+// When silence for the last frames goes exactly up to the length in STREAMINFO, the stream has all of its length, even
+// when it ends inside a frame. Where that length settles nothing, the pages of an Ogg file can still show a cut.
+//
+// Parameters:
+//   - end: how its bytes end. That is [io.EOF], [io.ErrUnexpectedEOF] inside a frame, or an error for a marker.
+//
+// Returns:
+//   - error: how the stream ends.
+func (w *Walker) judge(end error) error {
+	// The length says nothing of a stream whose numbers start again.
+	counts := !w.Position.Followed
+	complete := counts && w.Position.Confirmed(w.Position.Next)
+
+	switch {
+	case counts && w.Position.Next < w.streamInfo.Samples:
+		return io.ErrUnexpectedEOF
+	case complete && w.Block.Silence > 0:
+		// Damage in the last frame can lead the decoding past the end.
+		return io.EOF
+	case !complete && errors.Is(end, io.EOF) && w.Source.Cut():
+		return io.ErrUnexpectedEOF
+	default:
+		return end
+	}
 }
 
 // silenceRest replaces the block with silence for the damaged frames that no whole frame of the stream

@@ -192,7 +192,9 @@ func (d *Decoder) Position() int64 {
 // Returns:
 //   - int: the number of samples decoded, counting every channel.
 //   - error: [io.EOF] after the last sample, unwrapped, or [io.ErrUnexpectedEOF] when the stream ends
-//     before the length that STREAMINFO gives, or inside a frame whose silence does not complete that length.
+//     before the length that STREAMINFO gives, or inside a frame whose silence does not complete that length. An Ogg
+//     stream with audio but without its last page gives it too, unless it ends at that length or damage or other
+//     bytes at the end can hide that page.
 //     [ErrFormatChanged], unwrapped, when the next samples have another format. [io.ErrShortBuffer] when dst is too
 //     small for a group, or a read error.
 func (d *Decoder) Read(dst []int32) (int, error) {

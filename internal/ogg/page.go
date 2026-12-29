@@ -25,6 +25,9 @@ type page struct {
 	stray bool
 	// framed reports whether bytes that belong to no page start with a frame, as far as they show.
 	framed bool
+	// cut reports whether the file ends inside the page, by the sizes in its header. For bytes that belong to no page,
+	// it reports whether they are the start of a page header that the file ends inside.
+	cut bool
 }
 
 // What a page starts with.
@@ -139,7 +142,15 @@ func (p page) maps() bool {
 // Returns:
 //   - bool: whether it shows one.
 func (p page) shows() bool {
-	if p.maps() || p.starts() || p.flags&flagContinued == 0 && bytes.HasPrefix(p.body, []byte(marker)) {
+	return p.maps() || p.flags&flagContinued == 0 && bytes.HasPrefix(p.body, []byte(marker)) || p.sounds()
+}
+
+// sounds reports whether a packet of the page starts as a frame.
+//
+// Returns:
+//   - bool: whether one does. It is false for a page that only holds a later part of a frame.
+func (p page) sounds() bool {
+	if p.starts() {
 		return true
 	}
 

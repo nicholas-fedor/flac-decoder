@@ -49,8 +49,8 @@ func NewReader(source io.Reader, head []byte, offset int64, find func(data []byt
 	return &Reader{
 		rest: nil,
 		links: links{
-			current: nil, ending: ending{last: nil, within: nil, barren: 0, bound: 0}, met: nil, from: offset, count: 0,
-			opening: false,
+			current: nil, ending: ending{last: nil, within: nil, barren: 0, bound: 0, drained: false}, met: nil,
+			from: offset, tail: 0, count: 0, opening: false, unclosed: false,
 		},
 		pages: newPages(source, head, offset, find), loose: false, omitted: 0,
 	}
@@ -63,9 +63,19 @@ func NewReader(source io.Reader, head []byte, offset int64, find func(data []byt
 //   - offset: the offset in the file of a byte that the reader has given.
 func (r *Reader) Confine(offset int64) {
 	if around := r.links.at(offset); around != nil && around.found {
-		r.links.ending = ending{last: around, within: nil, barren: 0, bound: 0}
+		r.links.ending = ending{last: around, within: nil, barren: 0, bound: 0, drained: false}
 		r.links.ending.limit(around)
 	}
+}
+
+// Cut reports whether the pages show that the file ends before the FLAC stream does. The last page of a stream has a
+// flag. The last one in the file then lacks it, or the file ends inside that page. Damage after a page can hide the
+// flag, so nothing is certain then.
+//
+// Returns:
+//   - bool: whether they do. It is false until the reader has come to the end of the file.
+func (r *Reader) Cut() bool {
+	return r.pages.ended && r.links.unclosed
 }
 
 // Joins reports whether two bytes are in the pages of the same link, as far as the reader has met them. When the first
@@ -227,7 +237,7 @@ func (r *Reader) Read(dst []byte) (int, error) {
 
 // Release undoes Confine, so that the reader goes on into the next FLAC stream.
 func (r *Reader) Release() {
-	r.links.ending = ending{last: nil, within: nil, barren: 0, bound: 0}
+	r.links.ending = ending{last: nil, within: nil, barren: 0, bound: 0, drained: false}
 }
 
 // look returns the next page and the part of the FLAC stream in it. The page stays the next one until its bytes are
@@ -242,6 +252,8 @@ func (r *Reader) look() (page, Part, error) {
 
 	if r.links.ending.empty(r.Offset(), r.links.current) {
 		var end page
+
+		r.pages.ended = r.links.ending.drained
 
 		return end, none, io.EOF
 	}

@@ -26,6 +26,14 @@ func (s *Source) Confine(offset int64) {
 	}
 }
 
+// Cut reports whether the pages of an Ogg file show that it ends before the FLAC stream in it does.
+//
+// Returns:
+//   - bool: whether they do. It is false in a native file, and until a search has come to the end of the file.
+func (s *Source) Cut() bool {
+	return s.pages != nil && s.pages.Cut()
+}
+
 // Joins reports whether the pages of an Ogg file show that a frame belongs to the same stream as one before it.
 //
 // Another stream starts with a first page. When one with the same number comes between the frames, the pages do not
