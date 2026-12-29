@@ -98,7 +98,12 @@ func (w *Walker) Locate(ctx context.Context, sample int64) (bool, error) {
 		return false, err
 	}
 
-	fits = fits && !w.Position.Broken && !w.odd() || len(w.Parts) > 0
+	err = w.passForeign(ctx, sample, stats)
+	if err != nil {
+		return false, err
+	}
+
+	fits = fits && !w.doubtful() || len(w.Parts) > 0
 	if !fits {
 		w.Stats, w.Position.Followed = stats, followed
 	}
@@ -293,6 +298,15 @@ func (w *Walker) bridge(ctx context.Context, within timeline.Part) error {
 	}
 
 	return nil
+}
+
+// doubtful reports whether the way since the last move can have led into foreign frames, or into silence in place of
+// frames that come later. The numbers have jumped there, or the last block has a size that the stream does not have.
+//
+// Returns:
+//   - bool: whether it can.
+func (w *Walker) doubtful() bool {
+	return w.Position.Broken || w.odd()
 }
 
 // odd reports whether the frame decoded last cannot be one of the stream by the size of its block. Where the numbers

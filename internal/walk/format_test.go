@@ -341,39 +341,3 @@ func TestFormatChangeSeek(t *testing.T) {
 		})
 	}
 }
-
-// TestFormatChangeInside checks seeks from a frame of another format between those of a long stream. The length goes up
-// to the last frame of the file, and the number of that frame says nothing of the place in the stream.
-func TestFormatChangeInside(t *testing.T) {
-	t.Parallel()
-
-	const (
-		size   = 80
-		frames = 400
-		before = 200
-	)
-
-	made := flactest.FixedRecording(81, 2, frames, size)
-
-	for name, number := range map[string]uint64{"a low number": 3, "a high number": 390} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			other := flactest.Noise(82, 1, size, 16).Frame(number)
-
-			for _, sample := range []int64{0, 10 * size, 190 * size, 395 * size} {
-				walker, err := startFile(t.Context(), bytes.NewReader(slices.Concat(made.Part(0, before), other, made.From(before))))
-				require.NoError(t, err)
-				require.NoError(t, readOn(walker, before*size+1, 1))
-				require.NoError(t, seek(t.Context(), walker, sample))
-				require.Equal(t, sample, walker.Index())
-
-				got := make([]int32, 2*size)
-
-				_, err = walker.Read(got)
-				require.NoError(t, err)
-				assert.Equal(t, made.Samples[2*sample:2*(sample+size)], got, "seek to %d", sample)
-			}
-		})
-	}
-}

@@ -239,3 +239,47 @@ func TestDeclaredFailure(t *testing.T) {
 	require.ErrorIs(t, err, flactest.ErrBroken)
 	assert.Zero(t, input.Place().Offset)
 }
+
+// TestStopAt checks that a search ends at the offset where the source stops, and still notes the STREAMINFO before it.
+// It also ends once there has been enough work. Without these limits, the search goes on to the next frame.
+func TestStopAt(t *testing.T) {
+	t.Parallel()
+
+	head := flactest.FixedInfo(80, 8)
+	end := int64(len(head) + 3*readSize)
+
+	input, err := NewFile(t.Context(), bytes.NewReader(slices.Concat(
+		head, make([]byte, 100*readSize), flactest.Noise(1, 2, 80, 16).Frame(0),
+	)))
+	require.NoError(t, err)
+
+	input.FoundMarker()
+	input.FoundFrame()
+	input.StopAt(end, NoLimit)
+
+	_, err = input.FindHeader(t.Context(), NoLimit)
+	require.Equal(t, io.EOF, err)
+	assert.Equal(t, int64(8), input.Declared().Samples)
+	assert.LessOrEqual(t, input.offset, end+readSize)
+
+	// The limit of the search counts when it comes first.
+	input.MoveTo(timeline.Place{Offset: 0, Sample: 0, Stream: 0})
+
+	_, err = input.FindHeader(t.Context(), 40)
+	require.Equal(t, io.EOF, err)
+	assert.LessOrEqual(t, input.offset, end)
+
+	// The work counts the bytes too.
+	input.StopAt(NoLimit, input.Work.Done+2*readSize)
+
+	start := input.offset
+
+	_, err = input.FindHeader(t.Context(), NoLimit)
+	require.Equal(t, io.EOF, err)
+	assert.LessOrEqual(t, input.offset, start+3*readSize)
+
+	input.StopAt(NoLimit, NoLimit)
+
+	_, err = input.FindHeader(t.Context(), NoLimit)
+	require.NoError(t, err)
+}
