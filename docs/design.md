@@ -279,7 +279,13 @@ A read error loses nothing. The bytes of a frame that is not complete stay in th
 A stream that was cut ends with `io.ErrUnexpectedEOF` in place of `io.EOF`. Either of these shows the cut:
 
 - The stream ends inside a frame or its header. A single byte that could start a header does not count, since an ID3v1 tag after the audio can end with the same one.
-- The frames end before the length that STREAMINFO gives. Nothing else shows a cut between two frames. The length does not count once the numbers of the frames have started again, as they do where one file follows another. A decoder from `Open` knows where the first stream ends, so a repeat before that end does not matter.
+- The frames end before the length that STREAMINFO gives. Nothing else in a native stream shows a cut between two frames. The last page of an Ogg stream has a flag, but the decoder does not take a missing one for a cut. The length does not count once the numbers of the frames have started again, as they do where one file follows another. A decoder from `Open` knows where the first stream ends, so a repeat before that end does not matter.
+
+RFC 9639 leaves it to the decoder what to do with a frame whose CRC does not match, so this error is a choice of its own. When silence for the last frame ends exactly at the length in STREAMINFO, the stream has all of its length and ends with `io.EOF`. The audio of that frame is still lost, so the samples do not match the MD5 in STREAMINFO. Damage in that frame can lead the decoding past the end of the file, so the error would otherwise depend on which byte is damaged. A cut last frame looks the same, so only `Stats` shows it. The `flac` tool goes by the number of samples too. It fails when there are fewer than STREAMINFO says, but it leaves a damaged last frame out. In three cases, an end inside a frame still counts as a cut:
+
+- A whole frame ends at that length and part of another one follows, as when the file goes on with a second stream that is cut in its first frame. When the last frame of the first stream is damaged too, the decoder can miss that cut.
+- The silence goes past that length, which is then wrong.
+- The numbers have started again, so the length says nothing. A decoder from `OpenStream` cannot tell a repeat from another stream, so a repeat counts there too. A decoder from `Open` can, and ends such a stream with `io.EOF`.
 
 ### Positions
 

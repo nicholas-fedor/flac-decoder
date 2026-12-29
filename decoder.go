@@ -168,6 +168,10 @@ func (d *Decoder) Position() int64 {
 // always counts, even when it is longer than 5 seconds. After a longer gap, [Decoder.Position] jumps ahead.
 // Before the first whole frame, the whole gap gives silence or none of it does, as [OpenStream] describes.
 //
+// A last frame that is damaged or cut gives silence too. When that completes the length in STREAMINFO, the
+// stream ends with [io.EOF], and only [Decoder.Stats] shows the loss. The length says nothing once the numbers of
+// the frames have started again, as where another stream follows. An end inside a frame is then always an error.
+//
 // Read goes on with another stream that follows in the same format. It ends where the sample rate, the
 // number of channels or the bit depth changes. After a read error, the next Read goes on from the same
 // place.
@@ -178,8 +182,8 @@ func (d *Decoder) Position() int64 {
 // Returns:
 //   - int: the number of samples decoded, counting every channel.
 //   - error: [io.EOF] after the last sample, unwrapped, or [io.ErrUnexpectedEOF] when the stream ends
-//     inside a frame or before the length that STREAMINFO gives. [io.ErrShortBuffer] when dst is too
-//     small for a group, or a read error.
+//     before the length that STREAMINFO gives, or inside a frame whose silence does not complete that length.
+//     [io.ErrShortBuffer] when dst is too small for a group, or a read error.
 func (d *Decoder) Read(dst []int32) (int, error) {
 	return d.walk.Read(dst)
 }

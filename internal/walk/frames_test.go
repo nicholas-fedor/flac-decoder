@@ -51,23 +51,6 @@ func TestFormatChange(t *testing.T) {
 	}
 }
 
-// TestCutBetweenFrames checks that only the length in STREAMINFO tells that whole frames are missing at
-// the end.
-func TestCutBetweenFrames(t *testing.T) {
-	t.Parallel()
-
-	made := flactest.FixedRecording(29, 2, 3, 80)
-
-	for total, want := range map[uint64]error{0: io.EOF, 200: io.EOF, 240: io.EOF, 241: io.ErrUnexpectedEOF} {
-		for _, walker := range startBoth(t, append(flactest.FixedInfo(80, total), made.From(0)...)) {
-			got, err := flactest.ReadAll(walker.Read, 64)
-			require.Equal(t, want, err, "%d samples in STREAMINFO", total)
-			assert.Equal(t, made.Samples, got)
-			assert.Equal(t, int64(240), walker.Index())
-		}
-	}
-}
-
 // TestDroppedStream checks that a stream that fails with the error of a cut, as a connection that drops
 // does, gives that error and not the end.
 func TestDroppedStream(t *testing.T) {

@@ -4,9 +4,11 @@
 package flac_test
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/iotest"
 
@@ -111,5 +113,80 @@ func TestFixtureSeeks(t *testing.T) {
 				assert.Equal(t, rest[:len(got)], got)
 			}
 		})
+	}
+}
+
+// TestFixtureDamagedEnd changes one byte near the end of a file at a time. The file ends with io.EOF whenever it gives as
+// many samples as before, also after a seek. When the damage hides the last frame, samples are missing and the error says
+// so.
+func TestFixtureDamagedEnd(t *testing.T) {
+	t.Parallel()
+
+	const (
+		// length is the number of samples in the file.
+		length = 8820
+		// audio is the number of bytes in the last frame after its header.
+		audio = 213
+	)
+
+	whole, err := os.ReadFile(filepath.Join("testdata", "mono-8.flac"))
+	require.NoError(t, err)
+
+	for at := len(whole) - 300; at < len(whole); at++ {
+		data := bytes.Clone(whole)
+		data[at] ^= 0x55
+
+		streamed, err := flac.OpenStream(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+
+		samples, err := flactest.ReadAll(streamed.Read, 4096)
+
+		want := io.EOF
+		if len(samples) < length {
+			want = io.ErrUnexpectedEOF
+		}
+
+		assert.Equal(t, want, err, "byte %d", at)
+
+		if at >= len(whole)-audio {
+			assert.Len(t, samples, length, "byte %d", at)
+		}
+
+		opened, err := flac.Open(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+
+		end, _ := opened.Len()
+
+		for _, target := range []int64{end, end - 1, 0} {
+			require.NoError(t, opened.Seek(t.Context(), target))
+
+			rest, err := flactest.ReadAll(opened.Read, 4096)
+			assert.Equal(t, want, err, "byte %d from sample %d", at, target)
+			assert.True(t, slices.Equal(samples[target:], rest), "byte %d from sample %d", at, target)
+		}
+	}
+}
+
+// TestRepeatCut checks a stream that repeats frames and is cut in its last one. Only Open can tell that no other stream
+// has started, so that the silence for that frame completes the length in STREAMINFO.
+func TestRepeatCut(t *testing.T) {
+	t.Parallel()
+
+	const size = 80
+
+	made := flactest.FixedRecording(29, 2, 6, size)
+	data := slices.Concat(flactest.FixedInfo(size, 6*size), made.Part(0, 4), made.Part(2, 5), made.Frames[5][:100])
+
+	streamed, err := flac.OpenStream(t.Context(), bytes.NewReader(data))
+	require.NoError(t, err)
+
+	opened, err := flac.Open(t.Context(), bytes.NewReader(data))
+	require.NoError(t, err)
+
+	for decoder, want := range map[*flac.Decoder]error{streamed: io.ErrUnexpectedEOF, opened: io.EOF} {
+		_, err = flactest.ReadAll(decoder.Read, 1000)
+		assert.Equal(t, want, err)
+		assert.EqualValues(t, 6*size, decoder.Position())
+		assert.EqualValues(t, size, decoder.Stats().Silenced)
 	}
 }
