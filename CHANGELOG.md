@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Skip frames inside the metadata of a later stream by @nicholas-fedor in [#32](https://github.com/nicholas-fedor/flac-decoder/pull/32)
 - Seek past foreign frames of another format by @nicholas-fedor in [#28](https://github.com/nicholas-fedor/flac-decoder/pull/28)
 - End with io.EOF when silence completes the length by @nicholas-fedor in [#20](https://github.com/nicholas-fedor/flac-decoder/pull/20)
 - Count each damaged frame once in every gap by @nicholas-fedor in [#18](https://github.com/nicholas-fedor/flac-decoder/pull/18)
