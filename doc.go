@@ -41,9 +41,12 @@
 // A stream that ends inside a frame, or before the length that STREAMINFO gives, ends with
 // [io.ErrUnexpectedEOF] in place of [io.EOF]. When silence for the last frame completes that length, it
 // ends with [io.EOF], and only [Decoder.Stats] shows the loss. The length says nothing once the numbers of the
-// frames have started again, as where another stream follows. An Ogg stream with audio also marks its last page.
-// Without that page, it ends with [io.ErrUnexpectedEOF] when the length does not show that it is complete. Damage to
-// that page, or other bytes after the pages, can hide the mark. The stream then ends with [io.EOF].
+// frames have started again, as where another stream follows.
+//
+// An Ogg stream with audio also marks its last page. The decoder goes by that when the length says nothing or is too
+// low. A stream without that page, or cut inside it, then ends with [io.ErrUnexpectedEOF]. It ends with [io.EOF] when
+// damage to that page or other bytes after it can hide the mark. Damage that makes the page seem longer than the file
+// looks like a cut.
 //
 // # Parsing Without Decoding
 //

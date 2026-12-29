@@ -50,7 +50,7 @@ func NewReader(source io.Reader, head []byte, offset int64, find func(data []byt
 		rest: nil,
 		links: links{
 			current: nil, ending: ending{last: nil, within: nil, barren: 0, bound: 0, drained: false}, met: nil,
-			from: offset, tail: 0, count: 0, opening: false, unclosed: false,
+			from: offset, tail: 0, doubt: 0, count: 0, opening: false, unclosed: false,
 		},
 		pages: newPages(source, head, offset, find), loose: false, omitted: 0,
 	}
@@ -75,7 +75,7 @@ func (r *Reader) Confine(offset int64) {
 // Returns:
 //   - bool: whether they do. It is false until the reader has come to the end of the file.
 func (r *Reader) Cut() bool {
-	return r.pages.ended && r.links.unclosed
+	return r.pages.ended && r.links.unended()
 }
 
 // Joins reports whether two bytes are in the pages of the same link, as far as the reader has met them. When the first

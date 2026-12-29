@@ -21,7 +21,7 @@ func TestReaderCutOff(t *testing.T) {
 	last := flactest.OggPacket(flacSerial, flagLast, audio)
 	later := flactest.OggPacket(otherSerial, flagFirst, "other")
 
-	second := flactest.OggPacket(secondSerial, flagFirst, first)
+	second, sounding := flactest.OggPacket(secondSerial, flagFirst, first), flactest.OggPacket(secondSerial, 0, audio)
 
 	unflagged := bytes.Clone(last)
 	unflagged[flagsAt] = 0
@@ -56,8 +56,8 @@ func TestReaderCutOff(t *testing.T) {
 		"part of a page of another stream":    {later[:len(later)-1], true},
 		"part of the header of another page":  {later[:headerSize-1], true},
 		"a page of another stream":            {flactest.OggPacket(otherSerial, flagLast, "other"), true},
-		"the last page and another stream":    {append(bytes.Clone(last), flactest.OggPacket(otherSerial, 0, "other")...), false},
-		"a second stream without a last page": {append(slices.Concat(last, second), flactest.OggPacket(secondSerial, 0, audio)...), true},
+		"the last page and another stream":    {append(bytes.Clone(last), later...), false},
+		"a second stream without a last page": {slices.Concat(last, second, sounding), true},
 		"a second stream without audio":       {slices.Concat(last, second), false},
 		"a page inside a long frame":          {flactest.OggPacket(flacSerial, flagContinued, "more"), true},
 	} {
@@ -116,7 +116,38 @@ func TestReaderCutHeader(t *testing.T) {
 	}
 }
 
-// TestReaderCutJump checks that a damaged page of a later stream does not hide the cut when the reader has jumped to it.
+// TestReaderCutVideo checks a file with a video beside the FLAC stream. A damaged page with the number of the video can
+// be the last page of the FLAC stream. An intact page of the video cannot.
+func TestReaderCutVideo(t *testing.T) {
+	t.Parallel()
+
+	start := filmStart()
+	video := flactest.OggPacket(otherSerial, flagLast, "other")
+
+	for name, tt := range map[string]struct {
+		after []byte
+		want  bool
+	}{
+		"an intact page": {video, true},
+		"a damaged page": {flactest.Damaged(video), false},
+		"a cut page":     {video[:len(video)-1], true},
+		"a damaged page before a frame": {
+			append(flactest.Damaged(video), flactest.OggPacket(flacSerial, 0, audio)...), true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			data := append(bytes.Clone(start), tt.after...)
+			reader := startReader(bytes.NewReader(data))
+
+			collect(t, data, reader.all)
+			assert.Equal(t, tt.want, reader.Cut())
+		})
+	}
+}
+
+// TestReaderCutJump checks that a damaged page of a later stream does not hide the cut, not even after a jump to it.
 func TestReaderCutJump(t *testing.T) {
 	t.Parallel()
 
@@ -138,4 +169,78 @@ func TestReaderCutJump(t *testing.T) {
 	}
 
 	assert.True(t, reader.Cut())
+}
+
+// TestReaderCutLaterVideo checks a damaged page of a later video after a jump past the first page of that video. The
+// reader then takes the page to be beside the FLAC stream, until it has come from the start.
+func TestReaderCutLaterVideo(t *testing.T) {
+	t.Parallel()
+
+	start := filmStart()
+	again := flactest.OggPacket(otherSerial, flagFirst, "other")
+	second := flactest.OggPacket(secondSerial, flagFirst, "other")
+	video := flactest.OggPacket(otherSerial, 0, "other")
+	damaged, unknown := flactest.Damaged(video), flactest.Damaged(flactest.OggPacket(secondSerial, 0, "other"))
+
+	// Each case has what follows the first page with audio, up to the jump and after it.
+	for name, tt := range map[string]struct {
+		before []byte
+		after  []byte
+		want   bool
+	}{
+		"the number of the first video": {again, slices.Concat(video, damaged), true},
+		"a number of the later group":   {slices.Concat(again, second), slices.Concat(video, unknown), true},
+		"a number of neither group":     {again, slices.Concat(video, unknown), true},
+		"an intact page after the damaged one": {
+			again, slices.Concat(video, unknown, flactest.OggPacket(secondSerial, 0, "other")), true,
+		},
+		"a jump between the first pages": {again, slices.Concat(second, video, damaged), true},
+		"a damaged page before the later video": {
+			slices.Concat(damaged, again), slices.Concat(video, damaged), false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			data := slices.Concat(start, tt.before, tt.after)
+
+			for _, jumps := range [][]int64{{0}, {int64(len(data) - len(tt.after)), 0}} {
+				file := bytes.NewReader(data)
+				reader := startReader(file)
+
+				collect(t, data, reader.Metadata)
+
+				for _, offset := range jumps {
+					move(t, reader, file, offset)
+					collect(t, data, reader.all)
+				}
+
+				assert.Equal(t, tt.want, reader.Cut(), "after moves to %d", jumps)
+			}
+		})
+	}
+}
+
+// TestReaderCutTwice checks a file with two damaged pages that can be the last one of the FLAC stream, by their place.
+// Only the one after its last known page counts, also when the reader has gone back and met the other one again.
+func TestReaderCutTwice(t *testing.T) {
+	t.Parallel()
+
+	damaged := flactest.Damaged(flactest.OggPacket(otherSerial, 0, "other"))
+	start := slices.Concat(filmStart(), damaged, flactest.OggPacket(flacSerial, 0, audio))
+	data := append(bytes.Clone(start), damaged...)
+
+	file := bytes.NewReader(data)
+	reader := startReader(file)
+
+	collect(t, data, reader.all)
+	assert.False(t, reader.Cut())
+
+	// The reader stops before the last page.
+	move(t, reader, file, 0)
+	collect(t, data, func() (Part, error) { return reader.Next(int64(len(start))) })
+
+	move(t, reader, file, int64(len(data)))
+	collect(t, data, reader.all)
+	assert.False(t, reader.Cut(), "after a move back")
 }

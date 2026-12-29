@@ -21,6 +21,9 @@ type links struct {
 	from int64
 	// tail is the offset after the last bytes of a FLAC stream that the reader has met.
 	tail int64
+	// doubt is the offset of a damaged page with another number that can be the last one of the FLAC stream. One
+	// before the tail does not count.
+	doubt int64
 	// count is the number of streams that the links hold.
 	count int
 	// opening reports whether every page since the start of the current link was the first one of a stream, with no
@@ -131,8 +134,10 @@ func (l *links) meet(next page) (bool, error) {
 
 	l.place(next)
 
-	if taken && l.current.confirms(next) {
+	if l.current.owns(next) {
 		l.trail(next)
+	} else if !next.intact && l.current.confirms(next) {
+		l.suspect(next)
 	}
 
 	l.ending.limit(l.current)
@@ -259,24 +264,66 @@ func (l *links) settle() {
 	l.opening = false
 }
 
+// suspect notes a damaged page with another number, which can be the last one of the FLAC stream. The number of such a
+// page can be wrong. The first one after the last known page of the stream counts.
+//
+// A page that the end of the file cuts is not the last one.
+//
+// Parameters:
+//   - next: the page.
+func (l *links) suspect(next page) {
+	start := next.start()
+	if next.cut || !l.current.found || start < l.tail {
+		return
+	}
+
+	if !l.suspects() || start < l.doubt {
+		l.doubt = start
+	}
+}
+
+// suspects reports whether a damaged page after the last known one of the FLAC stream can be the last one of it.
+//
+// A page in a later link without a FLAC stream cannot, since the stream has to end before that link. A move can pass
+// over the start of that link, so the links that the reader has met by now decide.
+//
+// Returns:
+//   - bool: whether one can.
+func (l *links) suspects() bool {
+	if l.doubt < l.tail {
+		return false
+	}
+
+	around := l.at(l.doubt)
+
+	return around != nil && around.found
+}
+
 // trail notes whether a page of the FLAC stream is whole and has the flag for the last page, when no later bytes are
 // known to belong to one.
 //
 // Encoders put no flag on the last page of a stream without audio, so only a stream with a frame lacks it. The flags of
 // a damaged page can be wrong, so it does not lack it either.
 //
-// Bytes outside the pages can be a damaged page that had the flag, and so can a damaged page with another number. A
-// page that the end of the file cuts cannot, so it changes nothing unless it is known to be one of the FLAC stream.
+// Bytes outside the pages can be a damaged page that had the flag. Those that the end of the file cuts cannot, so they
+// change nothing.
 //
 // Parameters:
-//   - next: the page, or the bytes.
+//   - next: a page with the number of the FLAC stream, or bytes outside the pages.
 func (l *links) trail(next page) {
-	owned := !next.stray && l.current.owns(next)
-	if next.end < l.tail || next.cut && !owned {
+	if next.end < l.tail || next.cut && next.stray {
 		return
 	}
 
 	lacks := next.intact && next.flags&flagLast == 0 && l.current.sounds
 
-	l.tail, l.unclosed = next.end, owned && (next.cut || lacks)
+	l.tail, l.unclosed = next.end, next.cut || lacks
+}
+
+// unended reports whether the FLAC stream lacks its last page, with no later page that can be it.
+//
+// Returns:
+//   - bool: whether it does.
+func (l *links) unended() bool {
+	return l.unclosed && !l.suspects()
 }

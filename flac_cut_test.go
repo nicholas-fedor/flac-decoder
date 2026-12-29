@@ -19,8 +19,8 @@ import (
 )
 
 // TestCutOgg cuts an Ogg file at every byte after its metadata. STREAMINFO has no length, so only the pages can show a
-// cut between two frames. The stream ends the same way after every seek. The small pages leave some without the end of a
-// packet, whose headers hold bytes that a frame can start with.
+// cut between two frames. The stream ends the same way after every seek. The small pages leave some without the end of
+// a packet, whose headers hold bytes that a frame can start with.
 func TestCutOgg(t *testing.T) {
 	t.Parallel()
 
@@ -99,20 +99,26 @@ func TestCutOggLength(t *testing.T) {
 		data []byte
 		want error
 	}{
-		"no length":              {unflagged(flactest.FLACSerial, 0, made), io.ErrUnexpectedEOF},
-		"the right length":       {unflagged(flactest.FLACSerial, frames*size, made), io.EOF},
-		"a length too low":       {unflagged(flactest.FLACSerial, size, made), io.ErrUnexpectedEOF},
-		"an empty last page":     {append(unflagged(flactest.FLACSerial, 0, made), last...), io.EOF},
-		"a tag after the flag":   {slices.Concat(unflagged(flactest.FLACSerial, 0, made), last, []byte("TAG")), io.EOF},
-		"a page of a video":      {append(unflagged(flactest.FLACSerial, 0, made), video(0)...), io.ErrUnexpectedEOF},
-		"another file after it":  {append(unflagged(flactest.FLACSerial, 0, made), video(flactest.OggFirst)...), io.ErrUnexpectedEOF},
+		"no length":            {unflagged(flactest.FLACSerial, 0, made), io.ErrUnexpectedEOF},
+		"the right length":     {unflagged(flactest.FLACSerial, frames*size, made), io.EOF},
+		"a length too low":     {unflagged(flactest.FLACSerial, size, made), io.ErrUnexpectedEOF},
+		"an empty last page":   {append(unflagged(flactest.FLACSerial, 0, made), last...), io.EOF},
+		"a tag after the flag": {slices.Concat(unflagged(flactest.FLACSerial, 0, made), last, []byte("TAG")), io.EOF},
+		"a page of a video":    {append(unflagged(flactest.FLACSerial, 0, made), video(0)...), io.ErrUnexpectedEOF},
+		"another file after it": {
+			append(unflagged(flactest.FLACSerial, 0, made), video(flactest.OggFirst)...), io.ErrUnexpectedEOF,
+		},
 		"other bytes at the end": {append(unflagged(flactest.FLACSerial, 0, made), "other"...), io.EOF},
 		"a second stream": {
 			append(unflagged(flactest.FLACSerial, frames*size, made), unflagged(flactest.LaterSerial, 0, second)...),
 			io.ErrUnexpectedEOF,
 		},
 		"a second stream without audio": {
-			slices.Concat(unflagged(flactest.FLACSerial, 0, made), last, unflagged(flactest.LaterSerial, 0, new(flactest.Recording))), io.EOF,
+			slices.Concat(
+				unflagged(flactest.FLACSerial, 0, made), last,
+				unflagged(flactest.LaterSerial, 0, new(flactest.Recording)),
+			),
+			io.EOF,
 		},
 		"a native file": {append(flactest.FixedInfo(size, 0), made.From(0)...), io.EOF},
 	} {
