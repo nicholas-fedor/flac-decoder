@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Expose the STREAMINFO of an open stream by @nicholas-fedor in [#22](https://github.com/nicholas-fedor/flac-decoder/pull/22)
+
 ### Chores
 
 - Update nicholas-fedor/actionlint-action action to v1.0.21 by @renovate[bot] in [#11](https://github.com/nicholas-fedor/flac-decoder/pull/11)
