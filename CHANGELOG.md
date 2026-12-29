@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Chores
 
+- Update zizmorcore/zizmor-action action to v0.10.0 by @renovate[bot] in [#36](https://github.com/nicholas-fedor/flac-decoder/pull/36)
 - Update peter-evans/create-pull-request action to v8.1.5 by @renovate[bot] in [#30](https://github.com/nicholas-fedor/flac-decoder/pull/30)
 - Update nicholas-fedor/actionlint-action action to v1.0.21 by @renovate[bot] in [#11](https://github.com/nicholas-fedor/flac-decoder/pull/11)
 
