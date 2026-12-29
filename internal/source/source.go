@@ -65,6 +65,8 @@ type Source struct {
 	markers int64
 	// stop is the offset where a search for a frame header ends when its own limit is not before that, or [NoLimit].
 	stop int64
+	// most is the count of the work at which such a search ends too, or [NoLimit].
+	most int64
 	// afterMarker reports whether a search has gone past a marker since the last whole frame or move. The metadata
 	// after it can hold the marker of other data, so no marker stops a search then.
 	afterMarker bool
@@ -129,6 +131,7 @@ func New(ctx context.Context, src io.Reader) *Source {
 		held:        landmarkNone,
 		markers:     0,
 		stop:        NoLimit,
+		most:        NoLimit,
 		afterMarker: false,
 		framed:      false,
 		moved:       false,

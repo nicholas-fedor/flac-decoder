@@ -75,7 +75,7 @@ func (s *Source) FindHeader(ctx context.Context, until int64) (frame.Header, err
 		}
 
 		switch {
-		case s.offset >= min(until, s.stop):
+		case s.offset >= min(until, s.stop), s.Work.Done >= s.most:
 			return none, io.EOF
 		case next == landmarkHeader:
 			return header, nil
@@ -140,13 +140,14 @@ func (s *Source) HeaderAfter(at int, until int64) (frame.Header, int, error) {
 	}
 }
 
-// StopAt makes [Source.FindHeader] find no header from an offset on, even without a limit of its own. Unlike one with a
-// limit, such a search still notes the STREAMINFO of another stream.
+// StopAt makes [Source.FindHeader] find no header from an offset on, or once the work has come to a count. A search
+// with a limit of its own does not note the STREAMINFO of another stream, but one that ends here still does.
 //
 // Parameters:
 //   - offset: the offset in the file, or [NoLimit] to go on to the end of the stream again.
-func (s *Source) StopAt(offset int64) {
-	s.stop = offset
+//   - work: the count in [Work.Done], or [NoLimit].
+func (s *Source) StopAt(offset, work int64) {
+	s.stop, s.most = offset, work
 }
 
 // advance moves to what comes first in the unused bytes, or to what can still be it with the bytes of the next read. It

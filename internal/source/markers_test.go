@@ -241,7 +241,7 @@ func TestDeclaredFailure(t *testing.T) {
 }
 
 // TestStopAt checks that a search ends at the offset where the source stops, and still notes the STREAMINFO before it.
-// Without that offset, the search goes on to the next frame.
+// It also ends once there has been enough work. Without these limits, the search goes on to the next frame.
 func TestStopAt(t *testing.T) {
 	t.Parallel()
 
@@ -255,7 +255,7 @@ func TestStopAt(t *testing.T) {
 
 	input.FoundMarker()
 	input.FoundFrame()
-	input.StopAt(end)
+	input.StopAt(end, NoLimit)
 
 	_, err = input.FindHeader(t.Context(), NoLimit)
 	require.Equal(t, io.EOF, err)
@@ -269,7 +269,16 @@ func TestStopAt(t *testing.T) {
 	require.Equal(t, io.EOF, err)
 	assert.LessOrEqual(t, input.offset, end)
 
-	input.StopAt(NoLimit)
+	// The work counts the bytes too.
+	input.StopAt(NoLimit, input.Work.Done+2*readSize)
+
+	start := input.offset
+
+	_, err = input.FindHeader(t.Context(), NoLimit)
+	require.Equal(t, io.EOF, err)
+	assert.LessOrEqual(t, input.offset, start+3*readSize)
+
+	input.StopAt(NoLimit, NoLimit)
 
 	_, err = input.FindHeader(t.Context(), NoLimit)
 	require.NoError(t, err)

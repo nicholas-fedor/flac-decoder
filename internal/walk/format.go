@@ -163,10 +163,10 @@ func (w *Walker) goOn() {
 //   - error: a read or seek error, or the context's error.
 func (w *Walker) nextChange(ctx context.Context, until, most int64) (bool, error) {
 	// A search with a limit of its own does not note the STREAMINFO of a part.
-	w.Source.StopAt(until)
-	defer w.Source.StopAt(source.NoLimit)
+	w.Source.StopAt(until, most)
+	defer w.Source.StopAt(source.NoLimit, source.NoLimit)
 
-	for w.end == nil && w.Source.Work.Done < most {
+	for w.end == nil {
 		err := w.Next(ctx, source.NoLimit)
 		if err != nil {
 			return false, err

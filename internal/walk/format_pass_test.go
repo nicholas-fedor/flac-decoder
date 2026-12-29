@@ -228,6 +228,35 @@ func TestPassForeignWork(t *testing.T) {
 	}
 }
 
+// TestPassForeignDamage checks that frames which fail count toward the limit of the work while the search goes from one to
+// the next.
+func TestPassForeignDamage(t *testing.T) {
+	t.Parallel()
+
+	const size = 80
+
+	made := flactest.FixedRecording(107, 2, 400, size)
+	start := flactest.LongStart(3)
+	data := slices.Concat(
+		flactest.FixedInfo(size, 0), made.Part(0, 200), flactest.Noise(108, 1, size, 16).Frame(3),
+		bytes.Repeat(start, 15<<20/len(start)), made.From(200),
+	)
+
+	walker, err := startFile(t.Context(), bytes.NewReader(data))
+	require.NoError(t, err)
+
+	walker.Position.Limit = timeline.Place{Offset: int64(len(data)), Sample: 400 * size, Stream: 0}
+
+	require.NoError(t, walker.advance(t.Context(), 200*size))
+	require.True(t, walker.foreign())
+
+	done := walker.Source.Work.Done
+
+	require.NoError(t, walker.passForeign(t.Context(), 215*size, walker.Stats))
+	assert.Equal(t, int64(200*size), walker.Index())
+	assert.Less(t, walker.Source.Work.Done-done, int64(maxForeignWork+1<<20))
+}
+
 // TestPassForeignMany checks a seek past many short parts right after each other. It gets past some, but it does not search
 // the file again for each of thousands.
 func TestPassForeignMany(t *testing.T) {
