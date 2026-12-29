@@ -122,6 +122,8 @@ func measure(t *testing.T, file conformance.File, data []byte) outcome {
 	case len(sums) > 1:
 		streams = split(t, data)
 		require.Len(t, streams, len(sums))
+		checkRuns(t, data, sums)
+		checkRuns(t, wrap(data), sums)
 	default:
 	}
 
@@ -168,6 +170,32 @@ func decode(t *testing.T, stream []byte) decoded {
 	sum, samples, err := flactest.Digest(decoder.Read, info.Channels, info.BitDepth)
 
 	return decoded{end: err, samples: samples, stats: decoder.Stats(), info: info, sum: sum}
+}
+
+// checkRuns checks that a file whose format changes plays to its end, and compares the MD5 of the audio in each format.
+//
+// Parameters:
+//   - t: the test.
+//   - data: the contents of the file.
+//   - sums: the MD5 of each run of frames of the same format.
+func checkRuns(t *testing.T, data []byte, sums []string) {
+	t.Helper()
+
+	decoder, err := flac.OpenStream(t.Context(), bytes.NewReader(data))
+	require.NoError(t, err)
+
+	for at, want := range sums {
+		info := decoder.Info()
+		sum, _, err := flactest.Digest(decoder.Read, info.Channels, info.BitDepth)
+
+		if at < len(sums)-1 {
+			require.Equal(t, flac.ErrFormatChanged, err)
+		} else {
+			require.NoError(t, err)
+		}
+
+		assert.Equal(t, want, hex.EncodeToString(sum[:]), "run %d", at)
+	}
 }
 
 // checkSeeks checks that the length of a file is where a decode from its start ends, and that seeks
@@ -224,21 +252,7 @@ func wrap(stream []byte) []byte {
 
 	start := len(stream) - reader.Len()
 
-	return slices.Concat(flactest.OggStream{Segments: segments, Serial: 1}.Pages(stream[:start], cut(stream[start:])...)...)
-}
-
-// cut cuts audio into its frames.
-func cut(audio []byte) [][]byte {
-	var frames [][]byte
-
-	for {
-		size, more := frame.Size(audio)
-		if !more {
-			return append(frames, audio)
-		}
-
-		frames, audio = append(frames, audio[:size]), audio[size:]
-	}
+	return slices.Concat(flactest.OggStream{Segments: segments, Serial: 1}.Pages(stream[:start], flactest.Cut(stream[start:], frame.Size)...)...)
 }
 
 // split cuts a file into the runs of frames of the same format. The first run has the metadata.
@@ -252,7 +266,7 @@ func split(t *testing.T, data []byte) [][]byte {
 
 	start := 0
 
-	for _, whole := range cut(data[at:]) {
+	for _, whole := range flactest.Cut(data[at:], frame.Size) {
 		next, err := frame.Parse(whole)
 		require.NoError(t, err)
 

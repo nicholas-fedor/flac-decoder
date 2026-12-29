@@ -20,6 +20,14 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
+// run is what a decoder gives in one format.
+type run struct {
+	// samples holds the samples.
+	samples []int32
+	// info is the format.
+	info Info
+}
+
 // Limits of what the fuzz targets do with one input.
 const (
 	// maxBytewise is the size of the largest stream that is also read one byte at a time.
@@ -28,8 +36,8 @@ const (
 	maxGroups = 1 << 12
 )
 
-// FuzzRead checks that any stream decodes to its end in whole groups of samples within the bit
-// depth, and to the same samples when it comes one byte at a time.
+// FuzzRead checks that any stream decodes to its end, through every format. It gives whole groups of samples within the
+// bit depth, and the same ones when it comes one byte at a time.
 //
 // The seed corpus holds the fixtures and small streams with stereo, junk, damage, a change of format and pages of
 // Ogg.
@@ -46,6 +54,8 @@ func FuzzRead(f *testing.F) {
 	f.Add(slices.Concat(first.Frame(0), flactest.Noise(3, 1, 20, 24).Frame(1)))
 	f.Add(slices.Concat(flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}.Pages(flactest.VariableInfo(44100, 2, 16), first.Frame(0), second.Frame(1))...))
 
+	f.Add(slices.Concat(first.Frame(0), flactest.VariableInfo(48000, 1, 16), flactest.Noise(4, 1, 20, 16).Frame(0), second.Frame(1)))
+
 	f.Fuzz(func(t *testing.T, stream []byte) {
 		decoder, err := OpenStream(t.Context(), bytes.NewReader(stream))
 		if err != nil {
@@ -54,16 +64,18 @@ func FuzzRead(f *testing.F) {
 			return
 		}
 
-		info := decoder.Info()
-		require.Positive(t, info.Channels)
-
-		samples, end := flactest.ReadAll(decoder.Read, 4096*info.Channels)
+		runs, end := readRuns(decoder, 4096)
 		require.True(t, errors.Is(end, io.EOF) || errors.Is(end, io.ErrUnexpectedEOF), "%v", end)
-		assert.Zero(t, len(samples)%info.Channels)
 
-		limit := int64(1) << (info.BitDepth - 1)
-		for _, sample := range samples {
-			require.True(t, int64(sample) >= -limit && int64(sample) < limit, "%d at %d bits", sample, info.BitDepth)
+		for at, part := range runs {
+			require.Positive(t, part.info.Channels)
+			assert.Zero(t, len(part.samples)%part.info.Channels)
+			assert.True(t, at == 0 || part.info != runs[at-1].info, "the format stays the same")
+
+			limit := int64(1) << (part.info.BitDepth - 1)
+			for _, sample := range part.samples {
+				require.True(t, int64(sample) >= -limit && int64(sample) < limit, "%d at %d bits", sample, part.info.BitDepth)
+			}
 		}
 
 		if len(stream) > maxBytewise {
@@ -72,11 +84,10 @@ func FuzzRead(f *testing.F) {
 
 		decoder, err = OpenStream(t.Context(), iotest.OneByteReader(bytes.NewReader(stream)))
 		require.NoError(t, err)
-		assert.Equal(t, info, decoder.Info())
 
-		again, endAgain := flactest.ReadAll(decoder.Read, info.Channels)
+		again, endAgain := readRuns(decoder, 1)
 		assert.Equal(t, end, endAgain)
-		assert.Equal(t, samples, again)
+		assert.Equal(t, runs, again)
 	})
 }
 
@@ -107,17 +118,19 @@ func FuzzSeek(f *testing.F) {
 			return
 		}
 
+		info := decoder.Info()
 		length, known := decoder.Len()
 		require.True(t, known)
 		require.GreaterOrEqual(t, length, int64(0))
 
-		indexes, samples, err := flactest.ReadGroups(decoder.Read, decoder.Position, decoder.Info().Channels, maxGroups)
-		require.True(t, err == nil || decoder.walk.End() != nil, "%v", err)
+		indexes, samples, err := flactest.ReadGroups(decoder.Read, decoder.Position, info.Channels, maxGroups)
+		require.True(t, err == nil || errors.Is(err, ErrFormatChanged) || decoder.walk.End() != nil, "%v", err)
 
 		target := int64(place) % (length + 1)
 
 		require.NoError(t, decoder.Seek(t.Context(), target))
 		require.GreaterOrEqual(t, decoder.Position(), int64(0))
+		require.Equal(t, info, decoder.Info())
 
 		next, _ := slices.BinarySearch(indexes, target)
 
@@ -126,12 +139,11 @@ func FuzzSeek(f *testing.F) {
 			return
 		}
 
-		channels := decoder.Info().Channels
-		want := samples[next*channels:]
+		want := samples[next*info.Channels:]
 		got := make([]int32, len(want))
 
 		read, err := decoder.Read(got)
-		require.True(t, err == nil || decoder.walk.End() != nil, "%v", err)
+		require.True(t, err == nil || errors.Is(err, ErrFormatChanged) || decoder.walk.End() != nil, "%v", err)
 
 		// A seek can find any of the places that a sample has.
 		if !slices.Equal(want, got[:read]) && !ambiguous(t, data) {
@@ -200,6 +212,34 @@ func fixtures(f *testing.F) [][]byte {
 	}
 
 	return files
+}
+
+// readRuns reads samples to the end of a stream, through every format.
+//
+// Parameters:
+//   - decoder: the decoder.
+//   - groups: the most samples of each channel to ask for at a time.
+//
+// Returns:
+//   - []run: what the decoder gives in each format.
+//   - error: how the stream ends, or [io.ErrNoProgress] when a format has no samples.
+func readRuns(decoder *Decoder, groups int) ([]run, error) {
+	var runs []run
+
+	for {
+		info := decoder.Info()
+		samples, err := flactest.ReadAll(decoder.Read, groups*info.Channels)
+
+		runs = append(runs, run{samples: samples, info: info})
+
+		if !errors.Is(err, ErrFormatChanged) {
+			return runs, err
+		}
+
+		if len(samples) == 0 {
+			return runs, io.ErrNoProgress
+		}
+	}
 }
 
 // hasSeekTable reports whether the metadata after any marker in a file has a seek table.

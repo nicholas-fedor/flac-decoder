@@ -14,7 +14,18 @@ import (
 
 	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
+	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
+
+// Mark is a point in the work of a source that [Source.Return] goes back to.
+type Mark struct {
+	// place is where the last used byte ends.
+	place timeline.Place
+	// declared is the STREAMINFO that a search has gone past since the last used frame, or the zero StreamInfo.
+	declared metadata.StreamInfo
+	// framed reports whether a frame has come since the last marker or move.
+	framed bool
+}
 
 // Source reads a stream and keeps the bytes that the decoder has not used yet.
 type Source struct {
@@ -29,6 +40,9 @@ type Source struct {
 	places places
 	// buffer holds the unused bytes.
 	buffer bytes.Buffer
+	// declared is the STREAMINFO that a search has gone past since the last used frame, or the zero StreamInfo. A move
+	// forgets it.
+	declared metadata.StreamInfo
 	// Work counts what the searches have done, and limits what they can do.
 	Work Work
 	// offset is the offset in the file of the first unused byte. When there is none, it is where the next read
@@ -52,6 +66,9 @@ type Source struct {
 	// afterMarker reports whether a search has gone past a marker since the last whole frame or move. The metadata
 	// after it can hold the marker of other data, so no marker stops a search then.
 	afterMarker bool
+	// framed reports whether a frame has come since the last marker or move. Only a marker after one starts another
+	// stream. The metadata after that can hold the marker of other data.
+	framed bool
 	// moved reports whether the file has to move to the end of the unused bytes before the next read.
 	moved bool
 }
@@ -100,6 +117,7 @@ func New(ctx context.Context, src io.Reader) *Source {
 		pages:       nil,
 		input:       input{reader: src, ctx: ctx, file: nil, offset: 0, size: 0},
 		places:      places{runs: nil, used: 0},
+		declared:    metadata.StreamInfo{},
 		buffer:      bytes.Buffer{},
 		Work:        Work{Done: 0, allowed: 0},
 		offset:      0,
@@ -109,6 +127,7 @@ func New(ctx context.Context, src io.Reader) *Source {
 		held:        landmarkNone,
 		markers:     0,
 		afterMarker: false,
+		framed:      false,
 		moved:       false,
 	}
 }
@@ -154,6 +173,25 @@ func (s *Source) End() timeline.Place {
 	return timeline.Place{Offset: s.end, Sample: timeline.Unknown, Stream: s.stream}
 }
 
+// EndAfter returns where some of the next bytes end. It uses none of them.
+//
+// Parameters:
+//   - count: the number of bytes, at least one and at most as many as there are.
+//
+// Returns:
+//   - int64: the offset in the file after the last of them.
+func (s *Source) EndAfter(count int) int64 {
+	return s.places.after(count)
+}
+
+// Mark returns the point where the source is.
+//
+// Returns:
+//   - Mark: the point.
+func (s *Source) Mark() Mark {
+	return Mark{place: s.End(), declared: s.declared, framed: s.framed}
+}
+
 // More reads more bytes after the unused ones.
 //
 // Returns:
@@ -196,6 +234,7 @@ func (s *Source) MoveTo(to timeline.Place) {
 
 	s.end, s.stream = to.Offset, to.Stream
 	s.ahead, s.held, s.afterMarker = 0, landmarkNone, false
+	s.declared, s.framed = metadata.StreamInfo{}, false
 }
 
 // Pass uses the next bytes in the buffer.
@@ -222,6 +261,16 @@ func (s *Source) Pass(count int) {
 //   - timeline.Place: its place, or where the next read goes on when there is none. The sample is not known.
 func (s *Source) Place() timeline.Place {
 	return timeline.Place{Offset: s.offset, Sample: timeline.Unknown, Stream: s.stream}
+}
+
+// Return moves back to a point, and knows again what it knew there of the stream that follows.
+//
+// Parameters:
+//   - mark: the point.
+func (s *Source) Return(mark Mark) {
+	s.MoveTo(mark.place)
+
+	s.declared, s.framed = mark.declared, mark.framed
 }
 
 // Seekable reports whether the source is a file, which can move back.

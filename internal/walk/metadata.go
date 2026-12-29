@@ -32,8 +32,10 @@ func (w *Walker) readMetadata() error {
 	}
 
 	w.streamInfo, w.seekTable = blocks.StreamInfo, nil
-	w.Position.Total, w.Position.Largest = w.streamInfo.Samples, w.streamInfo.MaxBlockSize
-	w.Position.LargestFrame, w.Position.Splice = int64(w.streamInfo.MaxFrameSize), splice(blocks.SeekTable)
+	w.implied = w.streamInfo
+	w.Position.Describe(w.streamInfo)
+
+	w.Position.Splice = splice(blocks.SeekTable)
 
 	if w.Source.Indexed() {
 		w.seekTable = blocks.SeekTable

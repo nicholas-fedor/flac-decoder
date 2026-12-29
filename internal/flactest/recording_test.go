@@ -66,6 +66,15 @@ func TestRecordingPart(t *testing.T) {
 	assert.Empty(t, made.From(3))
 }
 
+// TestCut checks that the last frame keeps what is left.
+func TestCut(t *testing.T) {
+	t.Parallel()
+
+	size := func(audio []byte) (int, bool) { return int(audio[0]), int(audio[0]) < len(audio) }
+
+	assert.Equal(t, [][]byte{{2, 0}, {1}, {9, 0}}, Cut([]byte{2, 0, 1, 9, 0}, size))
+}
+
 // TestDamaged checks that the CRC-16 of the copy is wrong and the frame stays whole.
 func TestDamaged(t *testing.T) {
 	t.Parallel()

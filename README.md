@@ -39,7 +39,7 @@ A pure-Go decoder for FLAC, the Free Lossless Audio Codec.
 
 These are the full ranges of the format, so streams outside its streamable subset decode too.
 
-A stream whose sample rate, channels or bit depth change midway ends where they do.
+The sample rate, channels or bit depth can change midway. `Read` tells you where they do, and then [goes on](#handling-a-change-of-format).
 
 An Ogg file can hold several streams, such as the audio and the video of a film. The first FLAC stream in it is the one that plays.
 
@@ -113,6 +113,22 @@ if info, ok := decoder.StreamInfo(); ok && info.Samples > 0 {
 The stream only declares these values, so they can be wrong. `Info` gives the format that the audio really has.
 
 The decoder does not close the reader you pass it.
+
+### Handling a Change of Format
+
+A stream can change its sample rate, channels or bit depth. A web radio can do so between two songs, for example. `Read` then returns `flac.ErrFormatChanged` once, after the last sample of the old format. From there on, `Info` describes the new one and `Read` gives its samples. In this example, `openOutput` sets up your audio output for a format:
+
+```go
+if errors.Is(err, flac.ErrFormatChanged) {
+    openOutput(decoder.Info())
+
+    continue
+}
+```
+
+Put this before the check for other errors. A program that plays only one format can stop there instead, as at `io.EOF`.
+
+`Position` starts again when another stream follows. `Len` and `Seek` count the samples up to the first change, and a seek goes back to the first format. `StreamInfo` gives the STREAMINFO that comes with the new samples, if there is one.
 
 ### Decoding a File
 

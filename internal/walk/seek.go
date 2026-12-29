@@ -44,8 +44,14 @@ func (w *Walker) FindLast(ctx context.Context) error {
 		}
 	}
 
+	// The stream can go on after a frame of another format, unless that one starts another stream. The number 0 shows
+	// that without a STREAMINFO.
+	open := w.ChangedFormat() && w.other.header.Number > 0 && !w.restarts(&w.other.onward, w.other.header)
+
 	// A stream that ends first has no other frame that shows it. Those of the next one count something of their own.
-	w.Position.Settled = w.Position.Settled || w.end != nil
+	if w.end != nil && !open {
+		w.Position.Settled = true
+	}
 
 	_, err := w.Locate(ctx, timeline.Unknown)
 	if err != nil {
@@ -58,7 +64,8 @@ func (w *Walker) FindLast(ctx context.Context) error {
 	return nil
 }
 
-// Locate moves to a sample by what is known of the file, or to the end when the stream ends before it.
+// Locate moves to a sample by what is known of the file, or to the end when the stream ends before it. It goes back to
+// the format that the walker has started with.
 //
 // Parameters:
 //   - ctx: cancels the search.
@@ -70,6 +77,8 @@ func (w *Walker) FindLast(ctx context.Context) error {
 //   - error: a read or seek error, or the context's error.
 func (w *Walker) Locate(ctx context.Context, sample int64) (bool, error) {
 	var err error
+
+	w.reopen()
 
 	stats, followed := w.Stats, w.Position.Followed
 	within, fits := w.Position.PartOf(w.Parts, sample), true
@@ -108,7 +117,10 @@ func (w *Walker) MoveTo(to timeline.Place) {
 
 	w.current, w.size, w.resynced = to.Offset, 0, false
 	w.stream, w.coded = to.Stream, 0
-	w.end, w.changed = nil, false
+	w.end, w.other = nil, nil
+
+	// A move can lead back from another stream.
+	w.implied = w.streamInfo
 
 	// Work done elsewhere in the file must not cost a frame here.
 	w.waste = 0

@@ -3,7 +3,10 @@
 
 package timeline
 
-import "github.com/nicholas-fedor/flac-decoder/frame"
+import (
+	"github.com/nicholas-fedor/flac-decoder/frame"
+	"github.com/nicholas-fedor/flac-decoder/metadata"
+)
 
 // Scope is the part of a file that the decoder searches, with what is known of the audio there. It is the whole stream,
 // but for a search inside some of its frames.
@@ -54,6 +57,14 @@ func (s *Scope) Complete() bool {
 //   - bool: whether it does.
 func (s *Scope) Confirmed(end int64) bool {
 	return end > 0 && end == s.Total
+}
+
+// Describe sets what STREAMINFO says of the length and of the largest block and frame.
+//
+// Parameters:
+//   - info: STREAMINFO, or the zero StreamInfo.
+func (s *Scope) Describe(info metadata.StreamInfo) {
+	s.Total, s.Largest, s.LargestFrame = info.Samples, info.MaxBlockSize, int64(info.MaxFrameSize)
 }
 
 // Final reports whether the limit is known to be the end. Until then, the search for it goes on.

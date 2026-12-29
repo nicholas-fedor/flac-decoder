@@ -39,9 +39,11 @@ func TestPlaces(t *testing.T) {
 
 			count := 1 + random.IntN(len(unused))
 			place := tested.at(len(unused) - count)
+			after := tested.after(count)
 			end, next := tested.pass(count)
 			want := unused[count-1] + 1
 
+			assert.Equal(t, want, after)
 			assert.Equal(t, want, end)
 			assert.Equal(t, next, place)
 

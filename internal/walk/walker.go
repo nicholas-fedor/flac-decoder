@@ -20,6 +20,12 @@ type Walker struct {
 	end error
 	// Source holds the bytes from the next frame onward.
 	Source *source.Source
+	// opened is the stream that the walker has started with, or nil while it has gone on with no other format.
+	opened *state
+	// left is the stream before the last change of format, or nil when there was none.
+	left *state
+	// other is the change of format that has ended the stream, or nil.
+	other *change
 	// seekTable holds the seek points, or is nil when the stream has none.
 	seekTable []metadata.SeekPoint
 	// Parts are the parts of the file that hold the stream. Without any, a search covers all of it up to the limit.
@@ -34,6 +40,9 @@ type Walker struct {
 	Position timeline.Position
 	// streamInfo describes the stream, or is the zero StreamInfo when the stream does not.
 	streamInfo metadata.StreamInfo
+	// implied is the STREAMINFO that gives what the headers of the frames leave out. It is that of another stream of
+	// the same format once the walker plays that.
+	implied metadata.StreamInfo
 	// info describes the audio, or is the zero Info before the first frame.
 	info Info
 	// Stats counts what the walk has met.
@@ -54,8 +63,6 @@ type Walker struct {
 	// waste is the work spent on frames that failed, less what the bytes and the frames since have
 	// made up for.
 	waste int64
-	// changed reports whether a frame of another format has ended the stream.
-	changed bool
 	// resynced reports whether bytes that are not a whole frame were passed over to reach the frame decoded last.
 	resynced bool
 }
@@ -79,14 +86,6 @@ type Stats struct {
 	Resyncs int64
 	// Silenced is the number of samples given as silence in the place of damaged and missing frames.
 	Silenced int64
-}
-
-// ChangedFormat reports whether a frame of another format has ended the stream.
-//
-// Returns:
-//   - bool: whether one has. A move makes it false again.
-func (w *Walker) ChangedFormat() bool {
-	return w.changed
 }
 
 // Current returns the offset of the frame decoded last.
@@ -168,7 +167,7 @@ func (w *Walker) Index() int64 {
 // Info describes the audio.
 //
 // Returns:
-//   - Info: the format of the first frame, or what STREAMINFO says of a stream with no frames.
+//   - Info: the format of the frames that Read gives next, or what STREAMINFO says of a stream with no frames.
 func (w *Walker) Info() Info {
 	return w.info
 }
@@ -190,7 +189,8 @@ func (w *Walker) Past() timeline.Place {
 	return timeline.Place{Offset: w.current + w.size, Sample: w.Position.Next, Stream: w.stream + w.coded}
 }
 
-// StreamInfo returns the STREAMINFO of the stream.
+// StreamInfo returns the STREAMINFO of the stream. After a change of format, it is the one that came with the new
+// frames, if any.
 //
 // Returns:
 //   - metadata.StreamInfo: what the stream declares, or the zero StreamInfo when [Walker.Described] reports false.

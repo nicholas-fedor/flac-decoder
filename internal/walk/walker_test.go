@@ -24,14 +24,21 @@ func TestHere(t *testing.T) {
 	none := timeline.Nowhere()
 	audio := flactest.FixedRecording(42, 2, seekFrames, seekBlock).From(0)
 
-	for _, file := range [][]byte{audio, slices.Concat(audio, flactest.Noise(41, 1, seekBlock, 16).Frame(seekFrames))} {
-		walker, err := startFile(t.Context(), bytes.NewReader(file))
+	// Each case has what follows the stream, and how it then ends.
+	for _, tt := range []struct {
+		after []byte
+		want  error
+	}{
+		{nil, io.EOF},
+		{flactest.Noise(41, 1, seekBlock, 16).Frame(seekFrames), ErrFormatChanged},
+	} {
+		walker, err := startFile(t.Context(), bytes.NewReader(slices.Concat(audio, tt.after)))
 		require.NoError(t, err)
 		require.NoError(t, seek(t.Context(), walker, 7*seekBlock+1))
 		assert.Equal(t, timeline.Place{Offset: walker.Current(), Sample: 7 * seekBlock, Stream: walker.stream}, walker.Here())
 
 		_, err = flactest.ReadAll(walker.Read, 1000)
-		require.Equal(t, io.EOF, err)
+		require.Equal(t, tt.want, err)
 		assert.Equal(t, none, walker.Here())
 	}
 }

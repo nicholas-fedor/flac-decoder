@@ -20,37 +20,6 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
-// TestFormatChange checks that a stream ends before the first frame of another format.
-func TestFormatChange(t *testing.T) {
-	t.Parallel()
-
-	first := flactest.Noise(8, 2, 50, 16)
-
-	for name, other := range map[string][]byte{
-		"channels":  flactest.Noise(9, 1, 50, 16).Frame(1),
-		"bit depth": flactest.Noise(9, 2, 50, 24).Frame(1),
-		"sample rate": flactest.Header{
-			Stored: []byte{49, 48}, Number: 1, BlockSize: flactest.BlockSize8, SampleRate: flactest.SampleRateKilohertz,
-			Channels: flactest.Stereo, BitDepth: flactest.BitDepth16, Variable: false,
-		}.Frame(flactest.Noise(9, 2, 50, 16).Subframes()),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			walker, err := startStream(t.Context(), bytes.NewReader(slices.Concat(first.Frame(0), other, first.Frame(2))))
-			require.NoError(t, err)
-
-			got, err := flactest.ReadAll(walker.Read, 64)
-			require.Equal(t, io.EOF, err)
-			assert.Equal(t, first.Interleaved(), got)
-			assert.True(t, walker.ChangedFormat())
-
-			_, err = walker.Read(make([]int32, 2))
-			assert.Equal(t, io.EOF, err)
-		})
-	}
-}
-
 // TestDroppedStream checks that a stream that fails with the error of a cut, as a connection that drops
 // does, gives that error and not the end.
 func TestDroppedStream(t *testing.T) {

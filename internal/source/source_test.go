@@ -292,6 +292,12 @@ func TestSourceOgg(t *testing.T) {
 
 			assert.Equal(t, int64(places[at]), input.Place().Offset, "byte %d", at)
 			assert.Equal(t, head[at], input.Bytes()[0])
+
+			// The unused bytes can go on in a later page.
+			held := len(input.Bytes())
+			assert.Equal(t, int64(places[at]+1), input.EndAfter(1), "byte %d", at)
+			assert.Equal(t, int64(places[at+held-1]+1), input.EndAfter(held), "byte %d", at)
+
 			input.Pass(1)
 			assert.Equal(t, int64(places[at]+1), input.End().Offset, "byte %d", at)
 			assert.Equal(t, int64(at+1), input.End().Stream)

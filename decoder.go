@@ -46,10 +46,13 @@ type Stats struct {
 	Silenced int64
 }
 
-// Errors of opening a stream and of seeking.
+// Errors of a decoder.
 var (
 	// ErrNoStream means that a reader holds no FLAC stream.
 	ErrNoStream = walk.ErrNoStream
+	// ErrFormatChanged means that the next samples have another sample rate, number of channels or bit depth.
+	// [Decoder.Info] already describes them, and the next [Decoder.Read] gives them.
+	ErrFormatChanged = walk.ErrFormatChanged
 	// ErrNotSeekable means that the decoder is not from [Open].
 	ErrNotSeekable = errors.New("stream cannot seek")
 	// ErrOutOfRange means that a sample to seek to is not in the stream.
@@ -120,7 +123,8 @@ func OpenStream(ctx context.Context, src io.Reader) (*Decoder, error) {
 	return decoder, nil
 }
 
-// Info describes the audio, which is the same in the whole stream.
+// Info describes the samples that Read gives next. It only changes when Read gives [ErrFormatChanged], or when a seek
+// goes back to the format that the file starts with.
 //
 // The frames decide, since STREAMINFO can be wrong. STREAMINFO describes a stream with no frames.
 //
@@ -134,8 +138,10 @@ func (d *Decoder) Info() Info {
 //
 // It counts each group of channels as one sample. Only [Open] finds it.
 //
-// Read gives more samples than that in two cases. Another stream of the same format can follow, as where one file
-// follows another. The stream can also repeat some of its frames, as where a download has started again.
+// Read gives more samples than that in two cases. Another stream can follow, as where one file follows another. The
+// stream can also repeat some of its frames, as where a download has started again.
+//
+// The length ends where the format changes, although Read goes on there.
 //
 // Returns:
 //   - int64: the number of samples from the start of the stream to its end.
@@ -173,9 +179,12 @@ func (d *Decoder) Position() int64 {
 // stream ends with [io.EOF], and only [Decoder.Stats] shows the loss. The length says nothing once the numbers of
 // the frames have started again, as where another stream follows. An end inside a frame is then always an error.
 //
-// Read goes on with another stream that follows in the same format. It ends where the sample rate, the
-// number of channels or the bit depth changes. After a read error, the next Read goes on from the same
-// place.
+// Read goes on with another stream that follows. Where the sample rate, the number of channels or the bit depth
+// changes, it gives [ErrFormatChanged] once, after the last sample before the change. The next Read goes on with the
+// new format. Damaged frames of the new format before its first whole one give no silence. They only count in
+// [Decoder.Stats].
+//
+// After a read error, the next Read goes on from the same place.
 //
 // Parameters:
 //   - dst: where the samples go. It needs room for one group.
@@ -184,7 +193,8 @@ func (d *Decoder) Position() int64 {
 //   - int: the number of samples decoded, counting every channel.
 //   - error: [io.EOF] after the last sample, unwrapped, or [io.ErrUnexpectedEOF] when the stream ends
 //     before the length that STREAMINFO gives, or inside a frame whose silence does not complete that length.
-//     [io.ErrShortBuffer] when dst is too small for a group, or a read error.
+//     [ErrFormatChanged], unwrapped, when the next samples have another format. [io.ErrShortBuffer] when dst is too
+//     small for a group, or a read error.
 func (d *Decoder) Read(dst []int32) (int, error) {
 	return d.walk.Read(dst)
 }
@@ -195,7 +205,8 @@ func (d *Decoder) Read(dst []int32) (int, error) {
 // of a gap that Read skips moves to the next sample that Read gives. Seeking to the length that
 // [Decoder.Len] gives moves to the end, and Read can go on past it as described there. When another stream
 // follows in the file, an index still names a sample of the first one. So it does when a damaged file holds
-// frames of another stream between those of its own.
+// frames of another stream between those of its own. After a change of format, a seek goes back to the format that the
+// file starts with.
 //
 // It uses the seek table when there is one and searches the file otherwise. It relies on frames that
 // it has decoded, never on the seek table alone. The first seek that finds such damage reads the whole file.
@@ -234,7 +245,8 @@ func (d *Decoder) Stats() Stats {
 // [Decoder.Info] gives the format of the frames, and [Decoder.Len] the length that they show. The number of samples
 // here is 0 when it is unknown. It counts from the start of the stream, also when the stream is joined midway.
 //
-// The values stay the same when Read goes on with another stream.
+// The values stay the same when Read goes on with another stream of the same format. After [ErrFormatChanged], they are
+// those of the STREAMINFO that comes with the new samples. A stream can change its format without a new one.
 //
 // Returns:
 //   - metadata.StreamInfo: the values as they are in the stream.

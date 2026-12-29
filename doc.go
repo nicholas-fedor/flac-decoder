@@ -21,6 +21,9 @@
 // an unwrapped [io.EOF] after the last sample. [Decoder.Info] gives the sample rate, the number of
 // channels and the bit depth. [Decoder.StreamInfo] gives what the stream declares of itself, such as its length.
 //
+// The format can change midway, as where a stream of another format follows. Read then gives [ErrFormatChanged] once.
+// Info describes the samples after that, which the next Read gives. A program that plays one format can stop there.
+//
 // # Seeking
 //
 // [Decoder.Seek] moves to any sample of a file, with or without a seek table. [Decoder.Len] and

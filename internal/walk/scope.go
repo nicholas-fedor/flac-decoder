@@ -89,7 +89,7 @@ func (w *Walker) Reach(ctx context.Context, sample int64) (bool, error) {
 // Returns:
 //   - error: the error of the move.
 func (w *Walker) Try(move func() error) error {
-	before, end := *w, w.Source.End()
+	before, mark := *w, w.Source.Mark()
 
 	w.Block, w.spare = w.spare, w.Block
 
@@ -100,7 +100,7 @@ func (w *Walker) Try(move func() error) error {
 
 		*w = before
 
-		w.Source.MoveTo(end)
+		w.Source.Return(mark)
 	}
 
 	return err
