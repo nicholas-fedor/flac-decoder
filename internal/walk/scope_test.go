@@ -219,11 +219,15 @@ func TestSeekFailureInSilence(t *testing.T) {
 	header := short.Header(2080)
 	header.Variable = true
 
-	for name, frames := range map[string][]byte{
-		"missing frame":                      slices.Concat(first, made.Frames[2]),
-		"damaged end":                        slices.Concat(first, second),
-		"damaged frame before other formats": slices.Concat(first, second, flactest.Noise(48, 1, 80, 16).Frame(2)),
-		"long gap before a short block":      slices.Concat(first, header.Frame(short.Subframes())),
+	// Each case has the frames of the file, and how their stream ends.
+	for name, tt := range map[string]struct {
+		frames []byte
+		want   error
+	}{
+		"missing frame":                      {slices.Concat(first, made.Frames[2]), io.EOF},
+		"damaged end":                        {slices.Concat(first, second), io.EOF},
+		"damaged frame before other formats": {slices.Concat(first, second, flactest.Noise(48, 1, 80, 16).Frame(2)), ErrFormatChanged},
+		"long gap before a short block":      {slices.Concat(first, header.Frame(short.Subframes())), io.EOF},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -234,7 +238,7 @@ func TestSeekFailureInSilence(t *testing.T) {
 			var stats [2]Stats
 
 			for failures := range stats {
-				walker, err := startFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(80, 0), frames...)))
+				walker, err := startFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(80, 0), tt.frames...)))
 				require.NoError(t, err)
 				require.NoError(t, seek(t.Context(), walker, stand))
 
@@ -244,7 +248,7 @@ func TestSeekFailureInSilence(t *testing.T) {
 
 				length := walker.Position.Limit.Sample
 				got, err := flactest.ReadAll(walker.Read, 64)
-				require.Equal(t, io.EOF, err)
+				require.Equal(t, tt.want, err)
 				assert.Len(t, got, int(2*(length-stand)))
 
 				stats[failures] = walker.Stats

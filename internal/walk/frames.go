@@ -101,8 +101,10 @@ func (w *Walker) NextHeader(ctx context.Context, until int64) (frame.Header, err
 		return header, err
 	}
 
-	header.SampleRate = cmp.Or(header.SampleRate, w.streamInfo.SampleRate)
-	header.BitDepth = cmp.Or(header.BitDepth, w.streamInfo.BitDepth)
+	info := w.fill(header)
+
+	header.SampleRate = cmp.Or(header.SampleRate, info.SampleRate)
+	header.BitDepth = cmp.Or(header.BitDepth, info.BitDepth)
 
 	return header, nil
 }
@@ -116,7 +118,8 @@ func (w *Walker) NextHeader(ctx context.Context, until int64) (frame.Header, err
 //   - int: the number of samples decoded, counting every channel. It is below the room for whole groups only when the
 //     stream ends or a read fails.
 //   - error: how the stream ended when no sample is left, [io.ErrShortBuffer] when dst is too small for a group, or a
-//     read error, after which the next call goes on from the same place.
+//     read error, after which the next call goes on from the same place. [ErrFormatChanged] when the next samples have
+//     another format, which the next call gives.
 func (w *Walker) Read(dst []int32) (int, error) {
 	channels := w.info.Channels
 	if len(dst) < channels {
@@ -140,23 +143,30 @@ func (w *Walker) Read(dst []int32) (int, error) {
 		decoded += w.Block.Interleave(dst[decoded:], channels)
 	}
 
-	if decoded == 0 {
+	switch {
+	case decoded > 0:
+		return decoded, nil
+	case w.ChangedFormat():
+		w.goOn()
+
+		return 0, ErrFormatChanged
+	default:
 		return 0, w.end
 	}
-
-	return decoded, nil
 }
 
 // accept takes the frame in the block as the next one of the stream, and moves past it.
 //
 // A frame whose audio differs in kind from that of the frames before it ends the stream. When the index
-// goes back, the frame can start another stream. The walker then stays before the frame and gives only
+// goes back, the frame can start another stream. In both cases, the walker stays before the frame and gives only
 // silence, for the damaged frames before it. It takes the frame when it decodes it again.
 //
 // Parameters:
 //   - header: the frame's header.
 func (w *Walker) accept(header frame.Header) {
 	info := infoOf(header)
+
+	w.implied = w.fill(header)
 
 	w.Source.FoundFrame()
 
@@ -179,16 +189,16 @@ func (w *Walker) accept(header frame.Header) {
 	w.resynced = lost > 0
 	w.current, w.stream = start.Offset, start.Stream
 
-	w.Source.Pass(w.reader.Offset())
-
-	w.size, w.coded = w.Source.End().Offset-w.current, int64(w.reader.Offset())
+	w.size, w.coded = w.Source.EndAfter(w.reader.Offset())-w.current, int64(w.reader.Offset())
 
 	if info != w.info {
-		w.end, w.changed = io.EOF, true
+		w.end, w.other = io.EOF, newChange(header, w.Position)
 		w.silenceRest()
 
 		return
 	}
+
+	w.Source.PassFrame(w.reader.Offset())
 
 	if w.Position.Step == 0 {
 		w.Position.Guess(header, w.streamInfo)
@@ -218,6 +228,8 @@ func (w *Walker) advance(ctx context.Context, from int64) error {
 	for w.Block.Left() == 0 || !w.passed(from) {
 		err := w.Next(ctx, source.NoLimit)
 		if err != nil || w.end != nil && w.Block.Left() == 0 {
+			w.countChange()
+
 			return err
 		}
 

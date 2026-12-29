@@ -184,7 +184,8 @@ func TestWaste(t *testing.T) {
 }
 
 // TestWorkFailed checks that only the bytes at hand count for a frame that fails. The frame before it is long. Each
-// byte counts once more when the search passes over it, and so do the samples that the header gives.
+// byte counts once more when the search passes over it, and so do the samples that the header gives. The search keeps the
+// last three bytes, since they can start the marker of another stream.
 func TestWorkFailed(t *testing.T) {
 	t.Parallel()
 
@@ -209,7 +210,7 @@ func TestWorkFailed(t *testing.T) {
 		before := walker.Source.Work.Done
 
 		require.NoError(t, walker.Next(t.Context(), source.NoLimit))
-		assert.Equal(t, int64(tt.count*samples+2*len(tt.failed)), walker.Source.Work.Done-before, name)
+		assert.Equal(t, int64(tt.count*samples+2*len(tt.failed)-3), walker.Source.Work.Done-before, name)
 	}
 }
 

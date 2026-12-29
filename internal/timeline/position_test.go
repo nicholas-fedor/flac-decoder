@@ -90,6 +90,87 @@ func TestPosition(t *testing.T) {
 	}
 }
 
+// TestChange checks where a position stands before a frame of another format, and what its number then counts.
+func TestChange(t *testing.T) {
+	t.Parallel()
+
+	var none metadata.StreamInfo
+
+	info := metadata.StreamInfo{Channels: 1, Samples: 5000, MinBlockSize: 30, MaxBlockSize: 30, MaxFrameSize: 70}
+
+	// Each case has the frame of another format after 100 samples in blocks of 20. The rest is what then holds.
+	for name, tt := range map[string]struct {
+		header   frame.Header
+		info     metadata.StreamInfo
+		next     int64
+		step     Numbering
+		followed bool
+	}{
+		"numbers go on":                     {numbered(5, 20, false), info, 100, 20, false},
+		"a gap":                             {numbered(40, 20, false), info, 800, 20, false},
+		"another stream":                    {numbered(0, 30, false), info, 0, 30, true},
+		"another stream without STREAMINFO": {numbered(0, 30, false), none, 0, 30, true},
+		"without its first frames":          {numbered(2, 30, false), info, 60, 30, true},
+		"its last short block":              {numbered(2, 10, false), info, 60, 30, true},
+		"sample numbers":                    {numbered(70, 30, true), info, 70, 30, true},
+		"old sample numbers":                {numbered(3, 30, false), metadata.StreamInfo{MinBlockSize: 16, MaxBlockSize: 30}, 3, 1, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			before := Scope{Total: 900, Largest: 20, LargestFrame: 60}
+			stands := Position{Scope: before, Last: numbered(4, 20, false), Next: 100, Step: 20, Settled: true}
+
+			stands.Change(tt.header, tt.info)
+
+			// Another stream has lengths of its own, or none that are known.
+			if tt.followed {
+				before.Describe(tt.info)
+			}
+
+			assert.Equal(t, before, stands.Scope)
+
+			assert.Equal(t, tt.next, stands.Next)
+			assert.Equal(t, tt.step, stands.Step)
+			assert.Equal(t, tt.followed, stands.Followed)
+			assert.Zero(t, stands.Last)
+			assert.Zero(t, stands.Pass(tt.header, 0, 1), "silence before the frame")
+		})
+	}
+}
+
+// TestGap checks how many samples a frame lacks before it, also while what the numbers count is a guess.
+func TestGap(t *testing.T) {
+	t.Parallel()
+
+	// Each case has the guess, whether it is settled, the number of the frame after frame 0 and the gap.
+	for name, tt := range map[string]struct {
+		step    Numbering
+		settled bool
+		number  int64
+		want    int64
+	}{
+		"the next frame":        {20, true, 1, 0},
+		"two frames gone":       {20, true, 3, 40},
+		"the number goes back":  {20, true, 0, -20},
+		"a wrong guess":         {1, false, 1, 0},
+		"a guess, a low number": {1, false, 3, -17},
+		"a guess, going back":   {1, false, 0, -20},
+		"sample numbers":        {1, true, 20, 0},
+		"a guess of the frames": {20, false, 20, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			stands := Position{Last: numbered(0, 20, false), Next: 20, Step: tt.step, Settled: tt.settled}
+			before := stands
+
+			assert.Equal(t, tt.want, stands.Gap(numbered(tt.number, 20, false)))
+			assert.Equal(t, before, stands)
+		})
+	}
+}
+
 // TestPassBroken checks which numbers do not fit to those before them. Damaged frames leave their bytes in the file, and
 // half as many as the frames had are enough. One frame can be gone without a trace. Numbers that fit give silence for the
 // whole gap.

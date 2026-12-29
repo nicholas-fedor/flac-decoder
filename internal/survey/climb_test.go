@@ -15,9 +15,10 @@ import (
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
+	"github.com/nicholas-fedor/flac-decoder/internal/walk"
 )
 
-// TestLenFormatChange checks that the length and the audio end where the format changes, whatever follows.
+// TestLenFormatChange checks that the length ends where the format changes, whatever follows, and that Read stops there.
 func TestLenFormatChange(t *testing.T) {
 	t.Parallel()
 
@@ -45,7 +46,7 @@ func TestLenFormatChange(t *testing.T) {
 				require.NoError(t, Find(t.Context(), walker, sample))
 
 				got, err := flactest.ReadAll(walker.Read, 1000)
-				require.Equal(t, io.EOF, err)
+				require.Equal(t, walk.ErrFormatChanged, err)
 				assert.Equal(t, first.Samples[2*sample:], got)
 			}
 		})

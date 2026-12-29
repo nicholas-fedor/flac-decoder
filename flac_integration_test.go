@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder"
+	"github.com/nicholas-fedor/flac-decoder/frame"
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
@@ -141,6 +142,98 @@ func TestStreamInfo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestFormatChanges plays files of different formats that follow each other, and compares the audio of each with the MD5
+// that its encoder computed. A seek then goes back into the first one.
+func TestFormatChanges(t *testing.T) {
+	t.Parallel()
+
+	for name, files := range map[string][]string{
+		"native": {"stereo-16.flac", "mono-8.flac", "stereo-24.flac", "surround-16.flac"},
+		"ogg":    {"stereo-16-flac.oga", "surround-16.flac"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var data []byte
+
+			declared := make([]metadata.StreamInfo, len(files))
+
+			for at, file := range files {
+				contents, err := os.ReadFile(filepath.Join("testdata", file))
+				require.NoError(t, err)
+
+				blocks, err := metadata.Read(bytes.NewReader(contents))
+				require.NoError(t, err)
+
+				if name == "ogg" && at > 0 {
+					contents = inOgg(t, contents)
+				}
+
+				data, declared[at] = append(data, contents...), blocks.StreamInfo
+			}
+
+			opened, err := flac.Open(t.Context(), bytes.NewReader(data))
+			require.NoError(t, err)
+
+			length, _ := opened.Len()
+			assert.Equal(t, declared[0].Samples, length)
+
+			streamed, err := flac.OpenStream(t.Context(), iotest.HalfReader(bytes.NewReader(data)))
+			require.NoError(t, err)
+
+			for _, decoder := range []*flac.Decoder{opened, streamed} {
+				for at, want := range declared {
+					info := decoder.Info()
+					assert.Equal(t, fixtures[files[at]], info)
+					assert.Zero(t, decoder.Position())
+
+					got, _ := decoder.StreamInfo()
+					assert.Equal(t, want, got)
+
+					sum, _, err := flactest.Digest(decoder.Read, info.Channels, info.BitDepth)
+					assert.Equal(t, want.MD5, sum, files[at])
+
+					if at < len(declared)-1 {
+						require.Equal(t, flac.ErrFormatChanged, err)
+					} else {
+						require.NoError(t, err)
+					}
+				}
+
+				assert.Zero(t, decoder.Stats().Silenced)
+
+				// The metadata of every later file lies between two frames.
+				assert.Equal(t, int64(len(files)-1), decoder.Stats().Resyncs)
+			}
+
+			require.NoError(t, opened.Seek(t.Context(), length/2))
+			assert.Equal(t, fixtures[files[0]], opened.Info())
+			assert.Equal(t, length/2, opened.Position())
+		})
+	}
+}
+
+// inOgg puts a native file into Ogg.
+//
+// Parameters:
+//   - t: the test.
+//   - file: the contents of the file.
+//
+// Returns:
+//   - []byte: the pages.
+func inOgg(t *testing.T, file []byte) []byte {
+	t.Helper()
+
+	audio := bytes.NewReader(file)
+
+	_, err := metadata.Read(audio)
+	require.NoError(t, err)
+
+	start := len(file) - audio.Len()
+
+	return slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.LaterSerial}.Pages(file[:start], flactest.Cut(file[start:], frame.Size)...)...)
 }
 
 // TestFixtureSeeks seeks through each file, which holds a seek table of the reference encoder or none,

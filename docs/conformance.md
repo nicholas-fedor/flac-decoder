@@ -41,7 +41,7 @@ The test decodes every file as a stream for this. It then opens the file with `O
 
 ### Files That Change Their Format
 
-`uncommon` 01 to 04 change their sample rate, channels or bit depth midway. The decoder ends a stream where that happens. The test cuts these files where the format changes and decodes each run of frames on its own, so every frame is measured. A run after the first starts at a frame header, with no metadata before it.
+`uncommon` 01 to 04 change their sample rate, channels or bit depth midway. The test cuts these files where the format changes and decodes each run of frames on its own. A run after the first starts at a frame header, with no metadata before it. The test also plays each file as a whole, natively and in Ogg. `Read` then gives `ErrFormatChanged` between two runs, and every run has to match again.
 
 ### Files in Ogg
 

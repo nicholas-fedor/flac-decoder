@@ -266,7 +266,17 @@ The decoder also looks for a page of an Ogg file among the bytes that it passes 
 
 The frame headers decide the sample rate, the number of channels and the bit depth, since STREAMINFO can be wrong. STREAMINFO only fills in what a header leaves out. When neither gives the sample rate, `Info` gives 0.
 
-`Info` holds for the whole stream. Where a frame has another format, the stream ends. A caller has already set up its output for the first format, and samples of another one would play at the wrong speed or in the wrong channels.
+RFC 9639 allows a stream to change its sample rate, channels or bit depth between two frames, and leaves it to a decoder whether it plays on. In Ogg, it asks for a new stream after the old one. The same happens where one file follows another. A caller has set up its output for the first format, and samples of another one would play at the wrong speed or in the wrong channels. `Read` therefore never mixes two formats. It gives `ErrFormatChanged` once between them, and `Info` already describes the new format then. A caller that stops at any error stops there. The one that goes on needs no new decoder, which could not start in a stream that cannot seek without losing the bytes already read.
+
+The walk decodes the first frame of the new format twice. The first time, it only finds that the format differs. The frame then stays in the buffer until the caller has heard of the change. So no second block of samples has to be kept.
+
+- **Position:** a number that goes back starts another stream, and the index starts again with it. Any other number belongs to the same stream, which then goes on in the new format. A second stream that starts above the end of the first one looks the same. The index then goes on too, and the length in STREAMINFO still shows a cut.
+- **Damage:** damaged frames before the change give silence when they have the old format. Those of the new format before its first whole frame give none, since the silence would belong to neither side of the change. `Resyncs` counts them.
+- **Foreign frames:** a whole frame of another format between those of the stream gives two changes. The stream then goes on where it was, with the length and the numbering that it had. A frame belongs to the one of the two that lacks fewer samples before it. When both lack the same, it belongs to the one with its format. The decoder remembers only the stream before the last change for that. When the stream repeats some of its frames right after the foreign one, their numbers go back. That looks like another stream that was joined midway. The numbering and the length of the stream are then lost, so `Position` can be wrong there and a cut at the end does not show.
+- **Length and seeks:** `Len` and `Seek` count the samples up to the first change. The numbers of another stream start again, so an index alone could not name its samples. A seek goes back to the first format.
+- **STREAMINFO:** the decoder notes the STREAMINFO of each stream that it passes over. Its length and its sizes then count in place of the old ones. The header of the first new frame can leave its sample rate or bit depth to it. This holds only where the numbers go back, since damage can leave foreign metadata inside a stream. The later frames of that stream go by the same STREAMINFO. When foreign metadata comes with foreign frames, the headers of the stream after them have to give their format themselves. `StreamInfo` gives it once the format has changed. When the format changes without a new STREAMINFO, the old one stays. The metadata of a stream can hold the marker of other data, so only the first marker after a frame counts. When a stream without any whole frame lies between two others, the third one is therefore taken to have the STREAMINFO of the second. The search does not follow the sizes of the metadata blocks there, since damage can make them wrong. An application block or a picture with whole frames in it therefore plays, and the STREAMINFO counts for the first of those frames only.
+
+libFLAC gives its callback each frame with its own format, and goes on. In a chained Ogg file, it can also stop at the end of each stream until the caller tells it to go on. FFmpeg goes on after a change of the sample rate or the channels, and refuses another bit depth.
 
 `StreamInfo` gives STREAMINFO apart from `Info` and `Len`, since those go by the frames. A stream that cannot seek shows its length nowhere else, but that length can be wrong. `Len` therefore never returns it.
 
@@ -302,7 +312,7 @@ A coded number counts either samples or frames. A header that marks a variable b
 
 STREAMINFO alone cannot settle it, since its block sizes can be wrong. It only serves until frames do. A minimum block size below the maximum then means that the numbers count samples, as it does in libFLAC. `Open` decodes up to two more frames for this before it searches the file. When the first of several Ogg streams ends before that, its numbers count what STREAMINFO says. The frames of the next one do not change it. In a native file they can settle it, as they do while it plays. A seek goes back to what the numbers counted when the file was opened, so the audio plays the same again. A stream that cannot seek settles it while it plays, so `Position` can jump once near the start when frames are missing there.
 
-The numbers can start again, as they do where one file follows another. The second file can have another block size, so the decoder settles again what its numbers count. A decoder from `Open` does so only after the end of the first stream, since the numbers can also go back at a [repeat or at foreign frames](#repeats-and-foreign-frames). `Open` can miss that end. The number 0 therefore counts as a start anywhere in the file, unless `Open` is sure of the end that it has found. That is so when the length in STREAMINFO confirms the end. It is also so when the headers of all frames have shown the end instead. Damage can hide the first page of the next Ogg stream, though. Its pages then look like more of the first stream. The number 0 still counts in such a file when a frame there has it and is not one that the first stream repeats. `Read` plays on into the second one when its format is the same, and `Position` starts again there. It ends where the [format](#format) changes.
+The numbers can start again, as they do where one file follows another. The second file can have another block size, so the decoder settles again what its numbers count. A decoder from `Open` does so only after the end of the first stream, since the numbers can also go back at a [repeat or at foreign frames](#repeats-and-foreign-frames). `Open` can miss that end. The number 0 therefore counts as a start anywhere in the file, unless `Open` is sure of the end that it has found. That is so when the length in STREAMINFO confirms the end. It is also so when the headers of all frames have shown the end instead. Damage can hide the first page of the next Ogg stream, though. Its pages then look like more of the first stream. The number 0 still counts in such a file when a frame there has it and is not one that the first stream repeats. `Read` plays on into the second one, and `Position` starts again there. It says so where the [format](#format) changes.
 
 A frame whose number is one above that of the frame before it lacks nothing before it, even when the block sizes suggest a gap.
 
@@ -374,7 +384,7 @@ The numbers in one stream only go up. `Open` therefore looks for a frame with a 
 - It compares the indexes of the samples and the numbers. The blocks of another stream can have another size, so its index can go down where its number does not. Two headers in a row show what the numbers there count. The number can also go down where the index does not, when the other stream lacks its first frames.
 - When an index goes down, it halves the bytes between the two places down to 32 KiB, or to 256 KiB in an Ogg file. It then checks every frame that is left, up to the one before the index goes down.
 - A marker right before a frame that it checks counts as such a place too, whatever the number of that frame. Another stream can lack its first frames.
-- A frame of another format ends the length there, since `Read` ends there.
+- A frame of another format ends the length there, since the length counts samples of one format.
 
 A step takes at most a quarter of the bytes on either side. Without a video, that is about a quarter of the audio there too, so it cannot hold the end of the stream and everything that comes again. With a video, those bytes can hold most of the audio. The numbers at both ends of such a step mostly show it in one of these ways:
 
@@ -582,18 +592,19 @@ A stream can start midway, and foreign frames inside it can then have lower numb
 
 libFLAC gives an error when the bounds of a seek contradict each other. A frame that ends past the upper bound makes it look further back. It does not look for the reason.
 
-Two cases are left:
+These cases are left:
 
+- `Open` can miss a short part in [another format](#limits-of-the-length). A seek to a sample shortly after that part then stops right before it, where `Read` gives `ErrFormatChanged`.
 - A seek can lead into foreign frames when it shows none of the signs. `Open` has then not come across those frames, and they have the index that the seek looks for. The search has to start right among them.
 - Where the length is wrong or [not certain](#limits-of-the-length), a seek can take foreign frames for those of the stream as well.
 
-A seek to `Len` moves to the end. When another stream of the same format follows, `Read` then gives its first sample. When the file ends with a repeat that stops before the last frame of the stream, `Read` gives the repeated frames. A seek that fails or is canceled leaves the decoder where it was. The seek decodes into samples of its own for that, so those that `Read` has yet to give are still there.
+A seek to `Len` moves to the end. When another stream follows, `Read` then goes on with it as in a decode from the start. When the file ends with a repeat that stops before the last frame of the stream, `Read` gives the repeated frames. A seek that fails or is canceled leaves the decoder where it was. The seek decodes into samples of its own for that, so those that `Read` has yet to give are still there.
 
 ### Work on Failed Frames
 
 A frame that fails costs its decoding, and the search for the next header goes on one byte later. In damaged audio that is rare. A crafted stream can hold a header every few bytes, each leading to a long decode of the same bytes. One `Read` would then take minutes for a file of a few megabytes.
 
-The decoder counts the work on failed frames in bytes read and samples decoded. Bytes that it moves past and frames that decode make up for that work. The first 16 million units cost nothing, which real damage does not reach. Above that, the decoder passes over bytes without looking for a header until they have made up for the work. The time a stream takes is then in proportion to its size. The count starts again with every move in a file. Work in one part of the file then never costs a frame in another.
+The decoder counts the work on failed frames in bytes read and samples decoded. Bytes that it moves past and frames that decode make up for that work. The first 16 million units cost nothing, which real damage does not reach. Above that, the decoder passes over bytes without looking for a header until they have made up for the work. The metadata of a stream that follows can be among them, and `StreamInfo` then stays that of the stream before. The time a stream takes is then in proportion to its size. The count starts again with every move in a file. Work in one part of the file then never costs a frame in another.
 
 ### Buffering
 

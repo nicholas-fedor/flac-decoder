@@ -69,9 +69,10 @@ func (s *Source) FindHeader(ctx context.Context, until int64) (frame.Header, err
 	s.input.ctx = ctx //nolint:fatcontext // It takes the place of the one from the search before.
 
 	for ctx.Err() == nil {
-		skipped, header, next := s.look(0)
-
-		s.Pass(skipped)
+		header, next, err := s.advance(until)
+		if err != nil {
+			return none, err
+		}
 
 		switch {
 		case s.offset >= until:
@@ -85,11 +86,7 @@ func (s *Source) FindHeader(ctx context.Context, until int64) (frame.Header, err
 		default:
 		}
 
-		err := s.fill(s.reach(0, until))
-		if next == landmarkCut && errors.Is(err, io.EOF) {
-			return none, io.ErrUnexpectedEOF
-		}
-
+		err = s.fillAfter(next, until)
 		if err != nil {
 			return none, err
 		}
@@ -141,6 +138,63 @@ func (s *Source) HeaderAfter(at int, until int64) (frame.Header, int, error) {
 			return none, at, err
 		}
 	}
+}
+
+// advance moves to what comes first in the unused bytes, or to what can still be it with the bytes of the next read. It
+// notes the STREAMINFO of another stream that it passes over after a frame.
+//
+// A search with a limit only looks for a place in the file, so it notes nothing. It has to use every byte before that
+// limit, and none can stay unused as the start of a marker.
+//
+// Parameters:
+//   - until: the offset in the file where the search stops, or [NoLimit].
+//
+// Returns:
+//   - frame.Header: the header, if a frame comes first.
+//   - landmark: what comes first.
+//   - error: [ErrRead].
+func (s *Source) advance(until int64) (frame.Header, landmark, error) {
+	skipped, header, next := s.look(0)
+
+	if s.framed && until == NoLimit {
+		at, found := metadata.FindMarker(s.buffer.Bytes()[:skipped])
+		if found {
+			s.Pass(at)
+
+			err := s.noteStart()
+			if err != nil {
+				return header, next, err
+			}
+
+			// More bytes can have come with the STREAMINFO.
+			return s.advance(until)
+		}
+
+		if next == landmarkNone {
+			skipped = at
+		}
+	}
+
+	s.Pass(skipped)
+
+	return header, next, nil
+}
+
+// fillAfter reads more bytes for a search that has found no header in the unused ones.
+//
+// Parameters:
+//   - next: what the search has come to.
+//   - until: the offset in the file where the search stops.
+//
+// Returns:
+//   - error: [io.EOF] when no byte is left, [io.ErrUnexpectedEOF] when a header is cut off there, or [ErrRead].
+func (s *Source) fillAfter(next landmark, until int64) error {
+	err := s.fill(s.reach(0, until))
+	if next == landmarkCut && errors.Is(err, io.EOF) {
+		return io.ErrUnexpectedEOF
+	}
+
+	return err
 }
 
 // look finds what comes first in the unused bytes.

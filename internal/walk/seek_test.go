@@ -79,8 +79,13 @@ func TestSeek(t *testing.T) {
 			walker, err := startFile(t.Context(), bytes.NewReader(file))
 			require.NoError(t, err)
 
+			end := io.EOF
+			if name == "change of format" {
+				end = ErrFormatChanged
+			}
+
 			indexes, samples, err := flactest.ReadGroups(walker.Read, walker.Index, walker.Info().Channels, math.MaxInt)
-			require.Equal(t, io.EOF, err)
+			require.Equal(t, end, err)
 
 			length := walker.Position.Limit.Sample
 			assert.Equal(t, indexes[len(indexes)-1]+1, length)
@@ -104,7 +109,7 @@ func TestSeek(t *testing.T) {
 				next, _ := slices.BinarySearch(indexes, target)
 				if next == len(indexes) {
 					_, err = walker.Read(make([]int32, 2))
-					require.Equal(t, io.EOF, err)
+					require.Equal(t, end, err)
 
 					continue
 				}

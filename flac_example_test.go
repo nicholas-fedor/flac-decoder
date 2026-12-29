@@ -84,6 +84,55 @@ func ExampleDecoder_Info() {
 	// Output: 48000 Hz, 6 channels, 16 bits
 }
 
+// ExampleDecoder_Read plays two files of different formats that come one after the other.
+func ExampleDecoder_Read() {
+	first, err := os.Open("testdata/stereo-16.flac")
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	defer first.Close()
+
+	second, err := os.Open("testdata/surround-16.flac")
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	defer second.Close()
+
+	decoder, err := flac.OpenStream(context.Background(), io.MultiReader(first, second))
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	fmt.Println(decoder.Info())
+
+	for buffer := make([]int32, 4096*decoder.Info().Channels); ; {
+		_, err := decoder.Read(buffer)
+
+		switch {
+		case errors.Is(err, flac.ErrFormatChanged):
+			fmt.Println(decoder.Info())
+		case err != nil:
+			fmt.Println(err)
+
+			return
+		default:
+			// A program plays the samples here.
+		}
+	}
+	// Output:
+	// {44100 2 16}
+	// {48000 6 16}
+	// EOF
+}
+
 // ExampleDecoder_Seek opens a file, moves to its middle and decodes one sample of each channel.
 func ExampleDecoder_Seek() {
 	file, err := os.Open("testdata/stereo-16.flac")

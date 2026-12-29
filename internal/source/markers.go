@@ -31,35 +31,41 @@ func (s *Source) AfterMarker() bool {
 //   - bool: whether it has. It is false when the stream ends inside the block.
 //   - error: [ErrRead].
 func (s *Source) CopiesStart(info metadata.StreamInfo) (bool, error) {
-	for s.buffer.Len() < startSize {
-		_, err := s.More()
-		if errors.Is(err, ErrRead) {
-			return false, err
-		}
+	found, err := s.startInfo()
 
-		// Frames can still come in the few bytes that are left.
-		if err != nil {
-			return false, nil //nolint:nilerr // The end of the stream shows that no copy comes there.
-		}
-	}
+	return found == info, err
+}
 
-	start := bytes.NewReader(s.buffer.Bytes()[:startSize])
-
-	blocks, _ := metadata.Read(start, metadata.TypeStreamInfo) //nolint:errcheck // Only STREAMINFO counts.
-
-	return blocks.StreamInfo == info, nil
+// Declared returns the STREAMINFO that a search has gone past since the last used frame. It belongs to another stream.
+//
+// Returns:
+//   - metadata.StreamInfo: what it says, or the zero StreamInfo when there was none.
+func (s *Source) Declared() metadata.StreamInfo {
+	return s.declared
 }
 
 // FoundFrame notes that a frame starts at the unused bytes. The metadata after a marker has ended before that, so the
 // next marker stops a search again.
 func (s *Source) FoundFrame() {
-	s.afterMarker = false
+	s.afterMarker, s.framed = false, true
 }
 
 // FoundMarker ends the search for the marker that starts the stream. [metadata.Read] calls it when it has read the
 // marker.
 func (s *Source) FoundMarker() {
 	s.markers = NoLimit
+}
+
+// PassFrame uses a whole frame, which the unused bytes start with. A STREAMINFO before it says nothing of later ones.
+//
+// Parameters:
+//   - count: the size of the frame in bytes.
+func (s *Source) PassFrame(count int) {
+	var none metadata.StreamInfo
+
+	s.Pass(count)
+
+	s.declared = none
 }
 
 // PassMarker makes searches go on past the marker that the last one has stopped at, and past every other one up to the
@@ -74,4 +80,46 @@ func (s *Source) PassMarker() {
 //   - from: an offset in the file. Only a search that starts there or after it stops at a marker.
 func (s *Source) StopAtMarkers(from int64) {
 	s.markers = from
+}
+
+// noteStart notes the STREAMINFO of another stream, whose marker the unused bytes start with. It uses none of them.
+//
+// Returns:
+//   - error: [ErrRead].
+func (s *Source) noteStart() error {
+	info, err := s.startInfo()
+	if err != nil {
+		return err
+	}
+
+	s.framed, s.declared = false, info
+
+	return nil
+}
+
+// startInfo returns the STREAMINFO after the marker that the unused bytes start with. It uses none of them.
+//
+// Returns:
+//   - metadata.StreamInfo: what it says. It is the zero StreamInfo when it is damaged or the stream ends inside it.
+//   - error: [ErrRead].
+func (s *Source) startInfo() (metadata.StreamInfo, error) {
+	var none metadata.StreamInfo
+
+	for s.buffer.Len() < startSize {
+		_, err := s.More()
+		if errors.Is(err, ErrRead) {
+			return none, err
+		}
+
+		// Frames can still come in the few bytes that are left.
+		if err != nil {
+			return none, nil //nolint:nilerr // The end of the stream shows that no STREAMINFO comes there.
+		}
+	}
+
+	start := bytes.NewReader(s.buffer.Bytes()[:startSize])
+
+	blocks, _ := metadata.Read(start, metadata.TypeStreamInfo) //nolint:errcheck // Only STREAMINFO counts.
+
+	return blocks.StreamInfo, nil
 }

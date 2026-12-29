@@ -49,6 +49,28 @@ func (p *places) add(offset int64, size int) {
 	p.runs = append(p.runs, run{start: offset, end: end})
 }
 
+// after returns where some of the next bytes end. It uses none of them.
+//
+// Parameters:
+//   - count: the number of bytes, at least one and at most as many as there are.
+//
+// Returns:
+//   - int64: the offset in the file after the last of them.
+func (p *places) after(count int) int64 {
+	left := int64(count)
+
+	for _, next := range p.runs[p.used:] {
+		size := next.end - next.start
+		if left <= size {
+			return next.start + left
+		}
+
+		left -= size
+	}
+
+	return 0
+}
+
 // at returns the offset in the file of an unused byte.
 //
 // A search asks for a byte near the end after each read. Counting from there keeps the cost of a stream with tiny pages

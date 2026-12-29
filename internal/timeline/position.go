@@ -43,6 +43,26 @@ const (
 	maxSilentBlocks = 50
 )
 
+// Change stands before a frame of another format. When the frame starts another stream, what the numbers count is open
+// again, and the lengths are those of that stream.
+//
+// Parameters:
+//   - header: the frame's header.
+//   - info: the STREAMINFO between the two formats, or the zero StreamInfo.
+func (p *Position) Change(header frame.Header, info metadata.StreamInfo) {
+	var none frame.Header
+
+	p.Revise(header)
+
+	if p.Gap(header) < 0 {
+		p.restart(header)
+		p.Guess(header, info)
+		p.Describe(info)
+	}
+
+	p.stand(none, p.Step.First(header))
+}
+
 // Finish moves past the damaged frames that no whole frame of the stream follows.
 //
 // Returns:
@@ -55,6 +75,22 @@ func (p *Position) Finish() int64 {
 	p.stand(none, p.Next+silence)
 
 	return silence
+}
+
+// Gap returns how many samples are missing before a frame, by its number. A guess of what the numbers count is first
+// revised as in [Position.Revise], for this result alone.
+//
+// Parameters:
+//   - header: the frame's header.
+//
+// Returns:
+//   - int64: the number of samples, after the damaged frames that give silence. It is below 0 when the number goes
+//     back, as it does where another stream starts.
+func (p *Position) Gap(header frame.Header) int64 {
+	stands := *p
+	stands.Revise(header)
+
+	return stands.Step.First(header) - stands.Next - stands.silent
 }
 
 // Guess sets the step from what the first frame and STREAMINFO say, until frames in a row show it.
@@ -190,6 +226,22 @@ func (p *Position) Pass(header frame.Header, lost, size int64) int64 {
 	return min(missing, longest)
 }
 
+// Revise corrects a guess of what the numbers count, when the frame before and one next to a change of format have
+// numbers in a row that show something else. It settles nothing, since the second one can be a foreign frame.
+//
+// Parameters:
+//   - header: the header of the second frame.
+func (p *Position) Revise(header frame.Header) {
+	if p.Settled || p.Last.BlockSize == 0 {
+		return
+	}
+
+	step := p.Step.Revised(p.Last, header)
+	if step != p.Step {
+		p.Step, p.Next = step, step.After(p.Last)
+	}
+}
+
 // Settle finds out what the coded numbers count from the frame before and the one after it.
 //
 // Numbers that count samples are at least a block apart. Numbers exactly a block apart can also count
@@ -287,7 +339,7 @@ func (p *Position) maxSilence(header frame.Header) int64 {
 // restart stands before a frame that can start another stream. What the coded numbers count is open again.
 //
 // Parameters:
-//   - header: the header of a frame whose index is not above that of the frame before it.
+//   - header: the frame's header.
 func (p *Position) restart(header frame.Header) {
 	p.Settled, p.Broken, p.Followed = false, true, true
 

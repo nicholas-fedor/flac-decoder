@@ -127,6 +127,27 @@ func (r *Recording) Part(from, to int) []byte {
 	return slices.Concat(r.Frames[from:to]...)
 }
 
+// Cut cuts audio into its frames.
+//
+// Parameters:
+//   - audio: the bytes from the first frame on.
+//   - size: returns the size of the frame that some bytes start with, and whether another one follows it.
+//
+// Returns:
+//   - [][]byte: the frames. The last one holds all of the bytes that are left.
+func Cut(audio []byte, size func(audio []byte) (int, bool)) [][]byte {
+	var frames [][]byte
+
+	for {
+		count, more := size(audio)
+		if !more {
+			return append(frames, audio)
+		}
+
+		frames, audio = append(frames, audio[:count]), audio[count:]
+	}
+}
+
 // Damaged returns a copy of a frame or an Ogg page with another last byte, so its checksum is wrong.
 //
 // Parameters:

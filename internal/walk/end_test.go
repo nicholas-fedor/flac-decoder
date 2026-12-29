@@ -122,7 +122,7 @@ func TestDamagedEnd(t *testing.T) {
 		{"a damaged frame of another format", flactest.Damaged(flactest.Noise(31, 1, 80, 16).Frame(6)), io.EOF, 2, 0},
 		{"a damaged frame far ahead", flactest.Damaged(flactest.Noise(31, 2, 80, 16).Frame(200)), io.EOF, 2, 0},
 		{"a damaged frame from before", flactest.Damaged(flactest.Noise(31, 2, 80, 16).Frame(2)), io.EOF, 2, 0},
-		{"a whole frame of another format", flactest.Noise(31, 1, 80, 16).Frame(6), io.EOF, 2, 1},
+		{"a whole frame of another format", flactest.Noise(31, 1, 80, 16).Frame(6), ErrFormatChanged, 2, 1},
 		{"a cut frame", flactest.Noise(31, 2, 80, 16).Frame(6)[:100], io.ErrUnexpectedEOF, 3, 0},
 		{"a cut frame of another format", flactest.Noise(31, 1, 80, 16).Frame(6)[:100], io.ErrUnexpectedEOF, 2, 0},
 	}
