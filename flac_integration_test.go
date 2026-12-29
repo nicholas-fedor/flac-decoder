@@ -162,26 +162,28 @@ func TestLaterMetadata(t *testing.T) {
 
 	for name, data := range map[string][]byte{
 		"native": slices.Concat(heads[0], first.From(0), heads[1], second.From(0)),
-		"ogg": slices.Concat(
-			slices.Concat(pages.Pages(heads[0], first.Frames...)...), slices.Concat(pages.Pages(heads[1], second.Frames...)...),
-		),
+		"ogg":    slices.Concat(append(pages.Pages(heads[0], first.Frames...), pages.Pages(heads[1], second.Frames...)...)...),
 	} {
-		opened, err := flac.Open(t.Context(), bytes.NewReader(data))
-		require.NoError(t, err)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		streamed, err := flac.OpenStream(t.Context(), iotest.OneByteReader(bytes.NewReader(data)))
-		require.NoError(t, err)
+			opened, err := flac.Open(t.Context(), bytes.NewReader(data))
+			require.NoError(t, err)
 
-		for _, decoder := range []*flac.Decoder{opened, streamed} {
-			samples, err := flactest.ReadAll(decoder.Read, 100)
-			require.Equal(t, flac.ErrFormatChanged, err, name)
-			assert.Equal(t, first.Samples, samples, name)
-			assert.Equal(t, 48000, decoder.Info().SampleRate, name)
+			streamed, err := flac.OpenStream(t.Context(), iotest.OneByteReader(bytes.NewReader(data)))
+			require.NoError(t, err)
 
-			samples, err = flactest.ReadAll(decoder.Read, 100)
-			require.Equal(t, io.EOF, err, name)
-			assert.Equal(t, second.Samples, samples, name)
-		}
+			for _, decoder := range []*flac.Decoder{opened, streamed} {
+				samples, err := flactest.ReadAll(decoder.Read, 100)
+				require.Equal(t, flac.ErrFormatChanged, err)
+				assert.Equal(t, first.Samples, samples)
+				assert.Equal(t, 48000, decoder.Info().SampleRate)
+
+				samples, err = flactest.ReadAll(decoder.Read, 100)
+				require.Equal(t, io.EOF, err)
+				assert.Equal(t, second.Samples, samples)
+			}
+		})
 	}
 }
 

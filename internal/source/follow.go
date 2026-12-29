@@ -33,21 +33,21 @@ const (
 // errTooFar means that the metadata of a later stream is too large to follow or has too many blocks.
 var errTooFar = errors.New("metadata too large to follow")
 
-// Read gives the next bytes of the metadata.
+// Read gives the next bytes of the metadata. It fills dst, however few bytes the stream gives at a time.
 //
 // Parameters:
 //   - dst: where the bytes go.
 //
 // Returns:
-//   - int: the number of bytes.
-//   - error: [io.EOF] when the stream has ended, [ErrRead], or an error when the metadata is too large to follow.
+//   - int: the size of dst, or 0 with an error.
+//   - error: [io.EOF] when the stream ends first, [ErrRead], or an error when the metadata is too large to follow.
 func (l *lookahead) Read(dst []byte) (int, error) {
 	l.reads++
-	if l.reads > maxFollowed || l.at >= maxAhead {
+	if l.reads > maxFollowed || l.at+len(dst) > maxAhead {
 		return 0, errTooFar
 	}
 
-	for l.source.buffer.Len() <= l.at {
+	for l.source.buffer.Len() < l.at+len(dst) {
 		_, err := l.source.More()
 		if err != nil {
 			return 0, err

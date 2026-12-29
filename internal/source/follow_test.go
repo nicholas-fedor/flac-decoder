@@ -5,6 +5,7 @@ package source
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"slices"
 	"testing"
@@ -49,12 +50,17 @@ func TestFollow(t *testing.T) {
 	huge := flactest.FixedInfo(80, 8, application(inner, make([]byte, maxAhead)))
 	many := flactest.FixedInfo(80, 8, append([]flactest.Block{application(inner)}, make([]flactest.Block, maxFollowed)...)...)
 
+	// A stream that gives one byte at a time needs four of its reads for each block header.
+	slow := flactest.FixedInfo(80, 8, append([]flactest.Block{application(inner)},
+		slices.Repeat([]flactest.Block{{Type: flactest.TypePadding, Body: make([]byte, 9), Last: false}}, 100)...)...)
+
 	for name, tt := range map[string]struct {
 		start []byte
 		want  int
 	}{
 		"frames in a block":        {valid, len(valid)},
 		"a large block":            {large, len(large)},
+		"a hundred blocks":         {slow, len(slow)},
 		"a block above 1 MiB":      {huge, bytes.Index(huge, inner)},
 		"a size that is too large": {resized(1), inside},
 		"a size that is too small": {resized(-1), inside},
@@ -66,7 +72,9 @@ func TestFollow(t *testing.T) {
 
 			data := slices.Concat([]byte("junk"), tt.start, frame)
 
-			for _, stream := range []io.Reader{bytes.NewReader(data), iotest.HalfReader(bytes.NewReader(data))} {
+			for _, stream := range []io.Reader{
+				bytes.NewReader(data), iotest.HalfReader(bytes.NewReader(data)), iotest.OneByteReader(bytes.NewReader(data)),
+			} {
 				input := newSource(stream)
 				input.FoundFrame()
 
@@ -88,13 +96,17 @@ func TestFollowEnd(t *testing.T) {
 	start := flactest.FixedInfo(80, 8, application(inner, []byte("rest")))
 
 	for name, data := range map[string][]byte{"inside": start[:len(start)-1], "right after": start} {
-		input := newSource(bytes.NewReader(data))
-		input.FoundFrame()
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		_, err := input.FindHeader(t.Context(), NoLimit)
-		require.NoError(t, err, name)
-		assert.Equal(t, int64(bytes.Index(data, inner)), input.Place().Offset, name)
-		assert.Equal(t, int64(8), input.Declared().Samples, name)
+			input := newSource(bytes.NewReader(data))
+			input.FoundFrame()
+
+			_, err := input.FindHeader(t.Context(), NoLimit)
+			require.NoError(t, err)
+			assert.Equal(t, int64(bytes.Index(data, inner)), input.Place().Offset)
+			assert.Equal(t, int64(8), input.Declared().Samples)
+		})
 	}
 }
 
@@ -135,19 +147,23 @@ func TestFollowScope(t *testing.T) {
 		"before the end":      {5, false, hidden},
 		"confined":            {0, true, hidden},
 	} {
-		input := newSource(bytes.NewReader(data))
-		input.Release(tt.end)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		if tt.confined {
-			input.Confine(0)
-		}
+			input := newSource(bytes.NewReader(data))
+			input.Release(tt.end)
 
-		input.FoundFrame()
+			if tt.confined {
+				input.Confine(0)
+			}
 
-		_, err := input.FindHeader(t.Context(), NoLimit)
-		require.NoError(t, err, name)
-		assert.Equal(t, tt.want, input.Place().Offset, name)
-		assert.Equal(t, int64(8), input.Declared().Samples, name)
+			input.FoundFrame()
+
+			_, err := input.FindHeader(t.Context(), NoLimit)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, input.Place().Offset)
+			assert.Equal(t, int64(8), input.Declared().Samples)
+		})
 	}
 }
 
@@ -161,21 +177,25 @@ func TestFollowFailure(t *testing.T) {
 	data := append(slices.Clone(start), frame...)
 
 	for cut := 1; cut < len(start)+4; cut++ {
-		input := newSource(&flactest.Steps{{Data: data[:cut]}, {Err: flactest.ErrBroken}, {Data: data[cut:]}})
-		input.FoundFrame()
+		t.Run(fmt.Sprintf("error after %d bytes", cut), func(t *testing.T) {
+			t.Parallel()
 
-		_, err := input.FindHeader(t.Context(), NoLimit)
-		require.ErrorIs(t, err, flactest.ErrBroken)
+			input := newSource(&flactest.Steps{{Data: data[:cut]}, {Err: flactest.ErrBroken}, {Data: data[cut:]}})
+			input.FoundFrame()
 
-		_, err = input.FindHeader(t.Context(), NoLimit)
-		require.NoError(t, err)
-		require.Equal(t, int64(8), input.Declared().Samples, "error after %d bytes", cut)
+			_, err := input.FindHeader(t.Context(), NoLimit)
+			require.ErrorIs(t, err, flactest.ErrBroken)
 
-		want := len(start)
-		if cut >= startSize {
-			want = bytes.Index(data, inner)
-		}
+			_, err = input.FindHeader(t.Context(), NoLimit)
+			require.NoError(t, err)
+			require.Equal(t, int64(8), input.Declared().Samples)
 
-		require.Equal(t, int64(want), input.Place().Offset, "error after %d bytes", cut)
+			want := len(start)
+			if cut >= startSize {
+				want = bytes.Index(data, inner)
+			}
+
+			require.Equal(t, int64(want), input.Place().Offset)
+		})
 	}
 }
