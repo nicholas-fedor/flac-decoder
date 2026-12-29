@@ -36,7 +36,9 @@
 // [Decoder.Stats] counts what was lost.
 //
 // A stream that ends inside a frame, or before the length that STREAMINFO gives, ends with
-// [io.ErrUnexpectedEOF] in place of [io.EOF].
+// [io.ErrUnexpectedEOF] in place of [io.EOF]. When silence for the last frame completes that length, it
+// ends with [io.EOF], and only [Decoder.Stats] shows the loss. The length says nothing once the numbers of the
+// frames have started again, as where another stream follows.
 //
 // # Parsing Without Decoding
 //
