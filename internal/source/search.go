@@ -151,7 +151,7 @@ func (s *Source) StopAt(offset, work int64) {
 }
 
 // advance moves to what comes first in the unused bytes, or to what can still be it with the bytes of the next read. It
-// notes the STREAMINFO of another stream that it passes over after a frame.
+// notes the STREAMINFO of another stream that it passes over after a frame, and goes past the metadata of that stream.
 //
 // A search with a limit only looks for a place in the file, so it notes nothing. It has to use every byte before that
 // limit, and none can stay unused as the start of a marker.
@@ -171,7 +171,7 @@ func (s *Source) advance(until int64) (frame.Header, landmark, error) {
 		if found {
 			s.Pass(at)
 
-			err := s.noteStart()
+			err := s.passStart()
 			if err != nil {
 				return header, next, err
 			}

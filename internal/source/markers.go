@@ -82,21 +82,6 @@ func (s *Source) StopAtMarkers(from int64) {
 	s.markers = from
 }
 
-// noteStart notes the STREAMINFO of another stream, whose marker the unused bytes start with. It uses none of them.
-//
-// Returns:
-//   - error: [ErrRead].
-func (s *Source) noteStart() error {
-	info, err := s.startInfo()
-	if err != nil {
-		return err
-	}
-
-	s.framed, s.declared = false, info
-
-	return nil
-}
-
 // startInfo returns the STREAMINFO after the marker that the unused bytes start with. It uses none of them.
 //
 // Returns:

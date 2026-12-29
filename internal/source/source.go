@@ -63,6 +63,8 @@ type Source struct {
 	// markers is the offset from which on a search for a frame header also stops at a marker that starts a stream, or
 	// [NoLimit] when no search does.
 	markers int64
+	// released is the offset from which on searches follow the metadata of another stream, or [NoLimit] when none does.
+	released int64
 	// stop is the offset where a search for a frame header ends when its own limit is not before that, or [NoLimit].
 	stop int64
 	// most is the count of the work at which such a search ends too, or [NoLimit].
@@ -130,6 +132,7 @@ func New(ctx context.Context, src io.Reader) *Source {
 		ahead:       0,
 		held:        landmarkNone,
 		markers:     0,
+		released:    NoLimit,
 		stop:        NoLimit,
 		most:        NoLimit,
 		afterMarker: false,

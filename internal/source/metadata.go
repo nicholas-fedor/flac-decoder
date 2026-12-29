@@ -42,7 +42,7 @@ func (s *Source) EndMetadata(start timeline.Place, damage error) (timeline.Place
 		omitted = s.pages.Omitted()
 	}
 
-	follows, err := s.startsFrame()
+	follows, err := s.startsFrame(s.ahead)
 	if err != nil {
 		return start, err
 	}
@@ -222,14 +222,17 @@ func (s *Source) holdsStart(latest int) bool {
 	return rest.Len() < latest
 }
 
-// startsFrame reports whether a frame header comes after the bytes that the metadata has read. It uses no bytes.
+// startsFrame reports whether a frame header comes after the metadata. It uses no bytes.
+//
+// Parameters:
+//   - after: the number of unused bytes that the metadata takes.
 //
 // Returns:
 //   - bool: whether one does.
 //   - error: [ErrRead].
-func (s *Source) startsFrame() (bool, error) {
+func (s *Source) startsFrame(after int) (bool, error) {
 	for {
-		_, err := frame.Parse(s.buffer.Bytes()[s.ahead:])
+		_, err := frame.Parse(s.buffer.Bytes()[after:])
 		if !errors.Is(err, frame.ErrShortHeader) {
 			return err == nil, nil
 		}

@@ -89,7 +89,7 @@ func startFile(ctx context.Context, src io.ReadSeeker) (*Walker, error) {
 		return nil, err
 	}
 
-	walker.Source.Release()
+	walker.Source.Release(0)
 
 	err = walker.Rewind(ctx)
 	if err != nil {

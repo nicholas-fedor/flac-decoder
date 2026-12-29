@@ -34,7 +34,7 @@ func pattern(size int) []byte {
 // newSource returns a source that has read nothing. No marker stops its searches.
 func newSource(reader io.Reader) *Source {
 	made := New(context.Background(), reader)
-	made.Release()
+	made.Release(0)
 
 	return made
 }
