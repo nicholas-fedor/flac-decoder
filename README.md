@@ -102,6 +102,16 @@ A stream that ends inside a frame, or before the length in its STREAMINFO, gives
 
 You can join a stream midway, such as a web radio. It then starts at its first whole frame, and `Position` gives the index of that. When you join inside the very first frame, the stream starts at sample 0 instead, with silence for that frame.
 
+`StreamInfo` gives the STREAMINFO of the stream, when it has one. For a stream that cannot seek, that is the only source of a length:
+
+```go
+if info, ok := decoder.StreamInfo(); ok && info.Samples > 0 {
+    showLength(info.Samples, decoder.Info().SampleRate)
+}
+```
+
+The stream only declares these values, so they can be wrong. `Info` gives the format that the audio really has.
+
 The decoder does not close the reader you pass it.
 
 ### Decoding a File

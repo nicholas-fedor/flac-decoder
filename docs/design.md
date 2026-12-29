@@ -268,6 +268,8 @@ The frame headers decide the sample rate, the number of channels and the bit dep
 
 `Info` holds for the whole stream. Where a frame has another format, the stream ends. A caller has already set up its output for the first format, and samples of another one would play at the wrong speed or in the wrong channels.
 
+`StreamInfo` gives STREAMINFO apart from `Info` and `Len`, since those go by the frames. A stream that cannot seek shows its length nowhere else, but that length can be wrong. `Len` therefore never returns it.
+
 ### Reading Samples
 
 `Read` gives samples as `int32`, which holds every bit depth without loss. It keeps the stream's own bit depth and does not scale, so the samples are those the encoder took in.

@@ -190,6 +190,14 @@ func (w *Walker) Past() timeline.Place {
 	return timeline.Place{Offset: w.current + w.size, Sample: w.Position.Next, Stream: w.stream + w.coded}
 }
 
+// StreamInfo returns the STREAMINFO of the stream.
+//
+// Returns:
+//   - metadata.StreamInfo: what the stream declares, or the zero StreamInfo when [Walker.Described] reports false.
+func (w *Walker) StreamInfo() metadata.StreamInfo {
+	return w.streamInfo
+}
+
 // infoOf returns the format of a frame.
 //
 // Parameters:

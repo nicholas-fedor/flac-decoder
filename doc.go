@@ -19,7 +19,7 @@
 //
 // [Decoder.Read] fills a buffer with interleaved samples at the stream's own bit depth. It returns
 // an unwrapped [io.EOF] after the last sample. [Decoder.Info] gives the sample rate, the number of
-// channels and the bit depth.
+// channels and the bit depth. [Decoder.StreamInfo] gives what the stream declares of itself, such as its length.
 //
 // # Seeking
 //

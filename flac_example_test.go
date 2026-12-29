@@ -154,3 +154,32 @@ func ExampleDecoder_Stats() {
 	// EOF
 	// 5 frames, 1 resyncs, 4096 samples silenced
 }
+
+// ExampleDecoder_StreamInfo opens a stream that cannot seek and prints the length that it declares.
+func ExampleDecoder_StreamInfo() {
+	file, err := os.Open("testdata/stereo-16.flac")
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	defer file.Close()
+
+	decoder, err := flac.OpenStream(context.Background(), file)
+	if err != nil {
+		fmt.Println(err)
+
+		return
+	}
+
+	info, ok := decoder.StreamInfo()
+	if !ok || info.Samples == 0 {
+		fmt.Println("unknown length")
+
+		return
+	}
+
+	fmt.Printf("%.1f seconds\n", float64(info.Samples)/float64(decoder.Info().SampleRate))
+	// Output: 0.5 seconds
+}
