@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Go on after a change of audio format by @nicholas-fedor in [#26](https://github.com/nicholas-fedor/flac-decoder/pull/26)
 - Expose the STREAMINFO of an open stream by @nicholas-fedor in [#22](https://github.com/nicholas-fedor/flac-decoder/pull/22)
 
 ### Changed
