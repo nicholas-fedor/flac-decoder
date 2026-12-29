@@ -588,13 +588,14 @@ The first of several equal ones counts, which is the one that `Read` comes to fi
 
 A stream can start midway, and foreign frames inside it can then have lower numbers than its first frame. The stream has nothing there, so a seek below its first index leads to its start. The first frames can also be the foreign ones. Foreign frames take fewer bytes than the stream around them. Lower numbers than the first one therefore count only when their origin takes at least as many bytes as the first origin.
 
+`Open` can miss a short part in [another format](#limits-of-the-length) inside the stream. A seek to a sample after that part goes on past it as `Read` does, up to the end that `Open` has found. The stream has to go on within 16 MiB. All such parts together may take only so much work, since a few bytes can hold thousands of samples. A seek goes past at most 128 of them. The numbers have to run on through the part, or the bytes in between have to be enough for the frames that the stream lacks there. From there, the seek searches for the sample as any other does, and the numbers must not jump on the way. The block that the seek ends in must have the size of the others. When the seek does not find the sample that way, it stops right before the part. The next `Read` then gives `ErrFormatChanged`. A seek in libFLAC also takes the frame that holds the sample, whatever format comes before it. A part that no frame of the stream follows ends the stream.
+
 `Read` still plays foreign frames where they are in the file, as libFLAC does. Nothing tells for certain that they are foreign.
 
 libFLAC gives an error when the bounds of a seek contradict each other. A frame that ends past the upper bound makes it look further back. It does not look for the reason.
 
 These cases are left:
 
-- `Open` can miss a short part in [another format](#limits-of-the-length). A seek to a sample shortly after that part then stops right before it, where `Read` gives `ErrFormatChanged`.
 - A seek can lead into foreign frames when it shows none of the signs. `Open` has then not come across those frames, and they have the index that the seek looks for. The search has to start right among them.
 - Where the length is wrong or [not certain](#limits-of-the-length), a seek can take foreign frames for those of the stream as well.
 

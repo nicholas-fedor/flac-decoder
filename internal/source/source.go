@@ -63,6 +63,8 @@ type Source struct {
 	// markers is the offset from which on a search for a frame header also stops at a marker that starts a stream, or
 	// [NoLimit] when no search does.
 	markers int64
+	// stop is the offset where a search for a frame header ends when its own limit is not before that, or [NoLimit].
+	stop int64
 	// afterMarker reports whether a search has gone past a marker since the last whole frame or move. The metadata
 	// after it can hold the marker of other data, so no marker stops a search then.
 	afterMarker bool
@@ -126,6 +128,7 @@ func New(ctx context.Context, src io.Reader) *Source {
 		ahead:       0,
 		held:        landmarkNone,
 		markers:     0,
+		stop:        NoLimit,
 		afterMarker: false,
 		framed:      false,
 		moved:       false,
