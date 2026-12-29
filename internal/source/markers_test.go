@@ -61,7 +61,7 @@ func TestMarkers(t *testing.T) {
 	assert.False(t, input.AfterMarker())
 	expect(2 * size)
 
-	for _, end := range []func(){input.FoundMarker, input.Release} {
+	for _, end := range []func(){input.FoundMarker, func() { input.Release(0) }} {
 		input.StopAtMarkers(0)
 		end()
 		input.MoveTo(timeline.Place{Offset: 0, Sample: 0, Stream: 0})

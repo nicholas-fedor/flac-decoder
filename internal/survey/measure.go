@@ -50,7 +50,8 @@ func Measure(ctx context.Context, walker *walk.Walker) error {
 		return err
 	}
 
-	walker.Source.Release()
+	// Frames before the end count toward the length, wherever they lie. A seek and Read have to give them too.
+	walker.Source.Release(walker.Position.Limit.Offset)
 
 	err = walker.Rewind(ctx)
 	if err != nil {

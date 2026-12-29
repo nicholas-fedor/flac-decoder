@@ -144,6 +144,49 @@ func TestStreamInfo(t *testing.T) {
 	}
 }
 
+// TestLaterMetadata checks that whole frames in the metadata of a second stream do not play. The real frames of that
+// stream leave their sample rate to its STREAMINFO.
+func TestLaterMetadata(t *testing.T) {
+	t.Parallel()
+
+	const size = 80
+
+	first, second := flactest.FixedRecording(1, 2, 20, size), flactest.BareRecording(2, 20, size)
+	hidden := slices.Concat([]byte("test"), first.Part(3, 6), flactest.FixedRecording(3, 1, 20, size).Part(0, 3))
+	heads := [][]byte{
+		flactest.FixedInfo(size, 20*size),
+		flactest.VariableInfo(48000, 2, 15, flactest.Block{Type: flactest.TypeApplication, Body: hidden, Last: false}),
+	}
+
+	pages := flactest.OggStream{Segments: 3, Serial: flactest.FLACSerial}
+
+	for name, data := range map[string][]byte{
+		"native": slices.Concat(heads[0], first.From(0), heads[1], second.From(0)),
+		"ogg":    slices.Concat(append(pages.Pages(heads[0], first.Frames...), pages.Pages(heads[1], second.Frames...)...)...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			opened, err := flac.Open(t.Context(), bytes.NewReader(data))
+			require.NoError(t, err)
+
+			streamed, err := flac.OpenStream(t.Context(), iotest.OneByteReader(bytes.NewReader(data)))
+			require.NoError(t, err)
+
+			for _, decoder := range []*flac.Decoder{opened, streamed} {
+				samples, err := flactest.ReadAll(decoder.Read, 100)
+				require.Equal(t, flac.ErrFormatChanged, err)
+				assert.Equal(t, first.Samples, samples)
+				assert.Equal(t, 48000, decoder.Info().SampleRate)
+
+				samples, err = flactest.ReadAll(decoder.Read, 100)
+				require.Equal(t, io.EOF, err)
+				assert.Equal(t, second.Samples, samples)
+			}
+		})
+	}
+}
+
 // TestFormatChanges plays files of different formats that follow each other, and compares the audio of each with the MD5
 // that its encoder computed. A seek then goes back into the first one.
 func TestFormatChanges(t *testing.T) {

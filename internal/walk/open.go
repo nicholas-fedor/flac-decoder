@@ -74,7 +74,7 @@ func (w *Walker) Start(ctx context.Context, src *source.Source) error {
 		err = w.Rewind(ctx)
 	}
 
-	w.Source.Release()
+	w.Source.Release(0)
 
 	switch {
 	case err != nil || w.Block.Left() > 0:

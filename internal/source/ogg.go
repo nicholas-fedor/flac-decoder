@@ -13,12 +13,14 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 )
 
-// Confine makes the FLAC stream in an Ogg file end where the one around an offset ends, until [Source.Release]. It does
-// nothing in a native file.
+// Confine makes the FLAC stream in an Ogg file end where the one around an offset ends, until [Source.Release]. In any
+// file, a search then also finds the frames in the metadata of another stream.
 //
 // Parameters:
 //   - offset: the offset in the file of a byte that the source has given.
 func (s *Source) Confine(offset int64) {
+	s.released = NoLimit
+
 	if s.pages != nil {
 		s.pages.Confine(offset)
 	}
@@ -85,8 +87,12 @@ func (s *Source) ProveJoined(first timeline.Place, next int64) (bool, error) {
 
 // Release makes searches go on past the stream that the file starts with. Neither a marker nor the pages of an Ogg file
 // stop them then.
-func (s *Source) Release() {
-	s.markers = NoLimit
+//
+// Parameters:
+//   - end: the offset in the file where that stream ends, or 0 when nothing shows it. The metadata of a stream that
+//     starts there or after it holds no frames for a search.
+func (s *Source) Release(end int64) {
+	s.markers, s.released = NoLimit, end
 
 	if s.pages != nil {
 		s.pages.Release()

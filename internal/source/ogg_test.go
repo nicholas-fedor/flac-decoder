@@ -42,7 +42,7 @@ func openPages(t *testing.T, pages ...[]byte) *Source {
 	input, err := NewFile(t.Context(), bytes.NewReader(slices.Concat(pages...)))
 	require.NoError(t, err)
 	require.NoError(t, input.fill(NoLimit))
-	input.Release()
+	input.Release(0)
 	input.Unwrap(nil)
 
 	return input
@@ -107,7 +107,7 @@ func TestConfine(t *testing.T) {
 		if confined {
 			input.Confine(offset)
 		} else {
-			input.Release()
+			input.Release(0)
 		}
 
 		input.MoveTo(timeline.Place{Offset: offset, Sample: 0, Stream: 0})
@@ -134,7 +134,7 @@ func TestConfine(t *testing.T) {
 	// These do nothing in a native file.
 	native := newSource(bytes.NewReader(info))
 	native.Confine(0)
-	native.Release()
+	native.Release(0)
 	assert.False(t, native.Paged())
 	assert.Zero(t, native.MoveCost())
 	assert.False(t, native.Joins(0, 1))
