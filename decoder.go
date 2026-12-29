@@ -12,6 +12,7 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/internal/source"
 	"github.com/nicholas-fedor/flac-decoder/internal/survey"
 	"github.com/nicholas-fedor/flac-decoder/internal/walk"
+	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
 // Decoder decodes a FLAC stream into samples.
@@ -226,4 +227,18 @@ func (d *Decoder) Seek(ctx context.Context, sample int64) error {
 //   - Stats: the counts.
 func (d *Decoder) Stats() Stats {
 	return Stats(d.walk.Stats)
+}
+
+// StreamInfo returns the STREAMINFO of the stream as it is, although the frames can contradict it.
+//
+// [Decoder.Info] gives the format of the frames, and [Decoder.Len] the length that they show. The number of samples
+// here is 0 when it is unknown. It counts from the start of the stream, also when the stream is joined midway.
+//
+// The values stay the same when Read goes on with another stream.
+//
+// Returns:
+//   - metadata.StreamInfo: the values as they are in the stream.
+//   - bool: whether the stream has a STREAMINFO that can be read.
+func (d *Decoder) StreamInfo() (metadata.StreamInfo, bool) {
+	return d.walk.StreamInfo(), d.walk.Described()
 }

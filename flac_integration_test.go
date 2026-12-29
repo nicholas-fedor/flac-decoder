@@ -53,6 +53,10 @@ func TestFixtures(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, info, decoder.Info())
 
+			declared, has := decoder.StreamInfo()
+			assert.True(t, has)
+			assert.Equal(t, blocks.StreamInfo, declared)
+
 			sum, count, err := flactest.Digest(decoder.Read, info.Channels, info.BitDepth)
 			require.NoError(t, err)
 			assert.Equal(t, blocks.StreamInfo.MD5, sum)
@@ -68,6 +72,73 @@ func TestFixtures(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, blocks.StreamInfo.MD5, sum)
 			assert.Zero(t, decoder.Stats().Resyncs)
+		})
+	}
+}
+
+// TestStreamInfo checks that a decoder gives STREAMINFO as the stream declares it, natively and in Ogg. The frames have
+// another format and another length, and a second stream follows.
+func TestStreamInfo(t *testing.T) {
+	t.Parallel()
+
+	const (
+		size   = 80
+		frames = 6
+	)
+
+	made, second := flactest.FixedRecording(31, 1, frames, size), flactest.FixedRecording(32, 1, frames, size)
+	ogg := flactest.OggStream{Segments: 100, Serial: flactest.FLACSerial}
+	next := flactest.FixedInfo(size, frames*size)
+
+	declared := metadata.StreamInfo{
+		Samples: 0, MinBlockSize: size, MaxBlockSize: size, SampleRate: 44100, Channels: 2, BitDepth: 16,
+	}
+
+	long := declared
+	long.Samples = 5000
+
+	// Each case gives what the first stream declares, or the zero StreamInfo when it has no STREAMINFO.
+	tests := []struct {
+		name string
+		want metadata.StreamInfo
+	}{
+		{"a length", long},
+		{"no length", declared},
+		{"no STREAMINFO", metadata.StreamInfo{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			head := flactest.FixedInfo(size, uint64(tt.want.Samples))
+			pages := ogg.Pages(head, made.Frames...)
+
+			if tt.want.Channels == 0 {
+				head, pages = nil, pages[1:]
+			}
+
+			for name, data := range map[string][]byte{
+				"native": slices.Concat(head, made.From(0), next, second.From(0)),
+				"ogg":    slices.Concat(slices.Concat(pages, ogg.Pages(next, second.Frames...))...),
+			} {
+				opened, err := flac.Open(t.Context(), bytes.NewReader(data))
+				require.NoError(t, err, name)
+
+				streamed, err := flac.OpenStream(t.Context(), iotest.OneByteReader(bytes.NewReader(data)))
+				require.NoError(t, err, name)
+
+				for _, decoder := range []*flac.Decoder{opened, streamed} {
+					samples, err := flactest.ReadAll(decoder.Read, 1000)
+					require.Equal(t, io.EOF, err, name)
+					assert.Len(t, samples, 2*frames*size, name)
+					assert.Equal(t, 1, decoder.Info().Channels, name)
+
+					got, has := decoder.StreamInfo()
+					assert.Equal(t, tt.want.Channels > 0, has, name)
+					assert.Equal(t, tt.want, got, name)
+				}
+			}
 		})
 	}
 }
