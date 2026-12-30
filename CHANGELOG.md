@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Skip metadata blocks that are not needed by @nicholas-fedor in [#44](https://github.com/nicholas-fedor/flac-decoder/pull/44)
 - Start with a smaller buffer for metadata by @nicholas-fedor in [#24](https://github.com/nicholas-fedor/flac-decoder/pull/24)
 
 ### Chores
