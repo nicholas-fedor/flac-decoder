@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"runtime"
 	"slices"
 	"testing"
 	"testing/iotest"
@@ -224,6 +225,27 @@ func TestSourceHoldsStart(t *testing.T) {
 		input.markers = 0
 		assert.Equal(t, tt.want, input.holdsStart(latest), name)
 	}
+}
+
+// TestSourceHoldsStartMemory checks that a large block costs little memory, since a full buffer can hold one of nearly
+// 16 MiB. The test does not run in parallel, since the memory counts for the whole process.
+func TestSourceHoldsStartMemory(t *testing.T) {
+	const size = 18 << 16
+
+	block := flactest.Block{Type: flactest.TypeSeekTable, Body: make([]byte, size), Last: true}
+	input := newSource(bytes.NewReader(nil))
+
+	input.buffer.Write(flactest.FixedInfo(64, 0, block))
+
+	input.markers = 0
+
+	var before, after runtime.MemStats
+
+	runtime.ReadMemStats(&before)
+	assert.True(t, input.holdsStart(1))
+	runtime.ReadMemStats(&after)
+
+	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(size/8))
 }
 
 // TestEndMetadata checks whether a frame comes right after the metadata. Only a file goes past metadata that no frame

@@ -260,14 +260,19 @@ func (s *Source) holdsAudio(window []byte) bool {
 // Returns:
 //   - bool: whether they do.
 func (s *Source) holdsStart(latest int) bool {
+	if s.markers == NoLimit {
+		return false
+	}
+
 	at, found := metadata.FindMarker(s.buffer.Bytes())
-	if s.markers == NoLimit || !found {
+	if !found {
 		return false
 	}
 
 	rest := bytes.NewReader(s.buffer.Bytes()[at:])
 
-	_, _ = metadata.Read(rest) //nolint:errcheck // Only how far the metadata goes counts.
+	// Padding has no contents, so this steps over every block and keeps none.
+	_, _ = metadata.Read(rest, metadata.TypePadding) //nolint:errcheck // Only how far the metadata goes counts.
 
 	return rest.Len() < latest
 }
