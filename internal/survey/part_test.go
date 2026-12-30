@@ -22,6 +22,7 @@ import (
 func TestSurveyParts(t *testing.T) {
 	t.Parallel()
 
+	// Each case has the stretches of a file and the parts that they give.
 	for name, test := range map[string]struct {
 		// ranges are the first number of each stretch and the one after its last. The frames have no bytes between them.
 		ranges  [][2]int64
@@ -44,17 +45,21 @@ func TestSurveyParts(t *testing.T) {
 		"crowded later":    {[][2]int64{{0, 50}, {90, 95}, {50, 80}}, []int{0, 1, 0}, 55, [][2]int64{{0, 50}, {50, 55}}},
 		"only the last":    {[][2]int64{{0, 50}}, []int{0}, 51, [][2]int64{{0, 51}}},
 	} {
-		found := surveyOf(test.origins, test.ranges...)
-		got := make([][2]int64, 0, len(test.want))
-		stream := timeline.Scope{Limit: timeline.Place{Offset: test.limit * frameBytes, Sample: 100 * partBlock}, Found: partBlock}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		for _, each := range found.parts(stream) {
-			require.Zero(t, each.Low.Offset%frameBytes, name)
+			found := surveyOf(test.origins, test.ranges...)
+			got := make([][2]int64, 0, len(test.want))
+			stream := timeline.Scope{Limit: timeline.Place{Offset: test.limit * frameBytes, Sample: 100 * partBlock}, Found: partBlock}
 
-			got = append(got, [2]int64{each.Low.Offset / frameBytes, each.High.Offset / frameBytes})
-		}
+			for _, each := range found.parts(stream) {
+				require.Zero(t, each.Low.Offset%frameBytes)
 
-		assert.Equal(t, test.want, got, name)
+				got = append(got, [2]int64{each.Low.Offset / frameBytes, each.High.Offset / frameBytes})
+			}
+
+			assert.Equal(t, test.want, got)
+		})
 	}
 
 	// The largest origin comes last once some of its frames are known to be foreign.
@@ -115,6 +120,7 @@ func TestSeekMidway(t *testing.T) {
 
 	made, foreign := flactest.FixedRecording(164, 2, 600, partBlock), flactest.FixedRecording(165, 2, 800, partBlock)
 
+	// audio holds the frames of the file.
 	for name, test := range map[string]struct {
 		audio [][]byte
 		// first is the stream that the file starts with.
@@ -143,28 +149,32 @@ func TestSeekMidway(t *testing.T) {
 			map[int64]int64{0: 700, 5: 5, 300: 300, 599: 599},
 		},
 	} {
-		file := append(flactest.FixedInfo(partBlock, 600*partBlock), slices.Concat(test.audio...)...)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		walker, err := openFile(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err)
+			file := append(flactest.FixedInfo(partBlock, 600*partBlock), slices.Concat(test.audio...)...)
 
-		start := walker.Index()
-
-		for number, want := range test.want {
-			from := made
-			if want*partBlock == start {
-				from = test.first
-			}
-
-			got := make([]int32, 2*partBlock)
-
-			require.NoError(t, Find(t.Context(), walker, number*partBlock), name)
-			require.Equal(t, want*partBlock, walker.Index(), "%s: frame %d", name, number)
-
-			_, err = walker.Read(got)
+			walker, err := openFile(t.Context(), bytes.NewReader(file))
 			require.NoError(t, err)
-			assert.Equal(t, from.Samples[2*partBlock*want:2*partBlock*(want+1)], got, "%s: frame %d", name, number)
-		}
+
+			start := walker.Index()
+
+			for number, want := range test.want {
+				from := made
+				if want*partBlock == start {
+					from = test.first
+				}
+
+				got := make([]int32, 2*partBlock)
+
+				require.NoError(t, Find(t.Context(), walker, number*partBlock))
+				require.Equal(t, want*partBlock, walker.Index(), "frame %d", number)
+
+				_, err = walker.Read(got)
+				require.NoError(t, err)
+				assert.Equal(t, from.Samples[2*partBlock*want:2*partBlock*(want+1)], got, "frame %d", number)
+			}
+		})
 	}
 }
 
@@ -230,31 +240,33 @@ func TestSeekCrowdedEnd(t *testing.T) {
 
 	made, foreign := flactest.FixedRecording(158, 2, frames, partBlock), flactest.FixedRecording(159, 2, frames+600, partBlock)
 
+	// Each case gives the number of the first frame in a foreign part. at counts the frames from the first of these parts.
 	for name, from := range map[string]func(at int) int{
 		"lower numbers":           func(at int) int { return 10 + at/20 },
 		"higher numbers":          func(at int) int { return frames - 2 + at/20 },
 		"higher ones that go on":  func(at int) int { return frames - 2 + at/5 },
 		"both, the last ones low": func(at int) int { return frames - 2 - at },
 	} {
-		audio := slices.Clone(made.Frames)
-		for at := 100; at < frames-100; at += 20 {
-			copy(audio[at:at+4], foreign.Frames[from(at-100):])
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		for _, total := range []uint64{0, frames * partBlock} {
-			file := append(flactest.FixedInfo(partBlock, total), slices.Concat(audio...)...)
+			audio := slices.Clone(made.Frames)
+			for at := 100; at < frames-100; at += 20 {
+				copy(audio[at:at+4], foreign.Frames[from(at-100):])
+			}
 
-			walker, err := openFile(t.Context(), bytes.NewReader(file))
-			require.NoError(t, err, name)
+			for _, total := range []uint64{0, frames * partBlock} {
+				file := append(flactest.FixedInfo(partBlock, total), slices.Concat(audio...)...)
 
-			length := walker.Position.Limit.Sample
-			require.Equal(t, int64(frames*partBlock), length, "%s, total %d", name, total)
-			require.NoError(t, Find(t.Context(), walker, length), name)
-			require.Equal(t, length, walker.Index(), "%s, total %d", name, total)
+				walker := checkLength(t, file, frames*partBlock, "with a length of %d", total)
 
-			_, err = walker.Read(make([]int32, 2))
-			assert.Equal(t, io.EOF, err, "%s, total %d", name, total)
-		}
+				require.NoError(t, Find(t.Context(), walker, frames*partBlock))
+				require.Equal(t, int64(frames*partBlock), walker.Index(), "with a length of %d", total)
+
+				_, err := walker.Read(make([]int32, 2))
+				assert.Equal(t, io.EOF, err, "with a length of %d", total)
+			}
+		})
 	}
 }
 
@@ -272,6 +284,7 @@ func TestSeekOnlyForeign(t *testing.T) {
 		counted = append(counted, flactest.Noise(9000+number, 2, partBlock, 16).Frame(440+number*partBlock))
 	}
 
+	// samples are where the seeks go to.
 	for name, test := range map[string]struct {
 		file    []byte
 		samples []int64
@@ -285,20 +298,24 @@ func TestSeekOnlyForeign(t *testing.T) {
 			[]int64{24800, 24850, 24879},
 		},
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(test.file))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		played := play(walker)
+			walker, err := openFile(t.Context(), bytes.NewReader(test.file))
+			require.NoError(t, err)
 
-		for _, sample := range test.samples {
-			require.NoError(t, Find(t.Context(), walker, sample), name)
-			require.Equal(t, sample, walker.Index(), name)
+			played := play(walker)
 
-			rest := play(walker).samples
-			assert.True(t, slices.Equal(played.samples[len(played.samples)-len(rest):], rest), "%s: sample %d", name, sample)
-		}
+			for _, sample := range test.samples {
+				require.NoError(t, Find(t.Context(), walker, sample))
+				require.Equal(t, sample, walker.Index())
 
-		assert.NotEmpty(t, walker.Parts, name)
+				rest := play(walker).samples
+				assert.True(t, slices.Equal(played.samples[len(played.samples)-len(rest):], rest), "sample %d", sample)
+			}
+
+			assert.NotEmpty(t, walker.Parts)
+		})
 	}
 }
 
@@ -308,6 +325,7 @@ func TestSeekWrongNumbers(t *testing.T) {
 
 	const frames, size = 300, 500
 
+	// Each case gives the number of the frame at each place.
 	for name, number := range map[string]func(at uint64) uint64{
 		"every number the same": func(uint64) uint64 { return 0 },
 		"going down":            func(at uint64) uint64 { return frames - at },

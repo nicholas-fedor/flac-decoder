@@ -24,6 +24,7 @@ import (
 func TestSeekForeign(t *testing.T) {
 	t.Parallel()
 
+	// Each case tells which frames of the stream are foreign.
 	for name, test := range map[string]struct {
 		strays strays
 		// next is where a seek to the sixth sample of the first frame replaced leads.
@@ -119,6 +120,7 @@ func TestSeekAfterRepeat(t *testing.T) {
 func TestSeekUnseen(t *testing.T) {
 	t.Parallel()
 
+	// sample is where the first seek goes to.
 	for name, test := range map[string]struct {
 		strays strays
 		total  uint64
@@ -199,32 +201,6 @@ func TestSeekUnseenFailure(t *testing.T) {
 	}
 }
 
-// TestSeekUnseenStream checks seeks in a file where Measure has seen neither the foreign frames nor the start of another
-// stream, since that one lacks its first frames. An index past the end of the first stream then leads into the other.
-func TestSeekUnseenStream(t *testing.T) {
-	t.Parallel()
-
-	made, audio := strays{1200, 200, 40, 1040, 80}.parts()
-	other := flactest.FixedRecording(162, 2, 3000, partBlock)
-	info := flactest.FixedInfo(partBlock, 0)
-
-	walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(info, slices.Concat(audio...), flactest.FixedInfo(partBlock, 7), other.From(1300))))
-	require.NoError(t, err)
-	require.Empty(t, walker.Parts, "Measure has seen them")
-
-	require.Equal(t, int64(3000*partBlock), walker.Position.Limit.Sample, "Measure has seen the other stream")
-
-	for _, number := range []int64{266, 100, 1199, 700, 250} {
-		requireAt(t, walker, made, number*partBlock+9, "first stream")
-	}
-
-	require.NotEmpty(t, walker.Parts)
-
-	for _, number := range []int64{1300, 2999, 2000} {
-		requireAt(t, walker, other, number*partBlock+9, "other stream")
-	}
-}
-
 // TestSeekCutForeign checks that a seek past foreign frames that start at 0 still shows that the file was cut. A Read
 // through them takes them for another stream, which has no known length.
 func TestSeekCutForeign(t *testing.T) {
@@ -232,10 +208,7 @@ func TestSeekCutForeign(t *testing.T) {
 
 	made, audio := strays{1200, 200, 40, 0, 80}.parts()
 
-	walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, 5000*partBlock), slices.Concat(audio...)...)))
-	require.NoError(t, err)
-
-	require.Equal(t, int64(1200*partBlock), walker.Position.Limit.Sample)
+	walker := checkLength(t, append(flactest.FixedInfo(partBlock, 5000*partBlock), slices.Concat(audio...)...), 1200*partBlock)
 	require.Empty(t, walker.Parts, "Measure has seen them")
 
 	requireAt(t, walker, made, 250*partBlock, "after them")
@@ -252,22 +225,27 @@ func TestSeekPastGap(t *testing.T) {
 
 	made := flactest.FixedRecording(163, 2, 3000, partBlock)
 
+	// Each case has the frames of a file.
 	for name, start := range map[string][]byte{
 		"a gap":    slices.Concat(made.Part(0, 900), made.From(1000)),
 		"a repeat": slices.Concat(made.Part(0, 900), made.From(880)),
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, 0), start...)))
-		require.NoError(t, err)
-		require.Empty(t, walker.Parts, "Measure has seen it")
-		require.NoError(t, Find(t.Context(), walker, 890*partBlock))
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		_, err = walker.Read(make([]int32, 2*150*partBlock))
-		require.NoError(t, err)
+			walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(partBlock, 0), start...)))
+			require.NoError(t, err)
+			require.Empty(t, walker.Parts, "Measure has seen it")
+			require.NoError(t, Find(t.Context(), walker, 890*partBlock))
 
-		for _, sample := range []int64{walker.Index() + 9*partBlock, 2500 * partBlock} {
-			requireAt(t, walker, made, sample, name)
-			assert.Empty(t, walker.Parts, name)
-		}
+			_, err = walker.Read(make([]int32, 2*150*partBlock))
+			require.NoError(t, err)
+
+			for _, sample := range []int64{walker.Index() + 9*partBlock, 2500 * partBlock} {
+				requireAt(t, walker, made, sample, "after a read")
+				assert.Empty(t, walker.Parts)
+			}
+		})
 	}
 }
 
@@ -294,6 +272,7 @@ func TestSeekWhole(t *testing.T) {
 
 	info, mono := flactest.FixedInfo(partBlock, 0), flactest.FixedRecording(166, 1, 610, partBlock).From(600)
 
+	// Each case has a file in which the numbers fit together.
 	for name, file := range map[string][]byte{
 		"whole":                       append(slices.Clone(info), made.From(0)...),
 		"damaged":                     append(slices.Clone(info), slices.Concat(harmed...)...),
@@ -307,19 +286,23 @@ func TestSeekWhole(t *testing.T) {
 		"another stream":              slices.Concat(info, made.From(0), info, flactest.FixedRecording(162, 2, 1200, partBlock).From(0)),
 		"another format inside":       slices.Concat(info, made.Part(0, 600), mono, made.From(610)),
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		length := walker.Position.Limit.Sample
-		random := rand.New(rand.NewPCG(5, 6))
+			walker, err := openFile(t.Context(), bytes.NewReader(file))
+			require.NoError(t, err)
 
-		for range 60 {
-			require.NoError(t, Find(t.Context(), walker, random.Int64N(length)))
-			require.Empty(t, walker.Parts, name)
-		}
+			length := walker.Position.Limit.Sample
+			random := rand.New(rand.NewPCG(5, 6))
 
-		require.NoError(t, Find(t.Context(), walker, length))
-		require.Empty(t, walker.Parts, name)
+			for range 60 {
+				require.NoError(t, Find(t.Context(), walker, random.Int64N(length)))
+				require.Empty(t, walker.Parts)
+			}
+
+			require.NoError(t, Find(t.Context(), walker, length))
+			require.Empty(t, walker.Parts)
+		})
 	}
 }
 

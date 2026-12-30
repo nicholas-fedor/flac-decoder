@@ -10,6 +10,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
@@ -210,6 +211,26 @@ func readsOf(t *testing.T, file []byte, size int) int {
 	require.NoError(t, err)
 
 	return most - input.Left
+}
+
+// checkLength checks the length that Measure finds in a file.
+//
+// Parameters:
+//   - t: the test.
+//   - file: the file.
+//   - want: the length in samples.
+//   - message: what testify adds to a failure, as a format and its arguments.
+//
+// Returns:
+//   - *walk.Walker: the walker of the file.
+func checkLength(t *testing.T, file []byte, want int64, message ...any) *walk.Walker {
+	t.Helper()
+
+	walker, err := openFile(t.Context(), bytes.NewReader(file))
+	require.NoError(t, err, message...)
+	assert.Equal(t, want, walker.Position.Limit.Sample, message...)
+
+	return walker
 }
 
 // requireReadErrors checks that Measure gives the error of every read that fails, one at a time.

@@ -35,10 +35,7 @@ func TestLenManyStreams(t *testing.T) {
 		room = 11445
 	}
 
-	walker, err := openFile(t.Context(), bytes.NewReader(file))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(11*size), walker.Position.Limit.Sample)
+	checkLength(t, file, 11*size)
 }
 
 // TestLenFewStreams checks that Measure reads only parts of a file in which three streams follow each other, with markers
@@ -53,14 +50,16 @@ func TestLenFewStreams(t *testing.T) {
 		made = append(made, quietStream(198+seed, 2, frames, size).From(0))
 	}
 
+	// Each case has what comes before the second stream and the third one.
 	for name, start := range map[string][]byte{"marked": flactest.FixedInfo(size, 1), "unmarked": nil} {
-		file := slices.Concat(flactest.FixedInfo(size, 0), made[0], start, made[1], start, made[2])
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		walker, err := openFile(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err, name)
+			file := slices.Concat(flactest.FixedInfo(size, 0), made[0], start, made[1], start, made[2])
 
-		assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample, name)
-		assert.Less(t, readsOf(t, file, readSize), len(file)/readSize/4, name)
+			checkLength(t, file, frames*size)
+			assert.Less(t, readsOf(t, file, readSize), len(file)/readSize/4)
+		})
 	}
 }
 
@@ -93,6 +92,7 @@ func jumped(first, from int) []byte {
 func TestLenJumpedPages(t *testing.T) {
 	t.Parallel()
 
+	// want is the length in frames of 300 samples.
 	for name, test := range map[string]struct {
 		file []byte
 		want int64
@@ -102,10 +102,11 @@ func TestLenJumpedPages(t *testing.T) {
 		// So does the last page of the first one.
 		"a whole stream": {jumped(0, 310), 300},
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(test.file))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, test.want*300, walker.Position.Limit.Sample, name)
+			checkLength(t, test.file, test.want*300)
+		})
 	}
 }
 
@@ -129,10 +130,7 @@ func TestLenDamagedLastPage(t *testing.T) {
 	file := slices.Concat(pages...)
 	file = file[:len(file)-1]
 
-	walker, err := openFile(t.Context(), bytes.NewReader(file))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample)
+	checkLength(t, file, frames*size)
 	assert.Less(t, readsOf(t, file, readSize), 2*len(file)/readSize)
 }
 
@@ -146,6 +144,8 @@ func TestOggLen(t *testing.T) {
 	head, last := flactest.FixedInfo(size, 0), flactest.FixedRecording(212, 2, 500, size)
 	third := flactest.OggStream{Segments: 3, Serial: flactest.OtherSerial}.Pages(head, last.Frames[300:]...)
 
+	// before holds the pages before the first stream, and frames is the number of its frames. The second stream lacks
+	// as many frames at its start as missing says.
 	for name, tt := range map[string]struct {
 		before  [][]byte
 		frames  int
@@ -158,23 +158,27 @@ func TestOggLen(t *testing.T) {
 			flactest.OggStream{Segments: 3, Serial: flactest.OtherSerial}.Pages(head, make([]byte, 300)), 40, 0,
 		},
 	} {
-		first := flactest.FixedRecording(211, 2, tt.frames, size)
-		walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(slices.Concat(
-			tt.before, flactest.OggStream{Segments: 3, Serial: flactest.FLACSerial}.Pages(head, first.Frames...),
-			flactest.OggStream{Segments: 3, Serial: flactest.LaterSerial}.Pages(head, last.Frames[tt.missing:]...), third,
-		)...)))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		length := walker.Position.Limit.Sample
-		assert.Equal(t, int64(tt.frames*size), length, name)
+			first := flactest.FixedRecording(211, 2, tt.frames, size)
+			walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(slices.Concat(
+				tt.before, flactest.OggStream{Segments: 3, Serial: flactest.FLACSerial}.Pages(head, first.Frames...),
+				flactest.OggStream{Segments: 3, Serial: flactest.LaterSerial}.Pages(head, last.Frames[tt.missing:]...), third,
+			)...)))
+			require.NoError(t, err)
 
-		for _, sample := range []int64{0, length - 1} {
-			require.NoError(t, Find(t.Context(), walker, sample), name)
+			length := walker.Position.Limit.Sample
+			assert.Equal(t, int64(tt.frames*size), length)
 
-			got := play(walker).samples
-			assert.True(t, slices.Equal(first.Samples[2*sample:], got[:len(first.Samples)-2*int(sample)]), name)
-			assert.True(t, slices.Equal(last.Samples[2*300*size:], got[len(got)-2*200*size:]), name)
-		}
+			for _, sample := range []int64{0, length - 1} {
+				require.NoError(t, Find(t.Context(), walker, sample))
+
+				got := play(walker).samples
+				assert.True(t, slices.Equal(first.Samples[2*sample:], got[:len(first.Samples)-2*int(sample)]))
+				assert.True(t, slices.Equal(last.Samples[2*300*size:], got[len(got)-2*200*size:]))
+			}
+		})
 	}
 }
 
@@ -236,10 +240,7 @@ func TestOggLenRepeat(t *testing.T) {
 
 	pages := flactest.OggStream{Segments: 3, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(80, 0), flactest.FixedRecording(214, 2, 40, 80).Frames...)
 
-	walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(slices.Concat(pages[:9], pages[1:])...)))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(40*80), walker.Position.Limit.Sample)
+	checkLength(t, slices.Concat(slices.Concat(pages[:9], pages[1:])...), 40*80)
 }
 
 // TestMeasureCost checks how often Measure reads and moves a file. Another link after the first one costs little. Another
@@ -260,6 +261,7 @@ func TestMeasureCost(t *testing.T) {
 		mixed = append(append(mixed, part...), full)
 	}
 
+	// Measure takes fewer reads than the field reads says.
 	for name, tt := range map[string]struct {
 		file  [][]byte
 		reads int
@@ -269,14 +271,18 @@ func TestMeasureCost(t *testing.T) {
 		"with a damaged part": {mixed, 150},
 		"with a longer part":  {slices.Concat([][]byte{flactest.OggDecoy(flactest.OggFirst)}, audio, [][]byte{long}), 3 * pages},
 	} {
-		file := flactest.NewBrittleFile(slices.Concat(tt.file...))
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		walker, err := openFile(t.Context(), file)
-		require.NoError(t, err, name)
+			file := flactest.NewBrittleFile(slices.Concat(tt.file...))
 
-		assert.Equal(t, int64(600*80), walker.Position.Limit.Sample, name)
-		assert.Less(t, math.MaxInt-file.Reads, tt.reads, name)
-		assert.Less(t, math.MaxInt-file.Seeks, 40, name)
+			walker, err := openFile(t.Context(), file)
+			require.NoError(t, err)
+
+			assert.Equal(t, int64(600*80), walker.Position.Limit.Sample)
+			assert.Less(t, math.MaxInt-file.Reads, tt.reads)
+			assert.Less(t, math.MaxInt-file.Seeks, 40)
+		})
 	}
 }
 
@@ -288,12 +294,9 @@ func TestMeasureFramesAfter(t *testing.T) {
 	head, made := flactest.FixedInfo(20, 0), flactest.FixedRecording(220, 2, 8, 20)
 	lost := flactest.OggStream{Segments: 2, Serial: flactest.FLACSerial}.Pages(head, flactest.Damaged(made.Frames[0]))
 
-	walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(
+	walker := checkLength(t, slices.Concat(
 		slices.Concat(lost...), flactest.OggDecoy(flactest.OggFirst), head, made.From(0),
-	)))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(8*20), walker.Position.Limit.Sample)
+	), 8*20)
 
 	got, _ := flactest.ReadAll(walker.Read, 100)
 	assert.Equal(t, made.Samples, got)
@@ -308,10 +311,7 @@ func TestMeasureJoined(t *testing.T) {
 	pages := flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(80, 0), first.Frames...)
 	next := flactest.OggStream{Segments: 20, Serial: flactest.LaterSerial}.Pages(flactest.FixedInfo(80, 0), later.Frames...)
 
-	walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(slices.Concat(pages[3:], next)...)[100:]))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(200*80), walker.Position.Limit.Sample)
+	checkLength(t, slices.Concat(slices.Concat(pages[3:], next)...)[100:], 200*80)
 }
 
 // TestMeasureDamagedLink checks a file with two streams, the first of which has no whole page with audio. Measure still finds

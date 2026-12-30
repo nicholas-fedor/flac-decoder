@@ -28,6 +28,7 @@ func TestLenPast(t *testing.T) {
 
 	marker, mono := flactest.FixedInfo(size, 0), flactest.Noise(191, 1, size, 16).Frame(0)
 
+	// want is the length in frames.
 	for name, test := range map[string]struct {
 		audio [][]byte
 		// total is the number of frames by the length in STREAMINFO.
@@ -88,20 +89,21 @@ func TestLenPast(t *testing.T) {
 		"that, and a gap in its place":   {[][]byte{part(0, 295), make([]byte, len(part(295, 310))), part(310, 600), part(2, 3)}, 300, 600},
 		"that, before the first frame":   {[][]byte{part(400, 600)}, 300, 600},
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, test.total*size), slices.Concat(test.audio...)...)))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, test.want*size, walker.Position.Limit.Sample, name)
+			walker := checkLength(t, append(flactest.FixedInfo(size, test.total*size), slices.Concat(test.audio...)...), test.want*size)
 
-		// Each of these frames is there in every file. Those with a length that is too low can lack the early ones.
-		early := int64(40)
-		if test.total < uint64(test.want) {
-			early = test.want - 100
-		}
+			// Each of these frames is there in every file. Those with a length that is too low can lack the early ones.
+			early := int64(40)
+			if test.total < uint64(test.want) {
+				early = test.want - 100
+			}
 
-		for _, at := range []int64{early, test.want - 5} {
-			requireAt(t, walker, made, at*size+3, name)
-		}
+			for _, at := range []int64{early, test.want - 5} {
+				requireAt(t, walker, made, at*size+3, "after Measure")
+			}
+		})
 	}
 }
 
@@ -114,17 +116,19 @@ func TestLenPastBlocks(t *testing.T) {
 
 	made, foreign := flactest.FixedRecording(198, 2, frames, size), flactest.FixedRecording(199, 2, 700, 64).Frames
 
+	// Each case has the frames of a file.
 	for name, audio := range map[string][][]byte{
 		"late foreign frames":  slices.Concat(made.Frames[:450], foreign[450:650], made.Frames[450:]),
 		"early foreign frames": slices.Concat(made.Frames[:210], foreign[210:690], made.Frames[210:]),
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, frames*size), slices.Concat(audio...)...)))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample, name)
+			walker := checkLength(t, append(flactest.FixedInfo(size, frames*size), slices.Concat(audio...)...), frames*size)
 
-		requireAt(t, walker, made, 209*size+3, name)
-		requireAt(t, walker, made, 598*size+3, name)
+			requireAt(t, walker, made, 209*size+3, "after Measure")
+			requireAt(t, walker, made, 598*size+3, "after Measure")
+		})
 	}
 }
 
@@ -143,10 +147,7 @@ func TestLenPastFragment(t *testing.T) {
 
 	file = slices.Concat(file[:bytes.Index(file, made[289][:100])], slices.Concat(foreign[523:640]...))
 
-	walker, err := openFile(t.Context(), bytes.NewReader(file))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(289*size), walker.Position.Limit.Sample)
+	checkLength(t, file, 289*size)
 }
 
 // TestLenPastCompared checks that the comparisons before a cut take nothing from those after it. Each of 70 foreign
@@ -168,10 +169,7 @@ func TestLenPastCompared(t *testing.T) {
 	audio = append(audio, flactest.FixedInfo(size, 0))
 	audio = append(audio, foreign[560:]...)
 
-	walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 600*size), slices.Concat(audio...)...)))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(560*size), walker.Position.Limit.Sample)
+	checkLength(t, append(flactest.FixedInfo(size, 600*size), slices.Concat(audio...)...), 560*size)
 }
 
 // TestLenPastPages checks that frames after the length in STREAMINFO belong to the stream when the pages of an Ogg file
@@ -183,6 +181,7 @@ func TestLenPastPages(t *testing.T) {
 
 	made, marker := flactest.FixedRecording(173, 2, 650, size).Frames, [][]byte{flactest.FixedInfo(size, 7)}
 
+	// The length is that of all 650 frames in each case.
 	for name, test := range map[string]struct {
 		audio [][]byte
 		// total is the number of frames by the length in STREAMINFO.
@@ -197,13 +196,14 @@ func TestLenPastPages(t *testing.T) {
 		"that, without a length": {slices.Concat(made[:620], marker, made[620:]), 0},
 		"no frame past it":       {made, 650},
 	} {
-		pages := flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(size, test.total*size), test.audio...)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(pages...)))
-		require.NoError(t, err, name)
+			pages := flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(size, test.total*size), test.audio...)
 
-		assert.Equal(t, int64(650*size), walker.Position.Limit.Sample, name)
-		assert.Equal(t, test.total == 650, walker.Position.Total > 0, name)
+			walker := checkLength(t, slices.Concat(pages...), 650*size)
+			assert.Equal(t, test.total == 650, walker.Position.Total > 0)
+		})
 	}
 }
 
@@ -226,6 +226,7 @@ func TestLenBrokenLink(t *testing.T) {
 	// Eleven whole frames and a part of the next one are left.
 	cut[1] = slices.Clip(slices.Concat(cut[1][:282], slices.Concat(made[:11]...), made[11][:100]))
 
+	// want is the length in frames.
 	for name, test := range map[string]struct {
 		pages [][]byte
 		// from and to are the indexes of the first damaged page and of the one after the last.
@@ -236,14 +237,15 @@ func TestLenBrokenLink(t *testing.T) {
 		"a first one inside":      {slices.Insert(whole, 2, stray), 2, 3, 300},
 		"cut before another file": {append(cut, flactest.FixedInfo(size, 0), slices.Concat(foreign[:60]...)), 0, 0, 12},
 	} {
-		for _, page := range test.pages[test.from:test.to] {
-			page[22] ^= 1
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(test.pages...)))
-		require.NoError(t, err, name)
+			for _, page := range test.pages[test.from:test.to] {
+				page[22] ^= 1
+			}
 
-		assert.Equal(t, test.want*size, walker.Position.Limit.Sample, name)
+			checkLength(t, slices.Concat(test.pages...), test.want*size)
+		})
 	}
 }
 
@@ -256,6 +258,7 @@ func TestPositionPast(t *testing.T) {
 
 	made, foreign := flactest.FixedRecording(196, 2, 600, size).Frames, flactest.FixedRecording(197, 2, 10, 48).Frames
 
+	// want is the position at the end in frames, and err is how the stream ends.
 	for name, test := range map[string]struct {
 		audio [][]byte
 		// total is the number of frames by the length in STREAMINFO.
@@ -267,11 +270,15 @@ func TestPositionPast(t *testing.T) {
 		"a right length":             {slices.Concat(made[:300], foreign, made[310:]), 600, 600, io.EOF},
 		"a copy and a damaged frame": {slices.Concat(made[:400], made[:400], [][]byte{flactest.Damaged(made[400])}), 900, 401, io.ErrUnexpectedEOF},
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, test.total*size), slices.Concat(test.audio...)...)))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		require.ErrorIs(t, play(walker).end, test.err, name)
-		assert.Equal(t, test.want*size, walker.Index(), name)
+			walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, test.total*size), slices.Concat(test.audio...)...)))
+			require.NoError(t, err)
+
+			require.ErrorIs(t, play(walker).end, test.err)
+			assert.Equal(t, test.want*size, walker.Index())
+		})
 	}
 }
 
@@ -284,13 +291,15 @@ func TestLenQuietStarts(t *testing.T) {
 
 	track := func(seed uint64, frames int) []byte { return quietStream(seed, maxCompared+2, frames, size).From(0) }
 
+	// Each case has what comes before the second stream and the third one.
 	for name, marker := range map[string][]byte{"marked": flactest.FixedInfo(size, 0), "unmarked": nil} {
-		file := slices.Concat(flactest.FixedInfo(size, 700*size), track(171, 400), marker, track(172, 800), marker, track(188, 850))
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		walker, err := openFile(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err, name)
+			file := slices.Concat(flactest.FixedInfo(size, 700*size), track(171, 400), marker, track(172, 800), marker, track(188, 850))
 
-		assert.Equal(t, int64(400*size), walker.Position.Limit.Sample, name)
+			checkLength(t, file, 400*size)
+		})
 	}
 }
 
@@ -312,6 +321,7 @@ func TestLenCutOnce(t *testing.T) {
 func TestSurveyContinues(t *testing.T) {
 	t.Parallel()
 
+	// ranges are the first number of each stretch and the one after its last.
 	for name, test := range map[string]struct {
 		origins []int
 		ranges  [][2]int64
@@ -336,10 +346,14 @@ func TestSurveyContinues(t *testing.T) {
 		"below its second stretch":  {[]int{0, 0, 1, 0}, [][2]int64{{0, 50}, {50, 70}, {0, 5}, {60, 65}}, 1, false},
 		"a gap right after it":      {[]int{0, 1, 0}, [][2]int64{{0, 50}, {0, 5}, {55, 60}}, 1, true},
 	} {
-		found := surveyOf(test.origins, test.ranges...)
-		found.origins[1].foreign, found.stretches[test.marked].marked = true, true
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, test.want, found.continues(1, []bool{true, false}), name)
+			found := surveyOf(test.origins, test.ranges...)
+			found.origins[1].foreign, found.stretches[test.marked].marked = true, true
+
+			assert.Equal(t, test.want, found.continues(1, []bool{true, false}))
+		})
 	}
 
 	found := surveyOf([]int{0, 1, 2, 1, 1}, [2]int64{0, 45}, [2]int64{47, 60}, [2]int64{0, 5}, [2]int64{30, 60}, [2]int64{65, 90})
@@ -352,6 +366,7 @@ func TestSurveyContinues(t *testing.T) {
 func TestSurveyOwns(t *testing.T) {
 	t.Parallel()
 
+	// ranges are the first number of each stretch and the one after its last.
 	for name, test := range map[string]struct {
 		ranges  [][2]int64
 		origins []int
@@ -367,9 +382,13 @@ func TestSurveyOwns(t *testing.T) {
 		"it jumps to higher ones":     {[][2]int64{{0, 50}, {90, 100}, {40, 50}, {120, 130}}, []int{0, 1, 0, 2}, false},
 		"it goes on after both jumps": {[][2]int64{{0, 50}, {90, 100}, {40, 50}, {90, 100}, {45, 55}}, []int{0, 1, 0, 1, 0}, false},
 	} {
-		found := surveyOf(test.origins, test.ranges...)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, test.want, found.owns(1), name)
+			found := surveyOf(test.origins, test.ranges...)
+
+			assert.Equal(t, test.want, found.owns(1))
+		})
 	}
 
 	// The second of two jumps is in the repeat too.

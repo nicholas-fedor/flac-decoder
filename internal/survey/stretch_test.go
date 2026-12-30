@@ -4,12 +4,10 @@
 package survey
 
 import (
-	"bytes"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
@@ -45,6 +43,8 @@ func TestVideo(t *testing.T) {
 		"only after the first page": burst(0),
 	}
 
+	// streams holds the frames of each stream. total is the length in STREAMINFO, and want is the one that Measure
+	// finds. Both count frames.
 	for name, test := range map[string]struct {
 		streams [][][]byte
 		total   uint64
@@ -69,12 +69,9 @@ func TestVideo(t *testing.T) {
 					}
 
 					// Each seek starts before the walker has looked at every header.
-					walker, err := openFile(t.Context(), bytes.NewReader(file))
-					require.NoError(t, err)
+					walker := checkLength(t, file, int64(test.want*partBlock))
 
-					require.Equal(t, int64(test.want*partBlock), walker.Position.Limit.Sample)
-
-					requireAt(t, walker, made, int64(number*partBlock), name)
+					requireAt(t, walker, made, int64(number*partBlock), "after Measure")
 				}
 			})
 		}
@@ -95,6 +92,7 @@ func TestVideoErrors(t *testing.T) {
 func TestStretchCount(t *testing.T) {
 	t.Parallel()
 
+	// step is what the numbers count before the second header is known, and want is what they count after that.
 	for name, test := range map[string]struct {
 		first, next frame.Header
 		step        timeline.Numbering
@@ -107,12 +105,16 @@ func TestStretchCount(t *testing.T) {
 		"nothing where one is missing": {numbered(5, 80, false), numbered(7, 80, false), 1, 1},
 		"nothing with marked ones":     {numbered(400, 80, true), numbered(480, 80, true), 80, 80},
 	} {
-		row := rowOf(0, test.step, test.first)
-		row.count(test.next)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, test.want, row.step, name)
-		assert.Equal(t, test.first.FirstSample(int(test.want)), row.first.Sample, name)
-		assert.Equal(t, row.first.Sample, row.last.Sample, name)
+			row := rowOf(0, test.step, test.first)
+			row.count(test.next)
+
+			assert.Equal(t, test.want, row.step)
+			assert.Equal(t, test.first.FirstSample(int(test.want)), row.first.Sample)
+			assert.Equal(t, row.first.Sample, row.last.Sample)
+		})
 	}
 
 	// The number of the next frame is a block above that of the first one here.
@@ -127,6 +129,7 @@ func TestStretchCount(t *testing.T) {
 func TestStretchGoesOn(t *testing.T) {
 	t.Parallel()
 
+	// next is the header that comes after the stretch.
 	for name, test := range map[string]struct {
 		row  stretch
 		next frame.Header
@@ -143,7 +146,11 @@ func TestStretchGoesOn(t *testing.T) {
 		"unmarked after marked":     {rowOf(0, 1, numbered(400, 80, true)), numbered(480, 80, false), false},
 		"marked after unmarked":     {rowOf(0, 80, numbered(400, 80, false)), numbered(480, 80, true), false},
 	} {
-		assert.Equal(t, test.want, test.row.goesOn(test.next), name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, test.want, test.row.goesOn(test.next))
+		})
 	}
 }
 
@@ -169,6 +176,7 @@ func TestStretchLeads(t *testing.T) {
 	single := rowOf(1100, 80, numbered(14, 80, false))
 	single.end.Stream -= 50
 
+	// lost is the number of bytes between the two stretches.
 	for name, test := range map[string]struct {
 		before stretch
 		next   stretch
@@ -197,7 +205,11 @@ func TestStretchLeads(t *testing.T) {
 		"shorter frames":              {whole, rowOf(1000, 80, numbered(10, 40, false), numbered(11, 40, false)), 0, false},
 		"a frame after a shorter one": {ended, rowOf(1000, 80, numbered(10, 80, false)), 0, false},
 	} {
-		assert.Equal(t, test.want, test.before.leads(&test.next, test.lost), name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, test.want, test.before.leads(&test.next, test.lost))
+		})
 	}
 }
 
@@ -208,6 +220,7 @@ func TestStretchShare(t *testing.T) {
 	// The numbers count samples, and each frame has 100 bytes.
 	row := rowOf(0, 1, numbered(1000, 118, true), numbered(1118, 130, true), numbered(1248, 152, true))
 
+	// from and to are the bounds of the samples, and want is the number of bytes.
 	for name, test := range map[string]struct{ from, to, want int64 }{
 		"all of them":      {0, 2000, 300},
 		"the first half":   {1000, 1200, 150},
@@ -215,6 +228,10 @@ func TestStretchShare(t *testing.T) {
 		"none":             {1400, 1500, 0},
 		"none before it":   {0, 1000, 0},
 	} {
-		assert.Equal(t, test.want, row.share(test.from, test.to), name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, test.want, row.share(test.from, test.to))
+		})
 	}
 }

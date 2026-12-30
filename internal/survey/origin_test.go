@@ -4,12 +4,11 @@
 package survey
 
 import (
-	"bytes"
+	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
@@ -48,6 +47,8 @@ func TestLenForeign(t *testing.T) {
 		counted = append(counted, flactest.Noise(178+number, 2, size, 16).Frame((900+number)*size))
 	}
 
+	// audio holds the frames of the stream with foreign ones among them, and after holds what follows it. want is the
+	// length in frames.
 	for name, test := range map[string]struct {
 		audio [][]byte
 		after [][]byte
@@ -103,19 +104,20 @@ func TestLenForeign(t *testing.T) {
 		"a repeat of the one before":  {slices.Concat(part(0, 300), foreign(900), part(310, 600)), part(299, 300), frames},
 		"a repeat of a lost frame":    {slices.Concat(part(0, 300), lost, part(310, 600)), part(305, 306), frames},
 	} {
-		for _, total := range []uint64{0, uint64(test.want) * size} {
-			info := flactest.FixedInfo(size, total)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			for format, file := range map[string][]byte{
-				"native": slices.Concat(info, slices.Concat(test.audio...)),
-				"ogg":    slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(info, test.audio...)...),
-			} {
-				walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(file, slices.Concat(test.after...))))
-				require.NoError(t, err, name)
+			for _, total := range []uint64{0, uint64(test.want) * size} {
+				info := flactest.FixedInfo(size, total)
 
-				assert.Equal(t, test.want*size, walker.Position.Limit.Sample, "%s, %s, total %d", name, format, total)
+				for format, file := range map[string][]byte{
+					"native": slices.Concat(info, slices.Concat(test.audio...)),
+					"ogg":    slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(info, test.audio...)...),
+				} {
+					checkLength(t, slices.Concat(file, slices.Concat(test.after...)), test.want*size, "%s, with a length of %d", format, total)
+				}
 			}
-		}
+		})
 	}
 }
 
@@ -128,6 +130,7 @@ func TestLenForeignClose(t *testing.T) {
 
 	made, third := flactest.FixedRecording(156, 2, frames, size), flactest.FixedRecording(157, 2, 910, size)
 
+	// from is the number of the first of ten foreign frames, and back is where the stream goes on after them.
 	for name, test := range map[string]struct {
 		from, back int
 		total      uint64
@@ -139,18 +142,19 @@ func TestLenForeignClose(t *testing.T) {
 		"higher before a repeat":         {from: 900, back: 40, total: frames * size, ogg: false},
 		"higher before a repeat, in ogg": {from: 900, back: 40, total: frames * size, ogg: true},
 	} {
-		info := flactest.FixedInfo(size, test.total)
-		audio := slices.Concat(made.Frames[:50], third.Frames[test.from:test.from+10], made.Frames[test.back:])
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		file := slices.Concat(info, slices.Concat(audio...))
-		if test.ogg {
-			file = slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(info, audio...)...)
-		}
+			info := flactest.FixedInfo(size, test.total)
+			audio := slices.Concat(made.Frames[:50], third.Frames[test.from:test.from+10], made.Frames[test.back:])
 
-		walker, err := openFile(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err, name)
+			file := slices.Concat(info, slices.Concat(audio...))
+			if test.ogg {
+				file = slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(info, audio...)...)
+			}
 
-		assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample, name)
+			checkLength(t, file, frames*size)
+		})
 	}
 }
 
@@ -166,14 +170,17 @@ func TestLenForeignBlocks(t *testing.T) {
 	for _, block := range []int{16, 40, 160, 400} {
 		foreign := flactest.FixedRecording(161, 2, 300, block)
 
+		// The foreign frames replace count frames of the stream, starting at the one with the number at. The first of
+		// them has the number from.
 		for _, place := range []struct{ at, from, count int }{{50, 20, 10}, {560, 20, 10}, {300, 200, 10}, {300, 250, 50}} {
-			audio := slices.Concat(flactest.FixedInfo(size, 0), made.Part(0, place.at), foreign.Part(place.from, place.from+place.count))
+			t.Run(fmt.Sprintf("blocks of %d, %+v", block, place), func(t *testing.T) {
+				t.Parallel()
 
-			walker, err := openFile(t.Context(), bytes.NewReader(append(audio, made.From(place.at+place.count)...)))
-			require.NoError(t, err)
-
-			length := walker.Position.Limit.Sample
-			assert.Equal(t, int64(frames*size), length, "blocks of %d, %+v", block, place)
+				checkLength(t, slices.Concat(
+					flactest.FixedInfo(size, 0), made.Part(0, place.at),
+					foreign.Part(place.from, place.from+place.count), made.From(place.at+place.count),
+				), frames*size)
+			})
 		}
 	}
 
@@ -184,11 +191,7 @@ func TestLenForeignBlocks(t *testing.T) {
 		made.Frames[301:302], foreign.Frames[304:314], made.Frames[302:],
 	)
 
-	walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 0), slices.Concat(audio...)...)))
-	require.NoError(t, err)
-
-	length := walker.Position.Limit.Sample
-	assert.Equal(t, int64(frames*size), length)
+	checkLength(t, append(flactest.FixedInfo(size, 0), slices.Concat(audio...)...), frames*size)
 }
 
 // TestLenRepeatJump checks that a repeat that goes over a jump in the numbers does not end the stream before that jump.
@@ -202,6 +205,7 @@ func TestLenRepeatJump(t *testing.T) {
 	// The blocks of this stream get longer although its numbers count frames.
 	longer := slices.Concat(made[:100], flactest.FixedRecording(195, 2, frames-1, 2*size).Frames[100:], made[frames-1:])
 
+	// Each case has the frames of a file.
 	for name, audio := range map[string][][]byte{
 		"a gap":              slices.Concat(made[:100], made[200:400], made[50:100], made[200:]),
 		"a gap, at the end":  slices.Concat(made[:100], made[200:], made[50:100], made[200:300]),
@@ -211,10 +215,11 @@ func TestLenRepeatJump(t *testing.T) {
 		"foreign and a gap":  slices.Concat(made[:50], longer[230:240], made[60:100], made[120:300], made[80:100], made[120:]),
 		"a gap, then no gap": slices.Concat(made[:100], made[200:400], made[50:]),
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 0), slices.Concat(audio...)...)))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample, name)
+			checkLength(t, append(flactest.FixedInfo(size, 0), slices.Concat(audio...)...), frames*size)
+		})
 	}
 }
 
@@ -224,6 +229,7 @@ func TestSurveyAssign(t *testing.T) {
 
 	found := surveyOf(nil, [2]int64{0, 50}, [2]int64{10, 30}, [2]int64{90, 95}, [2]int64{40, 50}, [2]int64{20, 25}, [2]int64{99, 100})
 
+	// The steps build on each other, so they run in order.
 	for at, test := range []struct{ index, top, since int }{{0, 0, 0}, {0, 0, 0}, {1, 2, 30}, {0, 3, 0}, {1, 2, 30}, {2, 5, 50}} {
 		if at > 0 {
 			found.assign(at, test.index)
@@ -242,6 +248,7 @@ func TestSurveyAssign(t *testing.T) {
 func TestSurveySource(t *testing.T) {
 	t.Parallel()
 
+	// ranges are the first number of each stretch and the one after its last. The last stretch has no origin yet.
 	for name, test := range map[string]struct {
 		ranges  [][2]int64
 		origins []int
@@ -258,12 +265,16 @@ func TestSurveySource(t *testing.T) {
 		"after both, the last one":         {[][2]int64{{0, 50}, {52, 59}, {60, 70}}, []int{0, 1}, 1, 1},
 		"after lower ones":                 {[][2]int64{{100, 150}, {10, 20}, {160, 170}}, []int{0, 1}, 0, 2},
 	} {
-		found := surveyOf(test.origins, test.ranges...)
-		count := len(test.origins)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, test.want, found.source(count, &found.stretches[count]), name)
+			found := surveyOf(test.origins, test.ranges...)
+			count := len(test.origins)
 
-		found.stretches[count-1].marked = true
-		assert.Equal(t, test.marked, found.source(count, &found.stretches[count]), "%s, after a marker", name)
+			assert.Equal(t, test.want, found.source(count, &found.stretches[count]))
+
+			found.stretches[count-1].marked = true
+			assert.Equal(t, test.marked, found.source(count, &found.stretches[count]), "after a marker")
+		})
 	}
 }

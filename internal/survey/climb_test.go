@@ -26,6 +26,7 @@ func TestLenFormatChange(t *testing.T) {
 
 	first := flactest.FixedRecording(25, 2, 600, size)
 
+	// Each case has the frames after the first stream.
 	for name, others := range map[string][]byte{
 		"to one with more frames":        flactest.FixedRecording(26, 1, 900, size).From(0),
 		"to one with fewer frames":       flactest.FixedRecording(27, 3, 300, size).From(0),
@@ -70,14 +71,16 @@ func TestLenManyDamaged(t *testing.T) {
 	audio := slices.Concat(made, lost, made[150:151])
 	info := flactest.FixedInfo(size, 0)
 
+	// Each case has the same frames in another container.
 	for name, file := range map[string][]byte{
 		"native": slices.Concat(info, slices.Concat(audio...)),
 		"ogg":    slices.Concat(flactest.OggStream{Segments: 40, Serial: flactest.FLACSerial}.Pages(info, audio...)...),
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample, name)
+			checkLength(t, file, frames*size)
+		})
 	}
 }
 
@@ -101,10 +104,7 @@ func TestLenFrameInside(t *testing.T) {
 
 	info := flactest.FixedInfo(size, 0)
 
-	walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(info, slices.Concat(made...), info, other)))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample)
+	checkLength(t, slices.Concat(info, slices.Concat(made...), info, other), frames*size)
 }
 
 // delayed returns an Ogg file without a length in STREAMINFO, in which a long run of a video lies between two pages of
@@ -140,6 +140,7 @@ func delayed(size, before, video int, streams ...[][]byte) []byte {
 func TestLenDelayed(t *testing.T) {
 	t.Parallel()
 
+	// Each case places the video in the file and tells which frames follow the stream.
 	for name, test := range map[string]struct {
 		// size is the number of samples in a frame, and frames the number of frames in the stream.
 		size, frames int
@@ -158,17 +159,18 @@ func TestLenDelayed(t *testing.T) {
 		"fewer for each byte than after":  {1000, 60, 0, 200, false, 2, 20},
 		"numbers that go up":              {80, 115, 205, 210, false, -1, 1},
 	} {
-		made := flactest.FixedRecording(301, 2, test.frames, test.size).Frames
-		streams := [][][]byte{slices.Concat(made, made[min(test.from, test.frames):min(test.to, test.frames)])}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		if !test.own {
-			streams = [][][]byte{made, flactest.FixedRecording(302, 2, test.to, test.size).Frames[test.from:]}
-		}
+			made := flactest.FixedRecording(301, 2, test.frames, test.size).Frames
+			streams := [][][]byte{slices.Concat(made, made[min(test.from, test.frames):min(test.to, test.frames)])}
 
-		walker, err := openFile(t.Context(), bytes.NewReader(delayed(test.size, test.before, test.video, streams...)))
-		require.NoError(t, err, name)
+			if !test.own {
+				streams = [][][]byte{made, flactest.FixedRecording(302, 2, test.to, test.size).Frames[test.from:]}
+			}
 
-		assert.Equal(t, int64(test.frames*test.size), walker.Position.Limit.Sample, name)
+			checkLength(t, delayed(test.size, test.before, test.video, streams...), int64(test.frames*test.size))
+		})
 	}
 }
 
@@ -194,7 +196,10 @@ func TestLenDelayedReads(t *testing.T) {
 		grown[number] = flactest.Silence(2, size).ConstantFrame(number)
 	}
 
-	shorter := func(_, page int) int {
+	video := func(length func(page int) int, streams ...[][]byte) []byte {
+		return flactest.OggVideo(flactest.FixedInfo(partBlock, 0), func(_, page int) int { return length(page) }, streams...)
+	}
+	shorter := func(page int) int {
 		if page > 200 {
 			return 0
 		}
@@ -202,16 +207,21 @@ func TestLenDelayedReads(t *testing.T) {
 		return 30_000
 	}
 
+	// Measure takes fewer reads than most says. Each file is large, so only its own subtest makes it.
 	for name, test := range map[string]struct {
-		file []byte
+		file func() []byte
 		most int
 	}{
-		"growing frames":   {flactest.OggVideo(flactest.FixedInfo(partBlock, 0), func(int, int) int { return 0 }, grown), 200},
-		"a shorter stream": {flactest.OggVideo(flactest.FixedInfo(partBlock, 0), func(int, int) int { return 10_000 }, loud, other), 500},
-		"a shorter video":  {flactest.OggVideo(flactest.FixedInfo(partBlock, 0), shorter, loud), 350},
-		"a long video":     {delayed(size, -3, 100, loud), 700},
+		"growing frames":   {func() []byte { return video(func(int) int { return 0 }, grown) }, 200},
+		"a shorter stream": {func() []byte { return video(func(int) int { return 10_000 }, loud, other) }, 500},
+		"a shorter video":  {func() []byte { return video(shorter, loud) }, 350},
+		"a long video":     {func() []byte { return delayed(size, -3, 100, loud) }, 700},
 	} {
-		assert.Less(t, readsOf(t, test.file, flactest.ReadSize), test.most, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Less(t, readsOf(t, test.file(), flactest.ReadSize), test.most)
+		})
 	}
 }
 
@@ -236,6 +246,7 @@ func TestFurther(t *testing.T) {
 
 	page := flactest.OggStream{Segments: 5, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(1013, 0), whole)
 
+	// want is the place where the first look goes on.
 	for name, test := range map[string]struct {
 		// paged reports whether the file is an Ogg one.
 		paged bool
@@ -256,19 +267,23 @@ func TestFurther(t *testing.T) {
 		"an Ogg search that ends":     {true, 100, 0, next + pages + 2, next + pages/2 + 1},
 		"near the end of that search": {true, 100, 0, next + pages, next},
 	} {
-		file := whole
-		if test.paged {
-			file = slices.Concat(page...)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		walker, err := openStream(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err, name)
+			file := whole
+			if test.paged {
+				file = slices.Concat(page...)
+			}
 
-		walker.Position.Total, walker.Position.Limit.Sample = test.total*partBlock, all*partBlock
+			walker, err := openStream(t.Context(), bytes.NewReader(file))
+			require.NoError(t, err)
 
-		at := timeline.Frame{Offset: low, Sample: test.frame * partBlock, Header: numbered(test.frame, partBlock, false)}
+			walker.Position.Total, walker.Position.Limit.Sample = test.total*partBlock, all*partBlock
 
-		assert.Equal(t, test.want, explorer{walk: walker}.further(at, next, span{last: last, high: test.high}), name)
+			at := timeline.Frame{Offset: low, Sample: test.frame * partBlock, Header: numbered(test.frame, partBlock, false)}
+
+			assert.Equal(t, test.want, explorer{walk: walker}.further(at, next, span{last: last, high: test.high}))
+		})
 	}
 }
 
@@ -307,21 +322,26 @@ func TestLenFalseHeaders(t *testing.T) {
 	// The last false frame needs these bytes. Each of them can be the type of a channel too.
 	rest := bytes.Repeat([]byte{flactest.Verbatim << 1}, 1_200_000)
 
+	// Each case has the frames of a file, some with a false header before them.
 	for name, audio := range map[string][][]byte{
 		"at the ends":        hidden,
 		"where they go down": slices.Concat(made[:frames], hidden[frames:], made),
 	} {
-		file := slices.Concat(flactest.FixedInfo(size, 0), slices.Concat(audio...), rest)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		// The look and the searches after it can each reach the limit once. The rest is for the work that has none.
-		most := 4 * int64(4*len(file)+16<<20)
+			file := slices.Concat(flactest.FixedInfo(size, 0), slices.Concat(audio...), rest)
 
-		for _, claimed := range []int64{int64(len(file)), 1 << 40} {
-			walker, err := openFile(t.Context(), io.NewSectionReader(bytes.NewReader(file), 0, claimed))
-			require.NoError(t, err)
+			// The look and the searches after it can each reach the limit once. The rest is for the work that has none.
+			most := 4 * int64(4*len(file)+16<<20)
 
-			assert.Less(t, walker.Source.Work.Done, most, "%s, with a size of %d", name, claimed)
-		}
+			for _, claimed := range []int64{int64(len(file)), 1 << 40} {
+				walker, err := openFile(t.Context(), io.NewSectionReader(bytes.NewReader(file), 0, claimed))
+				require.NoError(t, err)
+
+				assert.Less(t, walker.Source.Work.Done, most, "with a size of %d", claimed)
+			}
+		})
 	}
 }
 
@@ -346,10 +366,15 @@ func TestLenLooseBytes(t *testing.T) {
 
 	info := flactest.VariableInfo(44100, 1, 16)
 
+	// Each case has the same frames in another container.
 	for name, file := range map[string][]byte{
 		"native": slices.Concat(info, slices.Concat(loose...)),
 		"ogg":    slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(info, loose...)...),
 	} {
-		assert.Less(t, readsOf(t, file, flactest.ReadSize), 100, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Less(t, readsOf(t, file, flactest.ReadSize), 100)
+		})
 	}
 }
