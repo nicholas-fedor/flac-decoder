@@ -164,7 +164,7 @@ func (r *Reader) Metadata() (Part, error) {
 		r.loose = loose
 
 		if !next.begins() {
-			return r.give(part), nil
+			return r.givePage(next, part), nil
 		}
 
 		r.hold(next, part)
@@ -238,7 +238,7 @@ func (r *Reader) Next(until int64) (Part, error) {
 		r.loose = next.stray
 
 		if !next.begins() {
-			return r.give(part), nil
+			return r.givePage(next, part), nil
 		}
 
 		r.hold(next, part)

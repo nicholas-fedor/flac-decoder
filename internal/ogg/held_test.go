@@ -267,27 +267,28 @@ func TestReaderSkipped(t *testing.T) {
 			move(t, reader, source, 0)
 			assert.False(t, reader.Skipped())
 
-			reader = startReader(bytes.NewReader(slices.Concat(
-				tt.file, flactest.OggPacket(flacSerial, flagFirst, first), flactest.OggPacket(flacSerial, 0, audio),
-			)))
+			// Only the first one of these pages is held until the reader knows whether its stream goes on.
+			for _, later := range []string{first, mapping + "\x00\x00\x00" + marker + "\x80nfo", marker + "info"} {
+				reader = startReader(bytes.NewReader(slices.Concat(
+					tt.file, flactest.OggPacket(flacSerial, flagFirst, later), flactest.OggPacket(flacSerial, 0, audio),
+				)))
 
-			for range 3 {
-				_, err := reader.Metadata()
-				if err != nil {
-					require.Equal(t, io.EOF, err)
+				collect(t, tt.file, reader.Metadata)
+
+				parts := make([]string, 0, 4)
+
+				for part, err := reader.all(); err == nil; part, err = reader.all() {
+					// The audio of the second stream says nothing of a later one.
+					if len(parts) == 0 && tt.want {
+						assert.True(t, reader.Skipped())
+					}
+
+					parts = append(parts, string(part.Data))
 				}
+
+				assert.Equal(t, []string{strings.TrimPrefix(later, first[:mappingSize]), audio}, parts[len(parts)-2:])
+				assert.False(t, reader.Skipped())
 			}
-
-			var last string
-
-			var lastSb282 strings.Builder
-			for part, err := reader.all(); err == nil; part, err = reader.all() {
-				lastSb282.Write(part.Data)
-			}
-			last += lastSb282.String()
-
-			assert.Equal(t, first[mappingSize:]+audio, last[len(last)-len(first[mappingSize:]+audio):])
-			assert.False(t, reader.Skipped())
 		})
 	}
 }

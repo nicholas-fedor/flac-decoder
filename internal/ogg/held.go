@@ -50,6 +50,24 @@ func (r *Reader) giveMetadata() (Part, error) {
 	return r.giveHeld(), nil
 }
 
+// givePage notes that the reader gives the part in a page that it does not hold.
+//
+// The page can start another stream, whose metadata ends in it or can end there. The reader has gone past none of that.
+//
+// Parameters:
+//   - next: the page, or bytes outside the pages.
+//   - part: the part.
+//
+// Returns:
+//   - Part: the same one.
+func (r *Reader) givePage(next page, part Part) Part {
+	if next.intact && next.heads() {
+		r.skipped = false
+	}
+
+	return r.give(part)
+}
+
 // giveStart returns the held page for a caller that does not know which bytes the reader has left out.
 //
 // When the start of another stream has taken the place of the page, its STREAMINFO gets the flag for the last metadata
