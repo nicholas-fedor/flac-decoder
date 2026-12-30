@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Tests
 
+- Run table cases as parallel subtests by @nicholas-fedor in [#46](https://github.com/nicholas-fedor/flac-decoder/pull/46)
 - Compare seeks strictly only where each sample has one place by @nicholas-fedor in [#14](https://github.com/nicholas-fedor/flac-decoder/pull/14)
 
 ## [0.1.0] - 2026-12-27
