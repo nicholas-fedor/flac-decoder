@@ -29,6 +29,7 @@ func TestFields(t *testing.T) {
 func TestFieldsMalformed(t *testing.T) {
 	t.Parallel()
 
+	// Each case reads a field that takes more than three bytes.
 	for name, read := range map[string]func(*fields){
 		"bytes":         func(data *fields) { assert.Nil(t, data.bytes(4)) },
 		"largest size":  func(data *fields) { assert.Nil(t, data.bytes(1<<32-1)) },
@@ -36,12 +37,16 @@ func TestFieldsMalformed(t *testing.T) {
 		"little endian": func(data *fields) { assert.Zero(t, data.littleUint32()) },
 		"samples":       func(data *fields) { assert.Zero(t, data.samples()) },
 	} {
-		data := fields{rest: []byte{1, 2, 3}}
-		read(&data)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.True(t, data.malformed, name)
-		assert.Zero(t, data.uint8(), name)
-		assert.Nil(t, data.bytes(1), name)
+			data := fields{rest: []byte{1, 2, 3}}
+			read(&data)
+
+			assert.True(t, data.malformed)
+			assert.Zero(t, data.uint8())
+			assert.Nil(t, data.bytes(1))
+		})
 	}
 }
 

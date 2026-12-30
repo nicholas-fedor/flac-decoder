@@ -163,6 +163,7 @@ func TestPassForeignLimit(t *testing.T) {
 		frames = append(frames, long.Frame(number))
 	}
 
+	// part lies between the two halves of the stream.
 	for name, part := range map[string][]byte{
 		"foreign frames": slices.Concat(frames...),
 		"no frame":       slices.Concat(flactest.Noise(100, 1, size, 16).Frame(3), make([]byte, 40<<20)),

@@ -159,6 +159,7 @@ func TestAlign(t *testing.T) {
 func TestShort(t *testing.T) {
 	t.Parallel()
 
+	// read asks for more bits than data holds.
 	tests := []struct {
 		name string
 		data []byte

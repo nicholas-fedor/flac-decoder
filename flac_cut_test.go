@@ -153,3 +153,23 @@ func TestCutOggEmpty(t *testing.T) {
 	_, err = decoder.Read(make([]int32, 2))
 	assert.Equal(t, io.EOF, err)
 }
+
+// TestRepeatCut checks a stream that repeats frames and is cut in its last one. Only Open can tell that no other stream
+// has started, so that the silence for that frame completes the length in STREAMINFO.
+func TestRepeatCut(t *testing.T) {
+	t.Parallel()
+
+	const size = 80
+
+	made := flactest.FixedRecording(29, 2, 6, size)
+	data := slices.Concat(flactest.FixedInfo(size, 6*size), made.Part(0, 4), made.Part(2, 5), made.Frames[5][:100])
+
+	opened := openBoth(t, data)
+
+	for decoder, want := range map[*flac.Decoder]error{opened[0]: io.EOF, opened[1]: io.ErrUnexpectedEOF} {
+		_, err := flactest.ReadAll(decoder.Read, 1000)
+		assert.Equal(t, want, err)
+		assert.EqualValues(t, 6*size, decoder.Position())
+		assert.EqualValues(t, size, decoder.Stats().Silenced)
+	}
+}

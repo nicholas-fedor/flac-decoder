@@ -20,6 +20,7 @@ func TestEnding(t *testing.T) {
 
 	video, song := at(300, 2, flagFirst, "other"), at(400, 1, flagFirst, first)
 
+	// pages holds the pages after the first link.
 	for name, tt := range map[string]struct {
 		pages []page
 		// given is the number of pages after which the stream ends. A reader that comes again can know that sooner.
@@ -44,26 +45,30 @@ func TestEnding(t *testing.T) {
 			[]page{song, at(500, 1, flagLast, audio), at(600, 1, 0, audio)}, 2,
 		},
 	} {
-		met := new(links)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.True(t, takes(t, met, at(0, 1, flagFirst, first)))
-		assert.False(t, takes(t, met, at(100, 2, flagFirst, "other")))
-		assert.True(t, takes(t, met, at(200, 1, 0, audio)))
+			met := new(links)
 
-		confine(met, 0)
+			assert.True(t, takes(t, met, at(0, 1, flagFirst, first)))
+			assert.False(t, takes(t, met, at(100, 2, flagFirst, "other")))
+			assert.True(t, takes(t, met, at(200, 1, 0, audio)))
 
-		for round := range 2 {
-			for index, next := range tt.pages {
-				ours, err := met.meet(next)
-				assert.Equal(t, index < tt.given && (next.serial == 1 || !next.intact), ours, "%s, page %d", name, index)
+			confine(met, 0)
 
-				if round == 0 || tt.given == len(tt.pages) {
-					assert.Equal(t, index >= tt.given, err != nil, "%s, page %d", name, index)
+			for round := range 2 {
+				for index, next := range tt.pages {
+					ours, err := met.meet(next)
+					assert.Equal(t, index < tt.given && (next.serial == 1 || !next.intact), ours, "page %d", index)
+
+					if round == 0 || tt.given == len(tt.pages) {
+						assert.Equal(t, index >= tt.given, err != nil, "page %d", index)
+					}
 				}
-			}
 
-			met.move(0)
-		}
+				met.move(0)
+			}
+		})
 	}
 }
 
@@ -102,35 +107,40 @@ func TestEndingMoves(t *testing.T) {
 
 	again := at(600, 1, flagFirst, first)
 
+	// between holds the pages after the first link, which end the stream.
 	for name, between := range map[string][]page{
 		"another FLAC stream":   {at(300, 3, flagFirst, first), at(400, 3, 0, audio)},
 		"a new video":           {at(300, 9, flagFirst, "other"), at(400, 9, 0, "more")},
 		"the end of the stream": {at(300, 1, flagFirst, first), at(400, 1, 0, audio), at(500, 1, flagLast, audio)},
 	} {
-		met := new(links)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		for _, next := range []page{at(0, 1, flagFirst, first), at(100, 2, flagFirst, "other"), at(200, 1, 0, audio)} {
-			takes(t, met, next)
-		}
+			met := new(links)
 
-		confine(met, 0)
-
-		var ended error
-
-		for _, next := range append(between, again) {
-			if ended == nil {
-				_, ended = met.meet(next)
+			for _, next := range []page{at(0, 1, flagFirst, first), at(100, 2, flagFirst, "other"), at(200, 1, 0, audio)} {
+				takes(t, met, next)
 			}
-		}
 
-		assert.Equal(t, io.EOF, ended, name)
+			confine(met, 0)
 
-		met.move(200)
-		assert.True(t, takes(t, met, at(200, 1, 0, audio)))
-		met.move(700)
+			var ended error
 
-		_, ended = met.meet(at(700, 1, 0, audio))
-		assert.Equal(t, io.EOF, ended, name)
+			for _, next := range append(between, again) {
+				if ended == nil {
+					_, ended = met.meet(next)
+				}
+			}
+
+			assert.Equal(t, io.EOF, ended)
+
+			met.move(200)
+			assert.True(t, takes(t, met, at(200, 1, 0, audio)))
+			met.move(700)
+
+			_, ended = met.meet(at(700, 1, 0, audio))
+			assert.Equal(t, io.EOF, ended)
+		})
 	}
 }
 
@@ -141,6 +151,8 @@ func TestEndingStart(t *testing.T) {
 
 	song, video, fresh := at(300, 1, flagFirst, first), at(300, 2, flagFirst, "other"), at(400, 9, flagFirst, "other")
 
+	// pages holds the pages after the first link, and last is a page of the FLAC stream after them. moved reports
+	// whether the reader has met the later pages before and moved back.
 	for name, tt := range map[string]struct {
 		pages []page
 		last  page
@@ -149,26 +161,30 @@ func TestEndingStart(t *testing.T) {
 		"the first page lost again": {[]page{video}, at(400, 1, 0, "tags"), false},
 		"a move to a new video":     {[]page{song, fresh, at(500, 9, 0, "more")}, at(600, 1, 0, audio), true},
 	} {
-		met := new(links)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		for _, next := range []page{at(0, 2, flagFirst, "other"), damaged(at(100, 1, flagFirst, first)), at(200, 1, 0, audio)} {
-			takes(t, met, next)
-		}
+			met := new(links)
 
-		confine(met, 0)
+			for _, next := range []page{at(0, 2, flagFirst, "other"), damaged(at(100, 1, flagFirst, first)), at(200, 1, 0, audio)} {
+				takes(t, met, next)
+			}
 
-		if tt.moved {
-			met.move(410)
-			takes(t, met, fresh)
-			takes(t, met, tt.pages[2])
-			met.move(210)
-		}
+			confine(met, 0)
 
-		for _, next := range tt.pages {
-			takes(t, met, next)
-		}
+			if tt.moved {
+				met.move(410)
+				takes(t, met, fresh)
+				takes(t, met, tt.pages[2])
+				met.move(210)
+			}
 
-		assert.True(t, takes(t, met, tt.last), name)
+			for _, next := range tt.pages {
+				takes(t, met, next)
+			}
+
+			assert.True(t, takes(t, met, tt.last))
+		})
 	}
 }
 
@@ -284,6 +300,8 @@ func TestEndingRemember(t *testing.T) {
 
 	settled, open := &link{proven: true}, new(link)
 
+	// The search goes from start to next within a link, or to the end of the file when next is empty. want reports
+	// whether it shows that nothing more comes.
 	for name, tt := range map[string]struct {
 		last   *link
 		within *link
@@ -299,12 +317,16 @@ func TestEndingRemember(t *testing.T) {
 		"no link":                    {settled, nil, 300, page{}, false},
 		"unknown FLAC stream":        {settled, open, 300, page{}, false},
 	} {
-		met := ending{last: tt.last, bound: 500}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		met.remember(tt.start, tt.within, tt.next)
-		assert.Equal(t, tt.want, met.empty(tt.start, tt.within), name)
-		assert.False(t, met.empty(tt.start-1, tt.within), name)
-		assert.False(t, met.empty(tt.start, open), name)
+			met := ending{last: tt.last, bound: 500}
+
+			met.remember(tt.start, tt.within, tt.next)
+			assert.Equal(t, tt.want, met.empty(tt.start, tt.within))
+			assert.False(t, met.empty(tt.start-1, tt.within))
+			assert.False(t, met.empty(tt.start, open))
+		})
 	}
 }
 

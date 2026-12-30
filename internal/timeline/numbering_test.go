@@ -16,6 +16,7 @@ import (
 func TestAccounts(t *testing.T) {
 	t.Parallel()
 
+	// missing is the number of samples in the gap, and lost is the number of bytes in it.
 	for name, test := range map[string]struct {
 		step          Numbering
 		missing, lost int64
@@ -28,7 +29,11 @@ func TestAccounts(t *testing.T) {
 		"two of 160 samples":   {1, 320, 49, false},
 		"one of 160 samples":   {1, 160, 0, true},
 	} {
-		assert.Equal(t, test.want, test.step.Accounts(numbered(5, 160, false), test.missing, test.lost, 100), name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, test.want, test.step.Accounts(numbered(5, 160, false), test.missing, test.lost, 100))
+		})
 	}
 }
 
@@ -37,6 +42,7 @@ func TestAccounts(t *testing.T) {
 func TestBound(t *testing.T) {
 	t.Parallel()
 
+	// want is the sample after the last one that the block has.
 	for name, tt := range map[string]struct {
 		step     Numbering
 		size     int
@@ -49,7 +55,11 @@ func TestBound(t *testing.T) {
 		"unmarked sample numbers":     {1, 160, false, 165},
 		"marked sample numbers":       {80, 160, true, 165},
 	} {
-		assert.Equal(t, tt.want, tt.step.Bound(numbered(5, tt.size, tt.variable)), name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, tt.step.Bound(numbered(5, tt.size, tt.variable)))
+		})
 	}
 }
 
@@ -83,6 +93,7 @@ func TestCountsFrames(t *testing.T) {
 func TestRestarts(t *testing.T) {
 	t.Parallel()
 
+	// Each number counts 80 samples, so frame 5 starts at sample 400.
 	for name, test := range map[string]struct {
 		before, header frame.Header
 		want           bool
@@ -93,7 +104,11 @@ func TestRestarts(t *testing.T) {
 		"a sample after a frame":   {numbered(5, 80, false), numbered(401, 80, true), false},
 		"the sample of that frame": {numbered(5, 80, false), numbered(400, 80, true), true},
 	} {
-		assert.Equal(t, test.want, Numbering(80).Restarts(test.before, test.header), name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, test.want, Numbering(80).Restarts(test.before, test.header))
+		})
 	}
 }
 
@@ -101,6 +116,7 @@ func TestRestarts(t *testing.T) {
 func TestRevised(t *testing.T) {
 	t.Parallel()
 
+	// step is what the numbers count before the second header is known, and want is what they count after that.
 	for name, test := range map[string]struct {
 		before, header frame.Header
 		step, want     Numbering
@@ -112,6 +128,10 @@ func TestRevised(t *testing.T) {
 		"nothing where one is missing": {numbered(5, 80, false), numbered(7, 80, false), 1, 1},
 		"nothing with a marked one":    {numbered(400, 80, false), numbered(480, 80, true), 80, 80},
 	} {
-		assert.Equal(t, test.want, test.step.Revised(test.before, test.header), name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, test.want, test.step.Revised(test.before, test.header))
+		})
 	}
 }

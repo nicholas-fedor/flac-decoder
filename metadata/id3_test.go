@@ -15,6 +15,7 @@ import (
 func TestID3Rest(t *testing.T) {
 	t.Parallel()
 
+	// want is the number of bytes after the header of the tag, and ok reports whether that header is valid.
 	tests := []struct {
 		name string
 		head []byte

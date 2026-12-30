@@ -16,6 +16,7 @@ import (
 func BenchmarkDecode(b *testing.B) {
 	const size = 4096
 
+	// kind is the type of the subframe.
 	tests := []struct {
 		name string
 		kind int

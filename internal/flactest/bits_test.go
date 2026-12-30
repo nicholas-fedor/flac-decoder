@@ -13,6 +13,7 @@ import (
 func TestBits(t *testing.T) {
 	t.Parallel()
 
+	// want holds the bytes that write leads to.
 	tests := []struct {
 		name  string
 		write func(out *Bits)

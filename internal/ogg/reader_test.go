@@ -163,6 +163,8 @@ func TestReaderJoins(t *testing.T) {
 	assert.False(t, reader.Joins(4, 5))
 	collect(t, made.data, reader.all)
 
+	// The checks share the reader and come before its next move, so they are no subtests. want reports whether both
+	// bytes are in one link.
 	for _, tt := range []struct {
 		before int64
 		after  int64
@@ -256,23 +258,6 @@ func TestReaderAgain(t *testing.T) {
 	}
 }
 
-// TestReaderCut cuts a file after each of its first bytes. Every byte of the FLAC stream that is left is given.
-func TestReaderCut(t *testing.T) {
-	t.Parallel()
-
-	made := linkFile()
-
-	for size := range int(made.starts[len(made.starts)-2]) {
-		data := made.data[:size]
-
-		got := collect(t, data, startReader(bytes.NewReader(data)).all)
-		want, _ := slices.BinarySearch(made.given, int64(size))
-
-		require.GreaterOrEqual(t, len(got), want, "cut to %d bytes", size)
-		assert.True(t, slices.Equal(made.given[:want], got[:want]), "cut to %d bytes", size)
-	}
-}
-
 // TestReaderErrors checks that a reader goes on after each error of its source without losing a byte.
 func TestReaderErrors(t *testing.T) {
 	t.Parallel()
@@ -303,6 +288,7 @@ func TestReaderMetadata(t *testing.T) {
 	unnamed := []byte(flac)
 	unnamed[headerSize+2] ^= 1
 
+	// want is the metadata, and rest is what the reader gives after it.
 	tests := []struct {
 		name string
 		file []string

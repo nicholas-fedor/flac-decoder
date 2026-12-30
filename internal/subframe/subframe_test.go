@@ -143,6 +143,7 @@ func TestRandomSubframes(t *testing.T) {
 func TestMalformed(t *testing.T) {
 	t.Parallel()
 
+	// want is nil for the closest valid values.
 	tests := []struct {
 		name string
 		// kind is the reserved bit and the type.

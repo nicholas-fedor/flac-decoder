@@ -119,26 +119,31 @@ func TestStreamInfo(t *testing.T) {
 				head, pages = nil, pages[1:]
 			}
 
+			// Each case has the same two streams in another container.
 			for name, data := range map[string][]byte{
 				"native": slices.Concat(head, made.From(0), next, second.From(0)),
 				"ogg":    slices.Concat(slices.Concat(pages, ogg.Pages(next, second.Frames...))...),
 			} {
-				opened, err := flac.Open(t.Context(), bytes.NewReader(data))
-				require.NoError(t, err, name)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
 
-				streamed, err := flac.OpenStream(t.Context(), iotest.OneByteReader(bytes.NewReader(data)))
-				require.NoError(t, err, name)
+					opened, err := flac.Open(t.Context(), bytes.NewReader(data))
+					require.NoError(t, err)
 
-				for _, decoder := range []*flac.Decoder{opened, streamed} {
-					samples, err := flactest.ReadAll(decoder.Read, 1000)
-					require.Equal(t, io.EOF, err, name)
-					assert.Len(t, samples, 2*frames*size, name)
-					assert.Equal(t, 1, decoder.Info().Channels, name)
+					streamed, err := flac.OpenStream(t.Context(), iotest.OneByteReader(bytes.NewReader(data)))
+					require.NoError(t, err)
 
-					got, has := decoder.StreamInfo()
-					assert.Equal(t, tt.want.Channels > 0, has, name)
-					assert.Equal(t, tt.want, got, name)
-				}
+					for _, decoder := range []*flac.Decoder{opened, streamed} {
+						samples, err := flactest.ReadAll(decoder.Read, 1000)
+						require.Equal(t, io.EOF, err)
+						assert.Len(t, samples, 2*frames*size)
+						assert.Equal(t, 1, decoder.Info().Channels)
+
+						got, has := decoder.StreamInfo()
+						assert.Equal(t, tt.want.Channels > 0, has)
+						assert.Equal(t, tt.want, got)
+					}
+				})
 			}
 		})
 	}
@@ -160,6 +165,7 @@ func TestLaterMetadata(t *testing.T) {
 
 	pages := flactest.OggStream{Segments: 3, Serial: flactest.FLACSerial}
 
+	// Each case has the same two streams in another container.
 	for name, data := range map[string][]byte{
 		"native": slices.Concat(heads[0], first.From(0), heads[1], second.From(0)),
 		"ogg":    slices.Concat(append(pages.Pages(heads[0], first.Frames...), pages.Pages(heads[1], second.Frames...)...)...),
@@ -192,6 +198,7 @@ func TestLaterMetadata(t *testing.T) {
 func TestFormatChanges(t *testing.T) {
 	t.Parallel()
 
+	// Each case has the files in the order in which they play.
 	for name, files := range map[string][]string{
 		"native": {"stereo-16.flac", "mono-8.flac", "stereo-24.flac", "surround-16.flac"},
 		"ogg":    {"stereo-16-flac.oga", "surround-16.flac"},
@@ -371,29 +378,5 @@ func TestFixtureDamagedEnd(t *testing.T) {
 			assert.Equal(t, want, err, "byte %d from sample %d", at, target)
 			assert.True(t, slices.Equal(samples[target:], rest), "byte %d from sample %d", at, target)
 		}
-	}
-}
-
-// TestRepeatCut checks a stream that repeats frames and is cut in its last one. Only Open can tell that no other stream
-// has started, so that the silence for that frame completes the length in STREAMINFO.
-func TestRepeatCut(t *testing.T) {
-	t.Parallel()
-
-	const size = 80
-
-	made := flactest.FixedRecording(29, 2, 6, size)
-	data := slices.Concat(flactest.FixedInfo(size, 6*size), made.Part(0, 4), made.Part(2, 5), made.Frames[5][:100])
-
-	streamed, err := flac.OpenStream(t.Context(), bytes.NewReader(data))
-	require.NoError(t, err)
-
-	opened, err := flac.Open(t.Context(), bytes.NewReader(data))
-	require.NoError(t, err)
-
-	for decoder, want := range map[*flac.Decoder]error{streamed: io.ErrUnexpectedEOF, opened: io.EOF} {
-		_, err = flactest.ReadAll(decoder.Read, 1000)
-		assert.Equal(t, want, err)
-		assert.EqualValues(t, 6*size, decoder.Position())
-		assert.EqualValues(t, size, decoder.Stats().Silenced)
 	}
 }

@@ -16,6 +16,7 @@ import (
 func TestParseStreamInfo(t *testing.T) {
 	t.Parallel()
 
+	// info holds the stored values. Those for the channels and the bit depth are one less than what they stand for.
 	tests := []struct {
 		name string
 		info flactest.StreamInfo

@@ -4,6 +4,7 @@
 package frame
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,6 +31,7 @@ var (
 func TestParse(t *testing.T) {
 	t.Parallel()
 
+	// head is what the header holds, and want is what Parse gives for it.
 	tests := []struct {
 		name string
 		head flactest.Header
@@ -90,6 +92,8 @@ func TestParse(t *testing.T) {
 func TestParseBlockSize(t *testing.T) {
 	t.Parallel()
 
+	// bits is the code in the header, and stored holds the bytes of a stored size. want is 0 when the size is not
+	// valid.
 	tests := []struct {
 		bits   byte
 		stored []byte
@@ -117,14 +121,18 @@ func TestParseBlockSize(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		head, err := Parse(flactest.Header{BlockSize: tt.bits, Stored: tt.stored, SampleRate: 1}.Bytes())
-		assert.Equal(t, tt.want, head.BlockSize, "bits %d", tt.bits)
+		t.Run(fmt.Sprintf("bits %d, stored % x", tt.bits, tt.stored), func(t *testing.T) {
+			t.Parallel()
 
-		if tt.want == 0 {
-			assert.ErrorIs(t, err, ErrNoHeader, "bits %d", tt.bits)
-		} else {
-			assert.NoError(t, err, "bits %d", tt.bits)
-		}
+			head, err := Parse(flactest.Header{BlockSize: tt.bits, Stored: tt.stored, SampleRate: 1}.Bytes())
+			assert.Equal(t, tt.want, head.BlockSize)
+
+			if tt.want == 0 {
+				assert.ErrorIs(t, err, ErrNoHeader)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
 	}
 }
 
@@ -133,6 +141,8 @@ func TestParseBlockSize(t *testing.T) {
 func TestParseSampleRate(t *testing.T) {
 	t.Parallel()
 
+	// bits is the code in the header, and stored holds the bytes of a stored rate. want is 0 when the header gives
+	// none.
 	tests := []struct {
 		bits   byte
 		stored []byte
@@ -158,13 +168,17 @@ func TestParseSampleRate(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		head, err := Parse(flactest.Header{
-			BlockSize: flactest.BlockSize8, SampleRate: tt.bits, Stored: append([]byte{99}, tt.stored...),
-		}.Bytes())
+		t.Run(fmt.Sprintf("bits %d, stored % x", tt.bits, tt.stored), func(t *testing.T) {
+			t.Parallel()
 
-		require.NoError(t, err, "bits %d", tt.bits)
-		assert.Equal(t, tt.want, head.SampleRate, "bits %d", tt.bits)
-		assert.Equal(t, 100, head.BlockSize, "bits %d", tt.bits)
+			head, err := Parse(flactest.Header{
+				BlockSize: flactest.BlockSize8, SampleRate: tt.bits, Stored: append([]byte{99}, tt.stored...),
+			}.Bytes())
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, head.SampleRate)
+			assert.Equal(t, 100, head.BlockSize)
+		})
 	}
 }
 
@@ -212,6 +226,7 @@ func TestParseInvalid(t *testing.T) {
 	wrongCRC := cdHead.Bytes()
 	wrongCRC[len(wrongCRC)-1] ^= 1
 
+	// The headers with a reserved or forbidden value have a valid CRC-8, so only that value makes them fail.
 	tests := []struct {
 		name string
 		head []byte

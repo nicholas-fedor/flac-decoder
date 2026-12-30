@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/frame"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
@@ -33,6 +32,8 @@ func TestPosition(t *testing.T) {
 		missing, next int64
 	}
 
+	// smallest and largest are the block sizes in STREAMINFO. start is the sample that the stream starts at, or Unknown
+	// when it is joined midway.
 	tests := []struct {
 		name     string
 		variable bool
@@ -139,122 +140,6 @@ func TestChange(t *testing.T) {
 	}
 }
 
-// TestGap checks how many samples a frame lacks before it, also while what the numbers count is a guess.
-func TestGap(t *testing.T) {
-	t.Parallel()
-
-	// Each case has the guess, whether it is settled, the number of the frame after frame 0 and the gap.
-	for name, tt := range map[string]struct {
-		step    Numbering
-		settled bool
-		number  int64
-		want    int64
-	}{
-		"the next frame":        {20, true, 1, 0},
-		"two frames gone":       {20, true, 3, 40},
-		"the number goes back":  {20, true, 0, -20},
-		"a wrong guess":         {1, false, 1, 0},
-		"a guess, a low number": {1, false, 3, -17},
-		"a guess, going back":   {1, false, 0, -20},
-		"sample numbers":        {1, true, 20, 0},
-		"a guess of the frames": {20, false, 20, 0},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			stands := Position{Last: numbered(0, 20, false), Next: 20, Step: tt.step, Settled: tt.settled}
-			before := stands
-
-			assert.Equal(t, tt.want, stands.Gap(numbered(tt.number, 20, false)))
-			assert.Equal(t, before, stands)
-		})
-	}
-}
-
-// TestPassBroken checks which numbers do not fit to those before them. Damaged frames leave their bytes in the file, and
-// half as many as the frames had are enough. One frame can be gone without a trace. Numbers that fit give silence for the
-// whole gap.
-func TestPassBroken(t *testing.T) {
-	t.Parallel()
-
-	for name, test := range map[string]struct {
-		number int64
-		lost   int64
-		want   bool
-		silent int64
-	}{
-		"the next frame":               {6, 0, false, 0},
-		"one frame gone":               {7, 0, false, 80},
-		"two gone":                     {8, 0, true, 2 * 80},
-		"two gone, with bytes":         {8, 50, false, 2 * 80},
-		"two gone, with fewer bytes":   {8, 49, true, 2 * 80},
-		"a hundred damaged":            {106, 10000, false, 100 * 80},
-		"a jump after a damaged frame": {900, 100, true, 50 * 80},
-	} {
-		stands := Position{Step: 80, Settled: true}
-		stands.MoveTo(5 * 80)
-		stands.Pass(numbered(5, 80, false), 0, 0)
-		require.False(t, stands.Broken, name)
-
-		assert.Equal(t, test.silent, stands.Pass(numbered(test.number, 80, false), test.lost, 100), name)
-		assert.Equal(t, test.want, stands.Broken, name)
-
-		stands.Pass(numbered(test.number+1, 80, false), 0, 100)
-		assert.Equal(t, test.want, stands.Broken, "%s, one frame later", name)
-
-		stands.MoveTo(0)
-		assert.False(t, stands.Broken, "%s, after a move", name)
-	}
-
-	// The first frame after a move can come at any distance.
-	stands := Position{Step: 80, Settled: true}
-	stands.Pass(numbered(5000, 80, false), 0, 0)
-	assert.False(t, stands.Broken)
-
-	// One with the next number lacks nothing before it, whatever the blocks suggest.
-	stands = Position{Step: 80, Settled: true}
-	stands.MoveTo(5 * 80)
-	stands.Pass(numbered(5, 16, false), 0, 0)
-	assert.Zero(t, stands.Pass(numbered(6, 16, false), 0, 100))
-
-	// Three frames are gone after one with a longer block.
-	stands = Position{Step: 80, Settled: true}
-	stands.MoveTo(5 * 80)
-	stands.Pass(numbered(5, 160, false), 0, 0)
-	stands.Pass(numbered(10, 80, false), 0, 100)
-	assert.True(t, stands.Broken)
-}
-
-// TestMaxSilence checks which of the two limits of a silence holds, and which block size counts.
-func TestMaxSilence(t *testing.T) {
-	t.Parallel()
-
-	noRate := numbered(0, 4096, false)
-	noRate.SampleRate = 0
-
-	slow := numbered(0, 65535, false)
-	slow.SampleRate = 8000
-
-	tests := []struct {
-		name         string
-		step         Numbering
-		last, header frame.Header
-		want         int64
-	}{
-		{"blocks", 1, numbered(0, 4096, false), numbered(1, 16, false), 50 * 4096},
-		{"seconds", 1, numbered(0, 16384, false), numbered(1, 16, false), 5 * 44100},
-		{"no sample rate", 1, noRate, noRate, 50 * 4096},
-		{"a block longer than that", 1, slow, slow, 65535},
-		{"no frame before", 1, numbered(0, 0, false), numbered(1, 16, false), 50 * 16},
-		{"a short last block", 4096, numbered(0, 0, false), numbered(1, 16, false), 50 * 4096},
-	}
-
-	for _, tt := range tests {
-		stands := Position{Last: tt.last, Step: tt.step, Settled: true}
-		assert.Equal(t, tt.want, stands.maxSilence(tt.header), tt.name)
-	}
-}
-
 // TestKeep checks that a move goes back to what the numbers counted at the last Keep, and that before any the step stays.
 func TestKeep(t *testing.T) {
 	t.Parallel()
@@ -276,67 +161,11 @@ func TestKeep(t *testing.T) {
 	assert.True(t, stands.Final())
 }
 
-// TestPositionMiss checks which damaged frames give silence at the end. Any number of them in a row give it for all of
-// their samples. One that starts before the next sample or too far after the others gives none.
-func TestPositionMiss(t *testing.T) {
-	t.Parallel()
-
-	// Each case has a number of damaged frames in a row after a whole one, and then another damaged one.
-	for name, test := range map[string]struct {
-		inRow int64
-		then  frame.Header
-		want  int64
-	}{
-		"the next frame":                        {0, numbered(5, 80, false), 80},
-		"a later frame":                         {0, numbered(7, 80, false), 3 * 80},
-		"the last within reach":                 {0, numbered(55, 80, false), 51 * 80},
-		"a short one there":                     {0, numbered(55, 16, false), 50*80 + 16},
-		"one beyond that":                       {0, numbered(56, 80, false), 0},
-		"an earlier frame":                      {0, numbered(4, 80, false), 0},
-		"after a row, the last within reach":    {200, numbered(255, 80, false), 251 * 80},
-		"after a row, one beyond that":          {200, numbered(256, 80, false), 200 * 80},
-		"after a row, a lower number":           {200, numbered(150, 80, false), 200 * 80},
-		"after a row, a block longer than that": {200, numbered(205, 52*80, false), 200 * 80},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			stands := Position{Largest: 80, Last: numbered(4, 80, false), Next: 5 * 80, Step: 80}
-
-			for number := range test.inRow {
-				stands.Miss(numbered(5+number, 80, false), 0)
-			}
-
-			stands.Miss(test.then, 0)
-			assert.Equal(t, test.want, stands.Finish())
-			assert.Equal(t, 5*80+test.want, stands.Next)
-			assert.Zero(t, stands.Finish())
-		})
-	}
-}
-
-// TestMissConfirmed checks that a damaged frame after the end that STREAMINFO confirms gives silence only when a whole
-// frame follows. The length is then wrong.
-func TestMissConfirmed(t *testing.T) {
-	t.Parallel()
-
-	for total, want := range map[int64]int64{0: 80, 4 * 80: 80, 5 * 80: 0, 6 * 80: 80} {
-		stands := Position{Total: total, Step: 80}
-
-		stands.MoveTo(5 * 80)
-		stands.Miss(numbered(5, 80, false), 0)
-		assert.Equal(t, want, stands.Finish(), "a length of %d", total)
-
-		stands.StandAfter(numbered(4, 80, false), 80)
-		stands.Miss(numbered(5, 80, false), 0)
-		assert.Equal(t, int64(51*80), stands.Pass(numbered(105, 80, false), 0, 100), "a length of %d", total)
-	}
-}
-
 // TestSettle checks what the numbers of two frames show, and whether the two can be in a row.
 func TestSettle(t *testing.T) {
 	t.Parallel()
 
+	// inRow reports whether the two frames can be in a row. step and settled are what their numbers then show.
 	for name, test := range map[string]struct {
 		header  frame.Header
 		step    Numbering
@@ -351,11 +180,15 @@ func TestSettle(t *testing.T) {
 		"a marked frame":            {numbered(6, 80, true), 7, false, true},
 		"a marked one far away":     {numbered(86, 80, true), 7, false, false},
 	} {
-		stands := Position{Last: numbered(5, 80, false), Step: 7}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, test.inRow, stands.Settle(test.header), name)
-		assert.Equal(t, test.step, stands.Step, name)
-		assert.Equal(t, test.settled, stands.Settled, name)
+			stands := Position{Last: numbered(5, 80, false), Step: 7}
+
+			assert.Equal(t, test.inRow, stands.Settle(test.header))
+			assert.Equal(t, test.step, stands.Step)
+			assert.Equal(t, test.settled, stands.Settled)
+		})
 	}
 }
 
@@ -379,6 +212,7 @@ func TestStandAfter(t *testing.T) {
 func TestStepBack(t *testing.T) {
 	t.Parallel()
 
+	// number is that of the frame that goes back, and end is the offset right before it.
 	for name, test := range map[string]struct {
 		number, end int64
 		surveyed    bool
@@ -390,17 +224,21 @@ func TestStepBack(t *testing.T) {
 		"0 before a sure end":  {0, 500, true, Position{Step: 80, Settled: true}},
 		"0 after the sure end": {0, 900, true, Position{Step: 20, Followed: true}},
 	} {
-		stands := Position{Limit: Place{Offset: 900, Sample: 800}, Found: 80, proven: true, Surveyed: test.surveyed}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		stands.StandAfter(numbered(5, 80, false), 80)
-		stands.Miss(numbered(7, 80, false), 0)
-		assert.Equal(t, int64(2*80), stands.StepBack(numbered(test.number, 20, false), test.end), name)
+			stands := Position{Limit: Place{Offset: 900, Sample: 800}, Found: 80, proven: true, Surveyed: test.surveyed}
 
-		assert.True(t, stands.Broken, name)
-		assert.Zero(t, stands.Last, name)
-		assert.Equal(t, int64(8*80), stands.Next, name)
-		assert.Equal(t, test.want.Step, stands.Step, name)
-		assert.Equal(t, test.want.Settled, stands.Settled, name)
-		assert.Equal(t, test.want.Followed, stands.Followed, name)
+			stands.StandAfter(numbered(5, 80, false), 80)
+			stands.Miss(numbered(7, 80, false), 0)
+			assert.Equal(t, int64(2*80), stands.StepBack(numbered(test.number, 20, false), test.end))
+
+			assert.True(t, stands.Broken)
+			assert.Zero(t, stands.Last)
+			assert.Equal(t, int64(8*80), stands.Next)
+			assert.Equal(t, test.want.Step, stands.Step)
+			assert.Equal(t, test.want.Settled, stands.Settled)
+			assert.Equal(t, test.want.Followed, stands.Followed)
+		})
 	}
 }

@@ -17,6 +17,7 @@ import (
 func TestLinkOver(t *testing.T) {
 	t.Parallel()
 
+	// next is a page after the link, and proven reports whether an intact page has shown the number of its FLAC stream.
 	for name, tt := range map[string]struct {
 		next   page
 		proven bool
@@ -30,12 +31,16 @@ func TestLinkOver(t *testing.T) {
 		"damaged page":                {damaged(at(400, 9, 0, audio)), true, false},
 		"number from a damaged page":  {at(400, 9, 0, audio), false, false},
 	} {
-		met := link{
-			streams: map[uint32]bool{1: true, 2: true, 3: false}, start: 0, body: 200, end: 400, reach: 400, closed: 0,
-			serial: 1, found: true, proven: tt.proven,
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, tt.want, met.over(tt.next), name)
+			met := link{
+				streams: map[uint32]bool{1: true, 2: true, 3: false}, start: 0, body: 200, end: 400, reach: 400, closed: 0,
+				serial: 1, found: true, proven: tt.proven,
+			}
+
+			assert.Equal(t, tt.want, met.over(tt.next))
+		})
 	}
 }
 
@@ -46,6 +51,7 @@ func TestLinkExtend(t *testing.T) {
 
 	met := new(link)
 
+	// The pages come in this order. closed is where the stream ends after each one, or 0 when nothing shows it.
 	for _, tt := range []struct {
 		next   page
 		closed int64
@@ -269,41 +275,46 @@ func TestLinkSameNumbers(t *testing.T) {
 
 	video, song := stream{1, "other"}, stream{2, first}
 
+	// next holds the streams of the second file.
 	for name, next := range map[string][]stream{
 		"FLAC stream first":               {{1, first}},
 		"FLAC stream first, then a video": {{1, first}, {2, "other"}},
 		"another FLAC stream":             {{1, "other"}, {3, first}},
 		"two videos":                      {{1, "other"}, {2, "other"}, {3, first}},
 	} {
-		made, own := new(madeFile), 0
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		for index, group := range [][]stream{{video, song}, next, {video, song}} {
-			for _, flags := range []byte{flagFirst, 0} {
-				for _, each := range group {
-					switch {
-					case each.body != first:
-						made.other(each.serial, flags, "other")
-					case flags == flagFirst:
-						made.add(each.serial, flags, first, mappingSize)
-					default:
-						made.add(each.serial, flags, audio, 0)
+			made, own := new(madeFile), 0
+
+			for index, group := range [][]stream{{video, song}, next, {video, song}} {
+				for _, flags := range []byte{flagFirst, 0} {
+					for _, each := range group {
+						switch {
+						case each.body != first:
+							made.other(each.serial, flags, "other")
+						case flags == flagFirst:
+							made.add(each.serial, flags, first, mappingSize)
+						default:
+							made.add(each.serial, flags, audio, 0)
+						}
 					}
+				}
+
+				if index == 0 {
+					own = len(made.given)
 				}
 			}
 
-			if index == 0 {
-				own = len(made.given)
-			}
-		}
+			made.check(t)
 
-		made.check(t)
+			file := bytes.NewReader(made.data)
+			reader := startReader(file)
 
-		file := bytes.NewReader(made.data)
-		reader := startReader(file)
-
-		collect(t, made.data, reader.Metadata)
-		reader.Confine(made.given[0])
-		move(t, reader, file, 0)
-		assert.Equal(t, made.given[:own], collect(t, made.data, reader.all), name)
+			collect(t, made.data, reader.Metadata)
+			reader.Confine(made.given[0])
+			move(t, reader, file, 0)
+			assert.Equal(t, made.given[:own], collect(t, made.data, reader.all))
+		})
 	}
 }

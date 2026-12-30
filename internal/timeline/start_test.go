@@ -224,7 +224,7 @@ func TestPassStartSplit(t *testing.T) {
 }
 
 // TestPassStartBlocks checks that the size of the first whole block does not decide in a stream whose blocks differ. One
-// frame can hold as many samples as the longest block.
+// frame can hold as many samples as the longest block. That also holds after a damaged header.
 func TestPassStartBlocks(t *testing.T) {
 	t.Parallel()
 
@@ -233,28 +233,27 @@ func TestPassStartBlocks(t *testing.T) {
 		largest = 12000
 	)
 
+	// blocks is the number of longest blocks before the header, and lost is the number of bytes in their place. want is
+	// the number of silent samples.
 	for name, test := range map[string]struct{ blocks, lost, want int64 }{
 		"one damaged":       {1, largest * 3 / 4, longest},
 		"two damaged":       {2, 2 * largest * 3 / 4, 2 * longest},
 		"many damaged":      {60, 60 * largest * 3 / 4, 60 * longest},
 		"joined in a frame": {2, largest, 0},
 	} {
-		for _, size := range []int{128, 1024, longest} {
-			stands, header := Position{Largest: longest, LargestFrame: largest, Step: 1}, numbered(test.blocks*longest, size, true)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			assert.Equal(t, test.want, stands.Pass(header, test.lost, int64(size)*2), "%s before %d samples", name, size)
-		}
+			for _, size := range []int{128, 1024, longest} {
+				stands, header := Position{Largest: longest, LargestFrame: largest, Step: 1}, numbered(test.blocks*longest, size, true)
+
+				assert.Equal(t, test.want, stands.Pass(header, test.lost, int64(size)*2), "before %d samples", size)
+			}
+		})
 	}
-}
 
-// TestPassStartShort checks that the bytes after a damaged header account for long blocks before a short whole one. The
-// two blocks without a header take more than 50 blocks as short as that one.
-func TestPassStartShort(t *testing.T) {
-	t.Parallel()
-
-	const longest = 4096
-
-	stands := Position{Largest: longest, LargestFrame: 12000, Step: 1}
+	// The two blocks after a damaged header take more than 50 blocks as short as the whole one.
+	stands := Position{Largest: longest, LargestFrame: largest, Step: 1}
 
 	stands.Miss(numbered(0, longest, true), 0)
 	assert.EqualValues(t, 3*longest, stands.Pass(numbered(3*longest, 128, true), 3*7500, 256))

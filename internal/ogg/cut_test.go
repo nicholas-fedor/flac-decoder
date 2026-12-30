@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
 )
@@ -124,6 +125,7 @@ func TestReaderCutVideo(t *testing.T) {
 	start := filmStart()
 	video := flactest.OggPacket(otherSerial, flagLast, "other")
 
+	// after is what the file ends with, and want reports whether the stream is cut off.
 	for name, tt := range map[string]struct {
 		after []byte
 		want  bool
@@ -243,4 +245,21 @@ func TestReaderCutTwice(t *testing.T) {
 	move(t, reader, file, int64(len(data)))
 	collect(t, data, reader.all)
 	assert.False(t, reader.Cut(), "after a move back")
+}
+
+// TestReaderCut cuts a file after each of its first bytes. Every byte of the FLAC stream that is left is given.
+func TestReaderCut(t *testing.T) {
+	t.Parallel()
+
+	made := linkFile()
+
+	for size := range int(made.starts[len(made.starts)-2]) {
+		data := made.data[:size]
+
+		got := collect(t, data, startReader(bytes.NewReader(data)).all)
+		want, _ := slices.BinarySearch(made.given, int64(size))
+
+		require.GreaterOrEqual(t, len(got), want, "cut to %d bytes", size)
+		assert.True(t, slices.Equal(made.given[:want], got[:want]), "cut to %d bytes", size)
+	}
 }

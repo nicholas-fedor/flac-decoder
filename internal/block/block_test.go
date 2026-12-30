@@ -44,6 +44,7 @@ func decodeBlock(t *testing.T, data []byte, bitDepth int) (*Block, error) {
 func TestRange(t *testing.T) {
 	t.Parallel()
 
+	// want is nil for a block whose samples all fit.
 	tests := []struct {
 		name        string
 		left, right int64
@@ -132,6 +133,7 @@ func TestDecodeAgain(t *testing.T) {
 	unknown := header
 	unknown.BitDepth = 0
 
+	// crc is the frame whose CRC-16 Checksum gives after the decode.
 	for name, test := range map[string]struct {
 		data   []byte
 		header frame.Header
@@ -143,18 +145,22 @@ func TestDecodeAgain(t *testing.T) {
 		"a cut frame":     {bad[:len(bad)-10], header, io.EOF, good},
 		"the whole frame": {good, header, nil, good},
 	} {
-		decoded, err := decodeBlock(t, good, 16)
-		require.NoError(t, err)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		decoded.Silence = 5
+			decoded, err := decodeBlock(t, good, 16)
+			require.NoError(t, err)
 
-		reader := new(bits.Reader)
-		reader.Reset(test.data, header.Size, new(flactest.Source))
-		require.ErrorIs(t, decoded.Decode(reader, test.header), test.want, name)
+			decoded.Silence = 5
 
-		assert.Equal(t, test.want == nil, decoded.HasFrame(), name)
-		assert.Zero(t, decoded.Silence, name)
-		assert.Equal(t, int(binary.BigEndian.Uint16(test.crc[len(test.crc)-2:])), decoded.Checksum(), name)
+			reader := new(bits.Reader)
+			reader.Reset(test.data, header.Size, new(flactest.Source))
+			require.ErrorIs(t, decoded.Decode(reader, test.header), test.want)
+
+			assert.Equal(t, test.want == nil, decoded.HasFrame())
+			assert.Zero(t, decoded.Silence)
+			assert.Equal(t, int(binary.BigEndian.Uint16(test.crc[len(test.crc)-2:])), decoded.Checksum())
+		})
 	}
 }
 
@@ -185,6 +191,7 @@ func TestSilent(t *testing.T) {
 
 	still, loud := []int64{7, 7, 7}, []int64{0, 0, 1}
 
+	// Each case has the samples of two channels.
 	for name, test := range map[string]struct {
 		channels [][]int64
 		want     bool
@@ -193,7 +200,11 @@ func TestSilent(t *testing.T) {
 		"audio in the first one":    {[][]int64{loud, still}, false},
 		"audio in the second one":   {[][]int64{still, loud}, false},
 	} {
-		assert.Equal(t, test.want, (&Block{channels: test.channels}).Silent(), name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, test.want, (&Block{channels: test.channels}).Silent())
+		})
 	}
 }
 

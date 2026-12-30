@@ -321,6 +321,8 @@ func TestSourceWork(t *testing.T) {
 	require.NoError(t, input.fill(NoLimit))
 	input.Confine(input.Place().Offset)
 
+	// Each move goes to the byte at start, and want is the work after it. The moves share the source, so they run in
+	// order.
 	for _, tt := range []struct{ start, want int }{
 		{len(audio) - 1, 1 + len(video)}, {0, len(audio)}, {len(pages[0]) + 1, len(audio) - len(pages[0]) - 1}, {len(data) - 1, 0},
 	} {

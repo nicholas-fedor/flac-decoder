@@ -89,6 +89,7 @@ func TestLinksBrokenOffMove(t *testing.T) {
 	start := []page{at(0, 1, flagFirst, first), at(100, 2, flagFirst, first)}
 	sound := at(300, 2, 0, audio)
 
+	// between is the page before the audio, and serial is the number of the stream that then plays.
 	for name, tt := range map[string]struct {
 		between page
 		serial  uint32
@@ -172,6 +173,7 @@ func TestLinksBrokenOffMarker(t *testing.T) {
 func TestLinksBrokenOffEnd(t *testing.T) {
 	t.Parallel()
 
+	// confined reports whether the stream is confined to its link.
 	for name, confined := range map[string]bool{"any link": false, "confined": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -222,6 +224,7 @@ func TestLinksBrokenOffRepeat(t *testing.T) {
 	start := []page{at(0, 1, flagFirst, first), at(100, 2, flagFirst, first)}
 	later := []page{at(300, 2, flagFirst, first), at(400, 2, 0, audio)}
 
+	// early reports whether the reader has met the later link before.
 	for name, early := range map[string]bool{"in turn": false, "after an early look": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -336,6 +339,7 @@ func TestLinksBeside(t *testing.T) {
 
 	beside := damaged(at(200, 2, flagFirst, first))
 
+	// before holds the pages before the damaged one, and want reports whether that one belongs to the stream.
 	for name, tt := range map[string]struct {
 		before []page
 		want   bool

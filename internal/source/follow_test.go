@@ -54,6 +54,7 @@ func TestFollow(t *testing.T) {
 	slow := flactest.FixedInfo(80, 8, append([]flactest.Block{application(inner)},
 		slices.Repeat([]flactest.Block{{Type: flactest.TypePadding, Body: make([]byte, 9), Last: false}}, 100)...)...)
 
+	// start is the metadata of the later stream, and want is the place in it where the search goes on.
 	for name, tt := range map[string]struct {
 		start []byte
 		want  int
@@ -95,6 +96,7 @@ func TestFollowEnd(t *testing.T) {
 	inner := flactest.Noise(2, 1, 80, 16).Frame(5)
 	start := flactest.FixedInfo(80, 8, application(inner, []byte("rest")))
 
+	// data is what the file holds of the metadata.
 	for name, data := range map[string][]byte{"inside": start[:len(start)-1], "right after": start} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -138,6 +140,7 @@ func TestFollowScope(t *testing.T) {
 	data := slices.Concat([]byte("junk"), start, flactest.Noise(1, 2, 80, 16).Frame(0))
 	hidden, after := int64(bytes.Index(data, inner)), int64(len("junk")+len(start))
 
+	// end is where the first stream ends, and want is where the search goes on.
 	for name, tt := range map[string]struct {
 		end      int64
 		confined bool
@@ -206,6 +209,7 @@ func TestFollowEmpty(t *testing.T) {
 	start := flactest.FixedInfo(80, 8, application([]byte("some data")))
 	outer := flactest.FixedInfo(80, 8, application(flactest.FixedInfo(80, 9), []byte("other")))
 
+	// before holds the streams without audio, and start is the metadata of the stream after them.
 	for name, tt := range map[string]struct {
 		before []byte
 		start  []byte
@@ -306,14 +310,19 @@ func TestFollowStopped(t *testing.T) {
 	info := flactest.FixedInfo(80, 7)
 	size := int64(len(info))
 
+	// limits holds the offset and the count of the work at which the source stops.
 	for name, limits := range map[string][2]int64{"an offset": {10 * size, NoLimit}, "work": {NoLimit, 10 * size}} {
-		input := newSource(bytes.NewReader(bytes.Repeat(info, 5000)))
-		input.markers = NoLimit
-		input.FoundFrame()
-		input.StopAt(limits[0], limits[1])
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		_, err := input.FindHeader(t.Context(), NoLimit)
-		require.Equal(t, io.EOF, err, name)
-		assert.LessOrEqual(t, input.offset, 11*size+readSize, name)
+			input := newSource(bytes.NewReader(bytes.Repeat(info, 5000)))
+			input.markers = NoLimit
+			input.FoundFrame()
+			input.StopAt(limits[0], limits[1])
+
+			_, err := input.FindHeader(t.Context(), NoLimit)
+			require.Equal(t, io.EOF, err)
+			assert.LessOrEqual(t, input.offset, 11*size+readSize)
+		})
 	}
 }

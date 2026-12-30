@@ -39,7 +39,9 @@ func TestChainEmpty(t *testing.T) {
 	song := slices.Concat(flactest.OggStream{Segments: 1, Serial: flactest.LaterSerial}.Pages(info, made.Frames...)...)
 	video := flactest.OggPacket(flactest.OtherSerial, flactest.OggFirst, "video")
 
+	// first is the stream without audio.
 	for name, first := range map[string][]byte{"ended": ended, "begun": begun, "bare": bare, "tagged": tagged} {
+		// other is what comes between the two streams.
 		for between, other := range map[string][]byte{
 			"nothing": nil, "the stream again": first, "a video": video, "a damaged page": flactest.Damaged(video),
 			"other bytes": []byte("other"), "a video and a damaged page": slices.Concat(video, flactest.Damaged(video)),
@@ -94,6 +96,7 @@ func TestChainProperties(t *testing.T) {
 	video := flactest.OggPacket(flactest.OtherSerial, flactest.OggFirst, "video")
 	stream := flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}
 
+	// info is the metadata of the stream that breaks off.
 	for name, info := range map[string][]byte{
 		"lower bit depth":  flactest.VariableInfo(48000, 1, 14, comment),
 		"higher bit depth": flactest.VariableInfo(48000, 6, 24, comment),
@@ -101,6 +104,7 @@ func TestChainProperties(t *testing.T) {
 	} {
 		begun := stream.Pages(info)[0]
 
+		// head is the metadata of the stream that plays.
 		for after, head := range map[string][]byte{
 			"tags": flactest.VariableInfo(44100, 2, 15, comment), "no tags": flactest.VariableInfo(44100, 2, 15),
 		} {
@@ -108,6 +112,7 @@ func TestChainProperties(t *testing.T) {
 				flactest.OggStream{Segments: 1, Serial: flactest.LaterSerial}.Pages(head, made.Frames...)...,
 			)
 
+			// other is what comes between the two streams.
 			for between, other := range map[string][]byte{
 				"nothing": nil, "the stream again": begun, "a video": video, "other bytes": []byte("other"),
 			} {
@@ -187,6 +192,8 @@ func TestChainLater(t *testing.T) {
 		flactest.FixedInfo(80, 320, comment), first.Frames...,
 	)...)
 
+	// before is what the file starts with, and copies is how often the first page of the broken stream comes. want
+	// holds the samples that play before the next stream.
 	for name, tt := range map[string]struct {
 		before []byte
 		copies int
@@ -233,6 +240,7 @@ func TestChainGroup(t *testing.T) {
 		rest = slices.Concat(rest, pages[at], others[at])
 	}
 
+	// between is what lies between the first pages of the two streams.
 	for name, between := range map[string][]byte{
 		"nothing": nil, "a video": video, "a damaged page": flactest.Damaged(video), "other bytes": []byte("other"),
 	} {

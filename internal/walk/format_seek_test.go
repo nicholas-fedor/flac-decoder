@@ -61,6 +61,7 @@ func TestFormatChangeInside(t *testing.T) {
 	} {
 		all := slices.Concat(made.Frames[:before], foreign.Frames[tt.number:tt.number+tt.count], made.Frames[before:])
 
+		// The same frames come in each container.
 		for form, file := range map[string][]byte{
 			"native": slices.Concat(head, slices.Concat(all...)),
 			"ogg":    slices.Concat(flactest.OggStream{Segments: 3, Serial: flactest.FLACSerial}.Pages(head, all...)...),
@@ -105,7 +106,7 @@ func TestFormatChangeInsideDamage(t *testing.T) {
 
 	silence := make([]int32, 2*size)
 
-	// Each case has a frame and its samples.
+	// Each case has a frame and its samples. The seeks share the walker, so they run one at a time.
 	for frame, want := range map[int64][]int32{
 		198: silence, 199: silence, 200: made.Samples[2*200*size : 2*201*size], 203: made.Samples[2*203*size : 2*204*size],
 	} {

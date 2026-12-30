@@ -24,14 +24,19 @@ func TestPagesCheckedOnce(t *testing.T) {
 
 	whole := string(flactest.OggPacket(flacSerial, 0, "body"))
 
+	// after is what follows the page, and checked reports whether its checksum is computed.
 	for after, checked := range map[string]bool{"other": false, "OggS": true} {
-		cut := startReader(strings.NewReader(whole + after)).pages
-		cut.checked = 1
+		t.Run(after, func(t *testing.T) {
+			t.Parallel()
 
-		next, err := cut.next()
-		require.NoError(t, err)
-		assert.Equal(t, checked, next.intact)
-		assert.Equal(t, checked, cut.mirror != [mirrorSize]byte{})
+			cut := startReader(strings.NewReader(whole + after)).pages
+			cut.checked = 1
+
+			next, err := cut.next()
+			require.NoError(t, err)
+			assert.Equal(t, checked, next.intact)
+			assert.Equal(t, checked, cut.mirror != [mirrorSize]byte{})
+		})
 	}
 }
 
@@ -104,6 +109,7 @@ func TestPagesGrow(t *testing.T) {
 	picture := flactest.OggPacket(flacSerial, 0, strings.Repeat("p", maxSegments*maxSegments))
 	data := slices.Concat(info, picture, picture)
 
+	// reads decides how many bytes the source gives at once.
 	for name, reads := range map[string]func(io.Reader) io.Reader{
 		"whole": func(source io.Reader) io.Reader { return source }, "bytes": iotest.OneByteReader,
 	} {
@@ -217,6 +223,7 @@ func TestPagesShortHeader(t *testing.T) {
 
 	start := flactest.OggPacket(flacSerial, flagFirst, first)
 
+	// frame is what the source gives of the header, and after is what follows that.
 	tests := []struct {
 		name  string
 		frame string
@@ -310,6 +317,8 @@ func TestPagesDamage(t *testing.T) {
 
 	const body = "\xff\xf8frame"
 
+	// at is the place of the damaged byte, and change holds the bits that flip in it. want tells what the reader gives
+	// of the page.
 	tests := []struct {
 		name   string
 		at     int

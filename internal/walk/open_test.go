@@ -22,6 +22,7 @@ func TestNoFrames(t *testing.T) {
 
 	whole := flactest.Noise(4, 2, 100, 16).Frame(0)
 
+	// after is what follows the metadata, and want is how the stream ends.
 	tests := []struct {
 		name  string
 		after []byte
@@ -82,6 +83,7 @@ func TestOpenMarker(t *testing.T) {
 	// The header leaves its sample rate and bit depth to STREAMINFO.
 	stream := append(flactest.VariableInfo(768000, 2, 15), header.Frame(made.Subframes())...)
 
+	// before is what comes before the stream.
 	for name, before := range map[string][]byte{
 		"zeros":                 make([]byte, 3),
 		"most of a marker":      []byte("fLa"),
@@ -112,6 +114,7 @@ func TestOpenMarker(t *testing.T) {
 	// An entry for audio of 2 channels and 16 bits, after the four bytes that name its kind.
 	box := [22]byte{7: 1, 17: 2, 19: 16}
 
+	// before holds a marker that starts no stream.
 	for name, before := range map[string][]byte{
 		"a forbidden block":     []byte("junk" + flactest.Marker + "\x7f"),
 		"a box of an MP4 file":  slices.Concat([]byte("junk"+flactest.Marker), box[:]),
@@ -156,6 +159,7 @@ func TestStartMidway(t *testing.T) {
 				before, frames := made.Frames[join.first-1], slices.Clone(made.Frames[join.first:])
 				frames[0] = slices.Concat(before[len(before)-join.rest:], frames[0])
 
+				// Each case has the same stream in another container.
 				files := map[string][]byte{"native": slices.Concat(metadata, slices.Concat(frames...))}
 				if metadata != nil {
 					// Small pages have many headers, which are no part of the stream.
@@ -164,16 +168,18 @@ func TestStartMidway(t *testing.T) {
 				}
 
 				for kind, file := range files {
-					for _, walker := range startBoth(t, file) {
-						at := fmt.Sprintf("%s, frame %d, %d bytes before it", kind, join.first, join.rest)
+					t.Run(fmt.Sprintf("%s, frame %d, %d bytes before it", kind, join.first, join.rest), func(t *testing.T) {
+						t.Parallel()
 
-						assert.Equal(t, int64(join.first*80), walker.Index(), at)
+						for _, walker := range startBoth(t, file) {
+							assert.Equal(t, int64(join.first*80), walker.Index())
 
-						got := play(walker)
-						assert.True(t, slices.Equal(made.Samples[2*80*join.first:], got.samples), at)
-						assert.Zero(t, got.stats.Silenced, at)
-						assert.Equal(t, int64(200*80), walker.Index(), at)
-					}
+							got := play(walker)
+							assert.True(t, slices.Equal(made.Samples[2*80*join.first:], got.samples))
+							assert.Zero(t, got.stats.Silenced)
+							assert.Equal(t, int64(200*80), walker.Index())
+						}
+					})
 				}
 			}
 		})
@@ -303,20 +309,25 @@ func TestStartFailure(t *testing.T) {
 	pages := flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(head, made.Frames...)
 	long := flactest.FixedRecording(41, 2, 5, 20_000)
 
+	// Each case has a whole file.
 	for name, data := range map[string][]byte{
 		"native": append(slices.Clone(head), made.From(0)...),
 		"ogg":    slices.Concat(pages...),
 		// It takes the second frame to show what the numbers count.
 		"numbers against STREAMINFO": append(flactest.VariableInfo(44100, 2, 16), long.From(0)...),
 	} {
-		reads, seeks, err := flactest.Failures(data, func(file io.ReadSeeker) error {
-			_, err := startFile(t.Context(), file)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			return err
+			reads, seeks, err := flactest.Failures(data, func(file io.ReadSeeker) error {
+				_, err := startFile(t.Context(), file)
+
+				return err
+			})
+			require.NoError(t, err)
+			assert.Greater(t, reads, 2)
+			assert.Greater(t, seeks, 2)
 		})
-		require.NoError(t, err, name)
-		assert.Greater(t, reads, 2, name)
-		assert.Greater(t, seeks, 2, name)
 	}
 
 	// A stream that comes in small pieces can fail between its metadata and the first frame.

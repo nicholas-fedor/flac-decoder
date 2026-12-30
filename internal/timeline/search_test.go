@@ -15,6 +15,7 @@ func TestNarrow(t *testing.T) {
 
 	low, high := Place{Offset: 1000, Sample: 500}, Place{Offset: 9000, Sample: 4000}
 
+	// found is the place that the search finds, and want reports whether its index does not fit.
 	for name, test := range map[string]struct {
 		found Place
 		want  bool
@@ -25,12 +26,16 @@ func TestNarrow(t *testing.T) {
 		"one above":      {Place{Offset: 5000, Sample: 4000}, true},
 		"no whole frame": {Nowhere(), false},
 	} {
-		left := NewSearch(Part{Low: low, High: high}, 0)
-		left.Narrow(2000, 4900, test.found)
-		assert.Equal(t, test.want, left.Broken, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		left.Narrow(2000, 4950, left.Low)
-		assert.Equal(t, test.want, left.Broken, "%s, one probe later", name)
+			left := NewSearch(Part{Low: low, High: high}, 0)
+			left.Narrow(2000, 4900, test.found)
+			assert.Equal(t, test.want, left.Broken)
+
+			left.Narrow(2000, 4950, left.Low)
+			assert.Equal(t, test.want, left.Broken, "one probe later")
+		})
 	}
 }
 

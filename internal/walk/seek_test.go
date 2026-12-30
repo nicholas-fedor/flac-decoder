@@ -58,6 +58,7 @@ func TestSeek(t *testing.T) {
 	info := flactest.FixedInfo(seekBlock, 0)
 	junk := make([]byte, 150000)
 
+	// The file with a change of format plays up to that change. Every other one plays to its end.
 	for name, file := range map[string][]byte{
 		"no seek table":          append(slices.Clone(info), made.From(0)...),
 		"seek table":             append(flactest.FixedInfo(seekBlock, 0, flactest.SeekTable(points...)), made.From(0)...),
