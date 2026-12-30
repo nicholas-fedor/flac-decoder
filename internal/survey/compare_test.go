@@ -37,6 +37,7 @@ func TestLenOtherAudio(t *testing.T) {
 	quiet := func(silent int) []byte { return quietStream(134, silent, frames, size).From(0) }
 	quietOther := func(silent, from int) []byte { return quietStream(135, silent, 700, size).From(from) }
 
+	// total is the length in STREAMINFO, and want is the one that Measure finds. Both count samples.
 	for name, test := range map[string]struct {
 		first []byte
 		other []byte
@@ -63,10 +64,11 @@ func TestLenOtherAudio(t *testing.T) {
 		"repeat of the first ones":     {first.From(0), first.From(0), frames * size, frames * size},
 		"repeat of silence":            {quiet(3), quiet(3), frames * size, frames * size},
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(flactest.FixedInfo(size, test.total), test.first, test.other)))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, test.want, walker.Position.Limit.Sample, name)
+			checkLength(t, slices.Concat(flactest.FixedInfo(size, test.total), test.first, test.other), test.want)
+		})
 	}
 }
 
@@ -104,6 +106,7 @@ func TestCompare(t *testing.T) {
 	same, quiet, still := counted(timeline.Unknown, 0), counted(timeline.Unknown, 8), counted(timeline.Unknown, count)
 	fading := slices.Concat(same[:3], still[3:])
 
+	// before and again are the frames of the two stretches.
 	for name, test := range map[string]struct {
 		before, again [][]byte
 		want          likeness
@@ -123,23 +126,27 @@ func TestCompare(t *testing.T) {
 		"silent as a whole":             {still, still, likenessSilent},
 		"silent after three":            {fading, fading, likenessSame},
 	} {
-		audio := slices.Concat(made.Frames[:20], test.before, made.Frames[:1], test.again)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 0), slices.Concat(audio...)...)))
-		require.NoError(t, err)
+			audio := slices.Concat(made.Frames[:20], test.before, made.Frames[:1], test.again)
 
-		walker.Position.Limit = timeline.Nowhere()
+			walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 0), slices.Concat(audio...)...)))
+			require.NoError(t, err)
 
-		found, err := explorer{walk: walker}.stretches(t.Context())
-		require.NoError(t, err)
+			walker.Position.Limit = timeline.Nowhere()
 
-		require.GreaterOrEqual(t, len(found.stretches), 4, name)
+			found, err := explorer{walk: walker}.stretches(t.Context())
+			require.NoError(t, err)
 
-		walker.Source.AllowWork()
+			require.GreaterOrEqual(t, len(found.stretches), 4)
 
-		shown, err := explorer{walk: walker}.compare(t.Context(), &found, &found.stretches[len(found.stretches)-1], &found.stretches[1])
-		require.NoError(t, err)
-		assert.Equal(t, test.want, shown, name)
+			walker.Source.AllowWork()
+
+			shown, err := explorer{walk: walker}.compare(t.Context(), &found, &found.stretches[len(found.stretches)-1], &found.stretches[1])
+			require.NoError(t, err)
+			assert.Equal(t, test.want, shown)
+		})
 	}
 }
 
@@ -159,6 +166,7 @@ func TestLenRestart(t *testing.T) {
 
 	pausing := slices.Concat(made[:80], quietStream(210, 100, 400, size).Frames[80:])
 
+	// want is the length in frames, whatever the length in STREAMINFO is.
 	for name, test := range map[string]struct {
 		audio [][]byte
 		want  int64
@@ -191,21 +199,22 @@ func TestLenRestart(t *testing.T) {
 		"after another STREAMINFO":   {slices.Concat(made[:100], [][]byte{foreign}, mixed), 100},
 		"all of it is in the second": {slices.Concat(made[:20], [][]byte{foreign}, mixed), 20},
 	} {
-		// The last two lengths are below the end of every stream here, and above it.
-		for _, total := range []uint64{0, uint64(test.want), 10, 800} {
-			marked := slices.Clone(test.audio)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			for at, piece := range marked {
-				if bytes.Equal(piece, copied) {
-					marked[at] = flactest.FixedInfo(size, total*size)
+			// The last two lengths are below the end of every stream here, and above it.
+			for _, total := range []uint64{0, uint64(test.want), 10, 800} {
+				marked := slices.Clone(test.audio)
+
+				for at, piece := range marked {
+					if bytes.Equal(piece, copied) {
+						marked[at] = flactest.FixedInfo(size, total*size)
+					}
 				}
+
+				checkLength(t, append(flactest.FixedInfo(size, total*size), slices.Concat(marked...)...), test.want*size, "with a length of %d", total)
 			}
-
-			walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, total*size), slices.Concat(marked...)...)))
-			require.NoError(t, err, name)
-
-			assert.Equal(t, test.want*size, walker.Position.Limit.Sample, "%s, with a length of %d", name, total)
-		}
+		})
 	}
 }
 
@@ -224,17 +233,14 @@ func TestSeekRestart(t *testing.T) {
 		for _, total := range []uint64{0, frames * size, 10, 900 * size} {
 			name := fmt.Sprintf("from %d on, with a length of %d", first, total)
 
-			walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, total), slices.Concat(audio...)...)))
-			require.NoError(t, err, name)
-
-			assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample, name)
+			walker := checkLength(t, append(flactest.FixedInfo(size, total), slices.Concat(audio...)...), frames*size, name)
 
 			for _, sample := range []int{50 * size, 150 * size, 280 * size} {
 				require.NoError(t, Find(t.Context(), walker, int64(sample)), name)
 
 				samples := make([]int32, 2*size)
 
-				_, err = walker.Read(samples)
+				_, err := walker.Read(samples)
 				require.NoError(t, err, name)
 				assert.Equal(t, made.Samples[2*sample:2*(sample+size)], samples, "%s, sample %d", name, sample)
 			}
@@ -253,10 +259,7 @@ func TestLenRestartShort(t *testing.T) {
 	audio := slices.Concat(made[:100], made, [][]byte{flactest.Noise(217, 2, short, 16).Frame(299)}, flactest.FixedRecording(211, 2, 305, size).Frames[300:])
 
 	for _, total := range []uint64{0, 299*size + short, 10 * size, 900 * size} {
-		walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, total), slices.Concat(audio...)...)))
-		require.NoError(t, err)
-
-		assert.Equal(t, int64(305*size), walker.Position.Limit.Sample, "a length of %d", total)
+		checkLength(t, append(flactest.FixedInfo(size, total), slices.Concat(audio...)...), 305*size, "with a length of %d", total)
 	}
 }
 
@@ -273,10 +276,7 @@ func TestLenGapThenOther(t *testing.T) {
 	for _, total := range []uint64{0, 5 * size, 800 * size} {
 		file := slices.Concat(flactest.FixedInfo(size, total), slices.Concat(made[:maxCompared]...), make([]byte, 4<<20), slices.Concat(audio...))
 
-		walker, err := openFile(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err)
-
-		assert.Equal(t, int64(len(made)*size), walker.Position.Limit.Sample, "a length of %d", total)
+		checkLength(t, file, int64(len(made)*size), "with a length of %d", total)
 	}
 }
 
@@ -299,6 +299,7 @@ func TestLenDamagedRepeat(t *testing.T) {
 		foreign[160+at] = flactest.Damaged(foreign[160+at])
 	}
 
+	// want is the length in frames.
 	for name, test := range map[string]struct {
 		audio [][]byte
 		// total is the number of frames by the length in STREAMINFO.
@@ -311,10 +312,11 @@ func TestLenDamagedRepeat(t *testing.T) {
 		// The last frames that both runs have are foreign in the second one, which ends at that length.
 		"a new start": {slices.Concat(made.Frames[:200], made.Frames[:190], other.Frames[190:200], made.Frames[200:400]), 400, 400},
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, test.total*size), slices.Concat(test.audio...)...)))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, test.want*size, walker.Position.Limit.Sample, name)
+			checkLength(t, append(flactest.FixedInfo(size, test.total*size), slices.Concat(test.audio...)...), test.want*size)
+		})
 	}
 }
 
@@ -371,19 +373,24 @@ func TestSeekLongVideo(t *testing.T) {
 		audio = audio[:len(audio)-1]
 	}
 
-	video := bytes.Repeat(flactest.OggPacket(flactest.OtherSerial, 0, strings.Repeat("o", 65_025)), 280)
-	alone := slices.Concat(flactest.OggVideo(flactest.FixedInfo(partBlock, 0), func(int, int) int { return 0 }, audio), video)
+	video := flactest.OggPacket(flactest.OtherSerial, 0, strings.Repeat("o", 65_025))
+	start := flactest.OggVideo(flactest.FixedInfo(partBlock, 0), func(int, int) int { return 0 }, audio)
 	next := slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.LaterSerial}.Pages(flactest.FixedInfo(partBlock, 0), audio[:10]...)...)
 
-	for name, file := range map[string][]byte{"alone": alone, "before another stream": slices.Concat(alone, next)} {
-		walker, err := openFile(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err)
-		require.Empty(t, walker.Parts, "Measure has not met the foreign frames")
+	// Each case has what follows the video. The file is large, so only its own subtest makes it.
+	for name, after := range map[string][]byte{"alone": nil, "before another stream": next} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		for _, number := range []int64{266, 100, 700, 250} {
-			requireAt(t, walker, made, number*partBlock+9, name)
-		}
+			walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(start, bytes.Repeat(video, 280), after)))
+			require.NoError(t, err)
+			require.Empty(t, walker.Parts, "Measure has not met the foreign frames")
 
-		require.NotEmpty(t, walker.Parts, "a seek has")
+			for _, number := range []int64{266, 100, 700, 250} {
+				requireAt(t, walker, made, number*partBlock+9, "after Measure")
+			}
+
+			require.NotEmpty(t, walker.Parts, "a seek has")
+		})
 	}
 }

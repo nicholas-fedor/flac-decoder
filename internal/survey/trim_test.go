@@ -26,10 +26,7 @@ func TestReadCutRepeat(t *testing.T) {
 	made := flactest.FixedRecording(193, 2, 60, size)
 	file := slices.Concat(flactest.FixedInfo(size, 100*size), made.Part(0, 30), made.From(20))
 
-	walker, err := openFile(t.Context(), bytes.NewReader(file))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(60*size), walker.Position.Limit.Sample)
+	walker := checkLength(t, file, 60*size)
 	assert.Equal(t, io.ErrUnexpectedEOF, play(walker).end)
 }
 
@@ -58,6 +55,7 @@ func TestLenRepeat(t *testing.T) {
 
 	unknownOrRight, right := []uint64{0, frames * size}, []uint64{frames * size}
 
+	// totals are the lengths in STREAMINFO that the case runs with.
 	for name, test := range map[string]struct {
 		file   []byte
 		totals []uint64
@@ -80,7 +78,7 @@ func TestLenRepeat(t *testing.T) {
 		"before one with sample numbers":      {append(again(200, 300), flactest.VariableRecording(true).From(10)...), unknownOrRight},
 	} {
 		for _, total := range test.totals {
-			t.Run(fmt.Sprintf("%s with total %d", name, total), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s, with a length of %d", name, total), func(t *testing.T) {
 				t.Parallel()
 
 				walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, total), test.file...)))
@@ -90,7 +88,7 @@ func TestLenRepeat(t *testing.T) {
 				require.Equal(t, int64(frames*size), length)
 
 				for sample := int64(0); sample < length; sample += 1 + length/70 {
-					requireAt(t, walker, made, sample, name)
+					requireAt(t, walker, made, sample, "after Measure")
 				}
 			})
 		}
@@ -116,6 +114,7 @@ func TestLenRepeatEnd(t *testing.T) {
 			left = nil
 		}
 
+		// left holds the samples that Read gives after a seek to the end.
 		for name, test := range map[string]struct {
 			file []byte
 			left []int32
@@ -125,16 +124,20 @@ func TestLenRepeatEnd(t *testing.T) {
 			"before a short stream": {slices.Concat(slices.Concat(audio...), other.Frames[0]), slices.Concat(left, other.Samples[:2*size])},
 			"before a long stream":  {slices.Concat(slices.Concat(audio...), other.From(0)), slices.Concat(left, other.Samples)},
 		} {
-			walker, err := openFile(t.Context(), bytes.NewReader(test.file))
-			require.NoError(t, err)
+			t.Run(fmt.Sprintf("%s, %v", name, repeat), func(t *testing.T) {
+				t.Parallel()
 
-			length := walker.Position.Limit.Sample
-			require.Equal(t, int64(frames*size), length, "%s, %v", name, repeat)
-			require.NoError(t, Find(t.Context(), walker, length))
+				walker, err := openFile(t.Context(), bytes.NewReader(test.file))
+				require.NoError(t, err)
 
-			got := play(walker)
-			require.Equal(t, io.EOF, got.end)
-			assert.True(t, slices.Equal(test.left, got.samples), "%s, %v", name, repeat)
+				length := walker.Position.Limit.Sample
+				require.Equal(t, int64(frames*size), length)
+				require.NoError(t, Find(t.Context(), walker, length))
+
+				got := play(walker)
+				require.Equal(t, io.EOF, got.end)
+				assert.True(t, slices.Equal(test.left, got.samples))
+			})
 		}
 	}
 }
@@ -153,6 +156,7 @@ func TestLenDamagedEnd(t *testing.T) {
 	// Only the header of the last frame shows that the one before it is missing.
 	two := append(make([]byte, len(made.Frames[frames-2])), last...)
 
+	// Each case has what follows STREAMINFO.
 	for name, audio := range map[string][]byte{
 		"after a repeat":                   slices.Concat(made.Part(0, 300), made.Part(100, frames-1), last),
 		"two frames after a repeat":        slices.Concat(made.Part(0, 300), made.Part(100, frames-2), two),
@@ -163,12 +167,13 @@ func TestLenDamagedEnd(t *testing.T) {
 		"between a repeat and zeros":       slices.Concat(made.Part(0, 300), made.Part(100, frames-2), two, make([]byte, 100<<10)),
 		"between a repeat and other audio": slices.Concat(made.Part(0, 300), made.Part(100, frames-2), two, other.From(7)),
 	} {
-		for _, total := range []uint64{0, frames * size} {
-			walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, total), audio...)))
-			require.NoError(t, err)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample, "%s with total %d", name, total)
-		}
+			for _, total := range []uint64{0, frames * size} {
+				checkLength(t, append(flactest.FixedInfo(size, total), audio...), frames*size, "with a length of %d", total)
+			}
+		})
 	}
 }
 
@@ -183,10 +188,7 @@ func TestLenDamagedNeighbor(t *testing.T) {
 
 	file := slices.Concat(flactest.FixedInfo(size, frames*size), made.From(0), flactest.Damaged(other.Frames[frames]), other.From(7))
 
-	walker, err := openFile(t.Context(), bytes.NewReader(file))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample)
+	checkLength(t, file, frames*size)
 }
 
 // TestLenMidway checks that Measure reads only parts of a stream that starts midway. Its numbers count samples, which only
@@ -204,10 +206,7 @@ func TestLenMidway(t *testing.T) {
 
 	file := made.From(0)
 
-	walker, err := openFile(t.Context(), bytes.NewReader(file))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64((before+frames)*size), walker.Position.Limit.Sample)
+	checkLength(t, file, (before+frames)*size)
 	assert.Less(t, readsOf(t, file, 1000), len(file)/1000/2)
 }
 
@@ -228,14 +227,19 @@ func TestLenWork(t *testing.T) {
 
 	first, second, third := flactest.FixedRecording(162, 1, frames, 16), flactest.FixedRecording(163, 1, 50, 16), flactest.FixedRecording(164, 1, 2*frames, 16)
 
+	// Each case has the frames of a file.
 	for name, audio := range map[string][][]byte{
 		"numbers that go down": down.Frames,
 		"three streams":        slices.Concat(first.Frames, second.Frames[5:], third.Frames),
 	} {
-		file := slices.Concat(flactest.FixedInfo(16, 0), slices.Concat(audio...))
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		_, err := openFile(&endingContext{Context: t.Context(), checks: len(audio)}, bytes.NewReader(file))
-		require.NoError(t, err, name)
+			file := slices.Concat(flactest.FixedInfo(16, 0), slices.Concat(audio...))
+
+			_, err := openFile(&endingContext{Context: t.Context(), checks: len(audio)}, bytes.NewReader(file))
+			require.NoError(t, err)
+		})
 	}
 }
 
@@ -292,20 +296,25 @@ func TestLenBrokenPage(t *testing.T) {
 	// The CRC of the page does not match.
 	broken[1][22] ^= 1
 
+	// Each case has an Ogg file with two streams.
 	for name, file := range map[string][]byte{
 		"a lost start":     slices.Concat(first[0], lost, left),
 		"a length too low": slices.Concat(slices.Concat(broken...), slices.Concat(later...)),
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err, name)
-		require.LessOrEqual(t, walker.Position.Limit.Offset, walker.First(), name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		length := walker.Position.Limit.Sample
+			walker, err := openFile(t.Context(), bytes.NewReader(file))
+			require.NoError(t, err)
+			require.LessOrEqual(t, walker.Position.Limit.Offset, walker.First())
 
-		for _, sample := range []int64{0, length / 2, length} {
-			require.NoError(t, Find(t.Context(), walker, sample), name)
-			assert.Equal(t, sample, walker.Index(), name)
-		}
+			length := walker.Position.Limit.Sample
+
+			for _, sample := range []int64{0, length / 2, length} {
+				require.NoError(t, Find(t.Context(), walker, sample))
+				assert.Equal(t, sample, walker.Index())
+			}
+		})
 	}
 }
 

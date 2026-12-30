@@ -5,6 +5,7 @@ package survey
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -30,6 +31,7 @@ func TestLenFailure(t *testing.T) {
 	// The stream goes back right after the last of these frames, which is a foreign one.
 	back := append(first.Part(0, 50), flactest.Noise(173, 2, size, 16).Frame(900)...)
 
+	// Each case has what follows STREAMINFO. The length is always that of the first stream.
 	for name, audio := range map[string][]byte{
 		"one other frame": append(first.From(0), other.Frames[7]...),
 		"another marker":  slices.Concat(first.From(0), flactest.FixedInfo(size, 1), other.From(7)),
@@ -40,7 +42,7 @@ func TestLenFailure(t *testing.T) {
 		"foreign end":     slices.Concat(first.Part(0, 250), flactest.Noise(173, 2, size, 16).Frame(frames-1), first.From(250), first.Frames[10]),
 	} {
 		for _, total := range []uint64{0, frames * size} {
-			t.Run(name, func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s, with a length of %d", name, total), func(t *testing.T) {
 				t.Parallel()
 
 				file := append(flactest.FixedInfo(size, total), audio...)
@@ -70,10 +72,7 @@ func TestLenLongBlocks(t *testing.T) {
 	for _, repeat := range [][2]int{{35, 60}, {40, 41}, {100, 200}} {
 		file := slices.Concat(flactest.FixedInfo(size, 0), made.Part(0, repeat[1]), made.From(repeat[0]))
 
-		walker, err := openFile(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err)
-
-		assert.Equal(t, int64((frames+1)*size), walker.Position.Limit.Sample, "frames repeated from %d to %d", repeat[0], repeat[1])
+		checkLength(t, file, (frames+1)*size, "frames repeated from %d to %d", repeat[0], repeat[1])
 	}
 }
 
@@ -86,10 +85,7 @@ func TestLenNativeThenOgg(t *testing.T) {
 	pages := flactest.OggStream{Segments: 32, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(80, 0), flactest.FixedRecording(195, 2, 60, 80).Frames...)
 	clear(pages[1][184:2041])
 
-	walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(flactest.FixedInfo(100, 0), native.From(0), slices.Concat(pages...))))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(3*100), walker.Position.Limit.Sample)
+	checkLength(t, slices.Concat(flactest.FixedInfo(100, 0), native.From(0), slices.Concat(pages...)), 3*100)
 }
 
 // TestLenLateMarker checks that a marker so close to the end of the file that no STREAMINFO fits after it does not hide
@@ -104,6 +100,7 @@ func TestLenLateMarker(t *testing.T) {
 
 	require.Less(t, len(marker)+len(made.Frames[frames-1]), len(flactest.FixedInfo(size, 0)))
 
+	// from and whole are the bounds of the frames between the foreign ones and the marker.
 	for name, test := range map[string]struct {
 		// total is the number of frames by the length in STREAMINFO.
 		total uint64
@@ -114,13 +111,14 @@ func TestLenLateMarker(t *testing.T) {
 		"in place of a frame": {total: frames, whole: frames - 2, from: 302},
 		"in a cut stream":     {total: frames + 100, whole: frames - 1, from: 303},
 	} {
-		audio := slices.Concat(made.Frames[:300], foreign.Frames[300:303], made.Frames[test.from:test.whole], [][]byte{marker, made.Frames[frames-1]})
-		file := append(flactest.FixedInfo(size, test.total*size), slices.Concat(audio...)...)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		walker, err := openFile(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err, name)
+			audio := slices.Concat(made.Frames[:300], foreign.Frames[300:303], made.Frames[test.from:test.whole], [][]byte{marker, made.Frames[frames-1]})
+			file := append(flactest.FixedInfo(size, test.total*size), slices.Concat(audio...)...)
 
-		assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample, name)
+			checkLength(t, file, frames*size)
+		})
 	}
 }
 
@@ -207,10 +205,7 @@ func TestReadRepeatInPages(t *testing.T) {
 	audio := slices.Insert(flactest.FixedRecording(228, 2, 100, size).Frames, 50, flactest.FixedRecording(229, 2, 11, size).Frames[10])
 	pages := flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(size, 150*size), audio...)
 
-	walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(slices.Concat(pages[:6]...), slices.Concat(pages[1:]...))))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(100*size), walker.Position.Limit.Sample)
+	walker := checkLength(t, slices.Concat(slices.Concat(pages[:6]...), slices.Concat(pages[1:]...)), 100*size)
 	assert.Equal(t, io.ErrUnexpectedEOF, play(walker).end)
 }
 
@@ -244,22 +239,27 @@ func TestJoinedAgain(t *testing.T) {
 
 	stream, other := flactest.FixedRecording(221, 2, count, size), flactest.FixedRecording(222, 2, 2*count, size)
 
+	// Each case has the length in STREAMINFO in frames.
 	for name, total := range map[string]uint64{"right": count, "unknown": 0, "too low": count / 2, "too high": 2 * count} {
-		head := flactest.FixedInfo(size, total*size)
-		pages := flactest.OggStream{Segments: 6, Serial: flactest.FLACSerial}.Pages(head, stream.Frames...)
-		later := flactest.OggStream{Segments: 6, Serial: flactest.FLACSerial}.Pages(head, other.Frames...)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		for _, file := range [][][]byte{slices.Concat(pages[:20], pages), slices.Concat(pages, later)} {
-			walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(file...)))
-			require.NoError(t, err)
+			head := flactest.FixedInfo(size, total*size)
+			pages := flactest.OggStream{Segments: 6, Serial: flactest.FLACSerial}.Pages(head, stream.Frames...)
+			later := flactest.OggStream{Segments: 6, Serial: flactest.FLACSerial}.Pages(head, other.Frames...)
 
-			length := walker.Position.Limit.Sample
-			assert.Equal(t, int64(count*size), length, name)
-			require.NoError(t, Find(t.Context(), walker, length/2), name)
+			for _, file := range [][][]byte{slices.Concat(pages[:20], pages), slices.Concat(pages, later)} {
+				walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(file...)))
+				require.NoError(t, err)
 
-			got := play(walker).samples
-			assert.True(t, slices.Equal(stream.Samples[count*size:], got[:count*size]), name)
-		}
+				length := walker.Position.Limit.Sample
+				assert.Equal(t, int64(count*size), length)
+				require.NoError(t, Find(t.Context(), walker, length/2))
+
+				got := play(walker).samples
+				assert.True(t, slices.Equal(stream.Samples[count*size:], got[:count*size]))
+			}
+		})
 	}
 }
 
@@ -284,6 +284,7 @@ func TestOggStreams(t *testing.T) {
 
 	both := slices.Concat(first.Samples, later.Samples)
 
+	// want holds the samples that Read gives.
 	for name, tt := range map[string]struct {
 		pages [][]byte
 		want  []int32

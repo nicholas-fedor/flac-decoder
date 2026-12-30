@@ -5,6 +5,7 @@ package survey
 
 import (
 	"bytes"
+	"fmt"
 	"slices"
 	"testing"
 
@@ -23,7 +24,6 @@ func TestLenTotal(t *testing.T) {
 	const frames, size = 600, 80
 
 	made, foreign := flactest.FixedRecording(167, 2, frames, size), flactest.FixedRecording(168, 2, 910, size)
-
 	part, other := made.Part, foreign.Part
 
 	// marker is the start of another stream.
@@ -47,6 +47,7 @@ func TestLenTotal(t *testing.T) {
 		alike = append(alike, flactest.Noise(174<<32+seed, 2, size, 16).Frame(40))
 	}
 
+	// want is the length in frames.
 	for name, test := range map[string]struct {
 		audio [][]byte
 		want  int64
@@ -104,14 +105,14 @@ func TestLenTotal(t *testing.T) {
 		"compared after a gap":      {[][]byte{part(0, 300), part(400, 500), marker, other(5, 8), part(503, 598), other(280, 600), part(598, 599), flactest.Damaged(made.Frames[599])}, frames, 0},
 		"too many comparisons":      {[][]byte{part(0, 5), part(6, 330), slices.Concat(alike...), part(330, 600), other(5, 400)}, frames, 395},
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, frames*size), slices.Concat(test.audio...)...)))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		length := walker.Position.Limit.Sample
-		assert.Equal(t, test.want*size, length, name)
+			walker := checkLength(t, append(flactest.FixedInfo(size, frames*size), slices.Concat(test.audio...)...), test.want*size)
 
-		require.NoError(t, Find(t.Context(), walker, length), name)
-		assert.Equal(t, test.after, len(play(walker).samples)/(2*size), name)
+			require.NoError(t, Find(t.Context(), walker, test.want*size))
+			assert.Equal(t, test.after, len(play(walker).samples)/(2*size))
+		})
 	}
 }
 
@@ -130,6 +131,7 @@ func TestLenCrowdedTotal(t *testing.T) {
 	// passes over late ones.
 	strayed := func(at int) [][]byte { return slices.Insert(thin(made.Frames, 280), at, foreign[:2]...) }
 
+	// Each case has the frames of a file.
 	for name, audio := range map[string][][]byte{
 		"the last stretch has the end":  slices.Concat(thin(made.Frames, 255), made.Frames[800:], other),
 		"the end comes after the last":  slices.Concat(thin(made.Frames, 280), made.Frames[850:], repeat),
@@ -140,17 +142,18 @@ func TestLenCrowdedTotal(t *testing.T) {
 		"too many comparisons":          slices.Concat(made.Frames[:60], repeat, made.Frames[60:200], foreign[890:900], made.Frames[100:]),
 		"foreign frames before the end": slices.Concat(thin(made.Frames, 200), made.Frames[600:650], foreign[1060:1070], made.Frames[650:], other),
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, frames*size), slices.Concat(audio...)...)))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		require.Equal(t, int64(frames*size), walker.Position.Limit.Sample, name)
+			walker := checkLength(t, append(flactest.FixedInfo(size, frames*size), slices.Concat(audio...)...), frames*size)
 
-		reaches := func(each timeline.Part) bool { return each.High == walker.Position.Limit }
-		assert.True(t, slices.ContainsFunc(walker.Parts, reaches), "%s, a part up to the end", name)
+			reaches := func(each timeline.Part) bool { return each.High == walker.Position.Limit }
+			assert.True(t, slices.ContainsFunc(walker.Parts, reaches), "a part up to the end")
 
-		for _, at := range []int{3, 63, 99, 597, 851, 860, 869, 878, 887, 896} {
-			requireAt(t, walker, made, int64(at*size+3), name)
-		}
+			for _, at := range []int{3, 63, 99, 597, 851, 860, 869, 878, 887, 896} {
+				requireAt(t, walker, made, int64(at*size+3), "after Measure")
+			}
+		})
 	}
 }
 
@@ -165,16 +168,18 @@ func TestLenConfirmedEnd(t *testing.T) {
 	made, info := flactest.FixedRecording(169, 2, frames, size).Frames, flactest.FixedInfo(size, frames*size)
 	foreign := flactest.FixedRecording(170, 2, 910, size).Frames[900:]
 
+	// Each case has the frames of a file.
 	for name, audio := range map[string][][]byte{
 		"before a repeat": slices.Concat(made, made[100:200], foreign, made[195:210]),
 		"at the end":      slices.Concat(made, made[100:200], foreign),
 	} {
-		pages := flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(info, audio...)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		walker, err := openFile(t.Context(), bytes.NewReader(slices.Concat(pages...)))
-		require.NoError(t, err, name)
+			pages := flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(info, audio...)
 
-		assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample, name)
+			checkLength(t, slices.Concat(pages...), frames*size)
+		})
 	}
 }
 
@@ -185,7 +190,6 @@ func TestLenMarkers(t *testing.T) {
 	const frames, size = 300, 80
 
 	made, foreign := flactest.FixedRecording(167, 2, frames, size), flactest.FixedRecording(168, 2, frames, size)
-
 	part, other := made.Part, foreign.Part
 
 	// lost are damaged frames, which leave their bytes in the file.
@@ -195,6 +199,7 @@ func TestLenMarkers(t *testing.T) {
 	padding := flactest.Block{Type: flactest.TypePadding, Last: true, Body: make([]byte, 100_000)}
 
 	for _, marker := range [][]byte{flactest.FixedInfo(size, 0), flactest.FixedInfo(size, 0, padding)} {
+		// Each case has what follows STREAMINFO.
 		for name, audio := range map[string][][]byte{
 			"it goes back, then a marker": {part(0, 82), other(82, 91), marker, part(82, 217), marker, part(217, 300)},
 			"others before a marker":      {part(0, 98), marker, other(97, 98), part(98, 190), marker, part(190, 300)},
@@ -205,10 +210,11 @@ func TestLenMarkers(t *testing.T) {
 			"others where no look goes":   {part(0, 20), marker, part(20, 290), other(290, 296), part(290, 300)},
 			"others near the end":         {part(0, 146), marker, lost, part(148, 290), marker, other(288, 300), other(86, 97), part(290, 300)},
 		} {
-			walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, frames*size), slices.Concat(audio...)...)))
-			require.NoError(t, err, name)
+			t.Run(fmt.Sprintf("%s, %d bytes of metadata", name, len(marker)), func(t *testing.T) {
+				t.Parallel()
 
-			assert.Equal(t, int64(frames*size), walker.Position.Limit.Sample, "%s, %d bytes of metadata", name, len(marker))
+				checkLength(t, append(flactest.FixedInfo(size, frames*size), slices.Concat(audio...)...), frames*size)
+			})
 		}
 	}
 }
@@ -249,10 +255,7 @@ func TestLenOthersAtEnd(t *testing.T) {
 	made, foreign := flactest.FixedRecording(186, 2, 598, size).Frames, flactest.FixedRecording(187, 2, 600, size).Frames
 	audio := slices.Concat(made[:20], foreign[5:8], made[20:], slices.Repeat(foreign[590:], 30))
 
-	walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 600*size), slices.Concat(audio...)...)))
-	require.NoError(t, err)
-
-	assert.Equal(t, int64(598*size), walker.Position.Limit.Sample)
+	checkLength(t, append(flactest.FixedInfo(size, 600*size), slices.Concat(audio...)...), 598*size)
 }
 
 // TestSurveyCompleted checks which stretch the length in STREAMINFO confirms.
@@ -283,32 +286,40 @@ func TestSurveyCompleted(t *testing.T) {
 	// The first stretch does not end at the length, and the frames of all others but the third differ from its own.
 	for name, test := range map[string]struct {
 		ranges [][2]int64
+		// marked reports whether a marker comes after the first stretch.
+		marked bool
 		want   int
 	}{
-		"frames that the stream lacks": {[][2]int64{{0, 50}, {10, 20}, {50, 60}, {70, 100}}, 3},
-		"frames that it has had":       {[][2]int64{{0, 50}, {10, 20}, {50, 80}, {55, 100}}, -1},
-		"frames below the first ones":  {[][2]int64{{30, 60}, {0, 100}}, 1},
-		"few frames before them":       {[][2]int64{{0, 15}, {10, 100}}, 1},
-		"too many in their place":      {[][2]int64{{0, 35}, {10, 100}}, -1},
-		"few in their place":           {[][2]int64{{0, 80}, {75, 100}}, 1},
-		"the last of two":              {[][2]int64{{0, 10}, {5, 100}, {40, 50}, {20, 100}}, 3},
-		"too many before one repeated": {[][2]int64{{0, 35}, {10, 100}, {40, 45}, {10, 100}}, -1},
-		"that, repeated in part":       {[][2]int64{{0, 40}, {10, 60}, {40, 41}, {20, 100}}, -1},
-		"it goes on past the length":   {[][2]int64{{0, 10}, {5, 100}, {10, 12}, {90, 120}}, 1},
-		"the stream goes past it":      {[][2]int64{{0, 104}, {50, 100}}, 1},
-		"it does, and they start low":  {[][2]int64{{0, 104}, {49, 100}}, -1},
-		"it does, the first ones do":   {[][2]int64{{0, 104}, {10, 20}, {20, 22}, {60, 100}}, -1},
-		"too many, then more of its":   {[][2]int64{{0, 35}, {10, 100}, {40, 41}, {100, 300}}, -1},
-		"few, then many in its place":  {[][2]int64{{0, 15}, {10, 100}, {20, 80}}, 1},
+		"frames that the stream lacks":  {[][2]int64{{0, 50}, {10, 20}, {50, 60}, {70, 100}}, false, 3},
+		"frames that it has had":        {[][2]int64{{0, 50}, {10, 20}, {50, 80}, {55, 100}}, false, -1},
+		"frames below the first ones":   {[][2]int64{{30, 60}, {0, 100}}, false, 1},
+		"few frames before them":        {[][2]int64{{0, 15}, {10, 100}}, false, 1},
+		"too many in their place":       {[][2]int64{{0, 35}, {10, 100}}, false, -1},
+		"few in their place":            {[][2]int64{{0, 80}, {75, 100}}, false, 1},
+		"the last of two":               {[][2]int64{{0, 10}, {5, 100}, {40, 50}, {20, 100}}, false, 3},
+		"too many before one repeated":  {[][2]int64{{0, 35}, {10, 100}, {40, 45}, {10, 100}}, false, -1},
+		"that, repeated in part":        {[][2]int64{{0, 40}, {10, 60}, {40, 41}, {20, 100}}, false, -1},
+		"it goes on past the length":    {[][2]int64{{0, 10}, {5, 100}, {10, 12}, {90, 120}}, false, 1},
+		"the stream goes past it":       {[][2]int64{{0, 104}, {50, 100}}, false, 1},
+		"it does, and they start low":   {[][2]int64{{0, 104}, {49, 100}}, false, -1},
+		"it does, the first ones do":    {[][2]int64{{0, 104}, {10, 20}, {20, 22}, {60, 100}}, false, -1},
+		"too many, then more of its":    {[][2]int64{{0, 35}, {10, 100}, {40, 41}, {100, 300}}, false, -1},
+		"few, then many in its place":   {[][2]int64{{0, 15}, {10, 100}, {20, 80}}, false, 1},
+		"another stream after a marker": {[][2]int64{{0, 15}, {0, 100}}, true, -1},
+		"a marker, and higher numbers":  {[][2]int64{{0, 15}, {10, 100}}, true, 1},
 	} {
-		found = surveyOf([]int{0, 1, 0, 1}[:len(test.ranges)], test.ranges...)
-		found.within.Total, found.origins[1].foreign = 100*partBlock, true
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		if test.want < 0 {
-			assert.Nil(t, found.completed(), name)
-		} else {
-			assert.Same(t, &found.stretches[test.want], found.completed(), name)
-		}
+			checked := surveyOf([]int{0, 1, 0, 1}[:len(test.ranges)], test.ranges...)
+			checked.within.Total, checked.origins[1].foreign, checked.stretches[0].marked = 100*partBlock, true, test.marked
+
+			if test.want < 0 {
+				assert.Nil(t, checked.completed())
+			} else {
+				assert.Same(t, &checked.stretches[test.want], checked.completed())
+			}
+		})
 	}
 
 	found = surveyOf([]int{0, 1, 2, 1}, [2]int64{0, 10}, [2]int64{5, 20}, [2]int64{15, 90}, [2]int64{15, 100})
@@ -322,14 +333,6 @@ func TestSurveyCompleted(t *testing.T) {
 	found = surveyOf([]int{0, 1, 1}, [2]int64{0, 24}, [2]int64{0, 12}, [2]int64{0, 100})
 	found.within.Total, found.origins[1].foreign = 100*partBlock, true
 	assert.Same(t, &found.stretches[2], found.completed(), "the frames of a repeat count once")
-
-	found = surveyOf([]int{0, 1}, [2]int64{0, 15}, [2]int64{0, 100})
-	found.within.Total, found.origins[1].foreign, found.stretches[0].marked = 100*partBlock, true, true
-	assert.Nil(t, found.completed(), "another stream after a marker")
-
-	found = surveyOf([]int{0, 1}, [2]int64{0, 15}, [2]int64{10, 100})
-	found.within.Total, found.origins[1].foreign, found.stretches[0].marked = 100*partBlock, true, true
-	assert.Same(t, &found.stretches[1], found.completed(), "no other stream starts with that number")
 
 	found = surveyOf([]int{0, 1, 2}, [2]int64{0, 15}, [2]int64{0, 10}, [2]int64{0, 100})
 	found.within.Total, found.origins[2].foreign, found.stretches[0].marked = 100*partBlock, true, true
@@ -372,6 +375,7 @@ func TestSurveyStops(t *testing.T) {
 func TestSurveyExceeds(t *testing.T) {
 	t.Parallel()
 
+	// ranges are the first number of each stretch and the one after its last.
 	for name, test := range map[string]struct {
 		ranges [][2]int64
 		want   bool
@@ -384,9 +388,13 @@ func TestSurveyExceeds(t *testing.T) {
 		"after few, then too many":  {[][2]int64{{5, 10}, {10, 60}, {60, 200}}, true},
 		"many frames from number 0": {[][2]int64{{0, 5}, {80, 100}}, true},
 	} {
-		found := surveyOf([]int{0, 1, 2}[:len(test.ranges)], test.ranges...)
-		found.within.Total = 90 * partBlock
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, test.want, found.exceeds(len(test.ranges)-1), name)
+			found := surveyOf([]int{0, 1, 2}[:len(test.ranges)], test.ranges...)
+			found.within.Total = 90 * partBlock
+
+			assert.Equal(t, test.want, found.exceeds(len(test.ranges)-1))
+		})
 	}
 }

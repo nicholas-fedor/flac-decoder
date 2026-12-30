@@ -33,6 +33,7 @@ func TestLenOtherStream(t *testing.T) {
 	cut.Frames[599] = flactest.Damaged(cut.Frames[599])
 	clear(cut.Samples[2*599*size:])
 
+	// Each case has the streams of a file, one after the other.
 	for name, streams := range map[string][]*flactest.Recording{
 		"of the same length":            {first, flactest.FixedRecording(105, 2, 600, size)},
 		"that is shorter":               {first, flactest.FixedRecording(106, 2, 90, size)},
@@ -89,6 +90,7 @@ func TestLenOtherStream(t *testing.T) {
 func TestSurveyAdd(t *testing.T) {
 	t.Parallel()
 
+	// traced is the number of stretches with a known origin, and want is the number of all stretches afterward.
 	for name, test := range map[string]struct {
 		number int64
 		marked bool
@@ -100,11 +102,15 @@ func TestSurveyAdd(t *testing.T) {
 		"after a marker":        {number: 50, marked: true, traced: 0, want: 2},
 		"after a known stretch": {number: 50, marked: false, traced: 1, want: 2},
 	} {
-		found := surveyOf(nil, [2]int64{0, 50})
-		found.traced, found.stretches[0].marked = test.traced, test.marked
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.True(t, found.add(new(rowOf(found.stretches[0].end.Offset, 80, numbered(test.number, 80, false)))), name)
-		assert.Len(t, found.stretches, test.want, name)
+			found := surveyOf(nil, [2]int64{0, 50})
+			found.traced, found.stretches[0].marked = test.traced, test.marked
+
+			assert.True(t, found.add(new(rowOf(found.stretches[0].end.Offset, 80, numbered(test.number, 80, false)))))
+			assert.Len(t, found.stretches, test.want)
+		})
 	}
 
 	found := &survey{stretches: slices.Repeat([]stretch{rowOf(0, 80, numbered(5, 80, false))}, maxStretches)}
@@ -119,6 +125,7 @@ func TestSurveyAddAfter(t *testing.T) {
 
 	const size, short = 80, 40
 
+	// Each case has the last block of the first stretch and the frame that comes after it.
 	for name, test := range map[string]struct {
 		// last is the size of the last block of the first stretch, whose number is 55.
 		last   int
@@ -134,23 +141,27 @@ func TestSurveyAddAfter(t *testing.T) {
 		"after a marker":        {last: short, number: 56, block: short, marked: true, want: 56},
 		"after a full block":    {last: size, number: 56, block: size, marked: false, want: 56},
 	} {
-		found := surveyOf([]int{0}, [2]int64{0, 50})
-		whole := found.stretches[0]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		found.stretches[0].add(timeline.Frame{Offset: whole.end.Offset, Stream: whole.end.Stream, Header: numbered(55, test.last, false)})
-		found.stretches[0].marked = test.marked
+			found := surveyOf([]int{0}, [2]int64{0, 50})
+			whole := found.stretches[0]
 
-		require.True(t, found.add(new(rowOf(whole.end.Offset+frameBytes, size, numbered(test.number, test.block, false)))), name)
+			found.stretches[0].add(timeline.Frame{Offset: whole.end.Offset, Stream: whole.end.Stream, Header: numbered(55, test.last, false)})
+			found.stretches[0].marked = test.marked
 
-		first, next := &found.stretches[0], &found.stretches[1]
-		assert.Equal(t, test.want, next.first.Header.Number, name)
-		assert.Equal(t, test.number, next.last.Header.Number, name)
+			require.True(t, found.add(new(rowOf(whole.end.Offset+frameBytes, size, numbered(test.number, test.block, false)))))
 
-		// Without that block, the first stretch is what it was before.
-		if test.want == 55 {
-			assert.Equal(t, timeline.Place{Offset: first.until, Sample: first.next, Stream: first.until}, first.end, name)
-			assert.Equal(t, []any{whole.last, whole.next, whole.until}, []any{first.last, first.next, next.first.Offset}, name)
-		}
+			first, next := &found.stretches[0], &found.stretches[1]
+			assert.Equal(t, test.want, next.first.Header.Number)
+			assert.Equal(t, test.number, next.last.Header.Number)
+
+			// Without that block, the first stretch is what it was before.
+			if test.want == 55 {
+				assert.Equal(t, timeline.Place{Offset: first.until, Sample: first.next, Stream: first.until}, first.end)
+				assert.Equal(t, []any{whole.last, whole.next, whole.until}, []any{first.last, first.next, next.first.Offset})
+			}
+		})
 	}
 }
 
@@ -158,6 +169,7 @@ func TestSurveyAddAfter(t *testing.T) {
 func TestSurveyCut(t *testing.T) {
 	t.Parallel()
 
+	// Each case has the same two stretches, and another end of the file or length in STREAMINFO.
 	for name, test := range map[string]struct {
 		// total is the length in STREAMINFO, and limit is where the file ends, both in frames.
 		total, limit int64
@@ -172,17 +184,21 @@ func TestSurveyCut(t *testing.T) {
 		"at the length, and so is it": {100, 100, true, true},
 		"past the length":             {60, 60, false, true},
 	} {
-		found := surveyOf([]int{0, 1}, [2]int64{0, 50}, [2]int64{40, 100})
-		found.within.Total, found.origins[1].foreign = test.total*partBlock, test.foreign
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		limit, last := timeline.Place{Offset: 900 * frameBytes, Sample: test.limit * partBlock, Stream: 900 * frameBytes}, &found.stretches[1]
+			found := surveyOf([]int{0, 1}, [2]int64{0, 50}, [2]int64{40, 100})
+			found.within.Total, found.origins[1].foreign = test.total*partBlock, test.foreign
 
-		found.crowded, found.within.Limit = true, limit
-		found.cut()
+			limit, last := timeline.Place{Offset: 900 * frameBytes, Sample: test.limit * partBlock, Stream: 900 * frameBytes}, &found.stretches[1]
 
-		// The stream itself goes on after foreign frames and those past the length.
-		assert.Equal(t, test.moved, last.end == limit, name)
-		assert.Equal(t, test.moved && (test.foreign || test.total > 0), last.origin == 0, name)
+			found.crowded, found.within.Limit = true, limit
+			found.cut()
+
+			// The stream itself goes on after foreign frames and those past the length.
+			assert.Equal(t, test.moved, last.end == limit)
+			assert.Equal(t, test.moved && (test.foreign || test.total > 0), last.origin == 0)
+		})
 	}
 
 	// The last block can be shorter than its number counts.
@@ -205,23 +221,28 @@ func TestSurveyCut(t *testing.T) {
 func TestCutVideo(t *testing.T) {
 	t.Parallel()
 
+	// Each case has the number of bytes that the last stretch shows.
 	for name, bytes := range map[string]int64{"one frame": frameBytes, "nothing": 0} {
-		found := surveyOf([]int{0, 0}, [2]int64{0, 49}, [2]int64{49, 50})
-		last := &found.stretches[1]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		last.end.Offset = last.first.Offset + bytes
+			found := surveyOf([]int{0, 0}, [2]int64{0, 49}, [2]int64{49, 50})
+			last := &found.stretches[1]
 
-		// Half the bytes are those of a video.
-		for at := range found.stretches {
-			row := &found.stretches[at]
+			last.end.Offset = last.first.Offset + bytes
 
-			row.first.Stream, row.end.Stream = row.first.Offset/2, row.end.Offset/2
-		}
+			// Half the bytes are those of a video.
+			for at := range found.stretches {
+				row := &found.stretches[at]
 
-		found.crowded, found.within.Limit = true, timeline.Place{Offset: 90 * frameBytes, Sample: 90 * partBlock}
-		found.cut()
+				row.first.Stream, row.end.Stream = row.first.Offset/2, row.end.Offset/2
+			}
 
-		assert.Equal(t, int64(41*frameBytes/2), last.bytes(), name)
+			found.crowded, found.within.Limit = true, timeline.Place{Offset: 90 * frameBytes, Sample: 90 * partBlock}
+			found.cut()
+
+			assert.Equal(t, int64(41*frameBytes/2), last.bytes())
+		})
 	}
 }
 

@@ -90,6 +90,7 @@ func TestInspectCrowded(t *testing.T) {
 
 	across := slices.Concat(apart, flactest.FixedRecording(178, 2, 600, 80).Frames[1:])
 
+	// stretches is the number of stretches that are left, and compared is the number of comparisons before that.
 	for name, test := range map[string]struct {
 		audio     [][]byte
 		stretches int
@@ -101,20 +102,24 @@ func TestInspectCrowded(t *testing.T) {
 		"many":          {slices.Concat(made[:300], slices.Repeat(made[5:6], 130), made[200:]), 121, 120, true},
 		"many with one": {across, 130, 120, true},
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(80, 0), slices.Concat(test.audio...)...)))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		found, err := explorer{walk: walker}.inspect(t.Context())
-		require.NoError(t, err, name)
+			walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(80, 0), slices.Concat(test.audio...)...)))
+			require.NoError(t, err)
 
-		found.cut()
+			found, err := explorer{walk: walker}.inspect(t.Context())
+			require.NoError(t, err)
 
-		last := found.stretches[len(found.stretches)-1]
+			found.cut()
 
-		assert.Len(t, found.stretches, test.stretches, name)
-		assert.Equal(t, test.compared, found.compared, name)
-		assert.Equal(t, test.crowded, found.crowded, name)
-		assert.Equal(t, walker.Position.Limit.Sample, last.next, name)
+			last := found.stretches[len(found.stretches)-1]
+
+			assert.Len(t, found.stretches, test.stretches)
+			assert.Equal(t, test.compared, found.compared)
+			assert.Equal(t, test.crowded, found.crowded)
+			assert.Equal(t, walker.Position.Limit.Sample, last.next)
+		})
 	}
 }
 
@@ -142,6 +147,7 @@ func TestLenStretches(t *testing.T) {
 	late := flactest.FixedRecording(196, 2, 800, size).Frames[700:]
 	marked := slices.Concat([][]byte{flactest.FixedInfo(size, 0)}, made[400:], [][]byte{flactest.FixedInfo(size, 1)}, late)
 
+	// want is the length in frames.
 	for name, test := range map[string]struct {
 		audio [][]byte
 		want  int64
@@ -151,10 +157,11 @@ func TestLenStretches(t *testing.T) {
 		"another marker after a copy":    {slices.Concat(made[:300], made[100:400], marked), frames},
 		"another format":                 {slices.Concat(made[:300], made[200:400], mono, made[410:]), 400},
 	} {
-		walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, 0), slices.Concat(test.audio...)...)))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, test.want*size, walker.Position.Limit.Sample, name)
+			checkLength(t, append(flactest.FixedInfo(size, 0), slices.Concat(test.audio...)...), test.want*size)
+		})
 	}
 }
 
@@ -171,6 +178,7 @@ func TestLenCrowded(t *testing.T) {
 	// again returns the start of the stream with a frame of it again so many times. Each needs a comparison.
 	again := func(times int) [][]byte { return slices.Concat(made[:300], slices.Repeat(made[5:6], times)) }
 
+	// want is the length in frames.
 	for name, test := range map[string]struct {
 		audio [][]byte
 		want  int64
@@ -183,13 +191,14 @@ func TestLenCrowded(t *testing.T) {
 		"after it, up to the end":               {slices.Concat(thin(made, 256), made[800:]), frames},
 		"another stream after the last":         {slices.Concat(thin(made, 280), made[850:], flactest.FixedRecording(179, 2, 1200, size).Frames), frames},
 	} {
-		// A length that no frame ends at changes nothing.
-		for _, total := range []uint64{0, 1500 * size} {
-			walker, err := openFile(t.Context(), bytes.NewReader(append(flactest.FixedInfo(size, total), slices.Concat(test.audio...)...)))
-			require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			assert.Equal(t, test.want*size, walker.Position.Limit.Sample, name)
-		}
+			// A length that no frame ends at changes nothing.
+			for _, total := range []uint64{0, 1500 * size} {
+				checkLength(t, append(flactest.FixedInfo(size, total), slices.Concat(test.audio...)...), test.want*size, "with a length of %d", total)
+			}
+		})
 	}
 }
 
@@ -242,26 +251,31 @@ func TestLenLongGap(t *testing.T) {
 		starts = append(starts, made[:20+at]...)
 	}
 
+	// Each case has the frames before the gap and after it.
 	for name, audio := range map[string]struct{ before, after [][]byte }{
 		"repeats": {made[:5], slices.Concat(made[7:20], slices.Repeat(made[5:6], repeats))},
 		"starts":  {made[:8], slices.Concat(made[200:210], starts)},
 		// The first frames after the number 0 are those that the first stretch has after the gap.
 		"starts, far": {made[8:16], slices.Concat(made[200:210], slices.Repeat(slices.Concat(made[:1], made[16:24]), repeats))},
 	} {
-		for _, total := range []uint64{0, 800} {
-			info := flactest.FixedInfo(size, total*size)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			// Each frame has a page of its own.
-			pages := flactest.OggStream{Segments: 2, Serial: flactest.FLACSerial}.Pages(info, slices.Concat(audio.before, audio.after)...)
+			for _, total := range []uint64{0, 800} {
+				info := flactest.FixedInfo(size, total*size)
 
-			for kind, file := range map[string][]byte{
-				"native": slices.Concat(info, slices.Concat(audio.before...), gap, slices.Concat(audio.after...)),
-				"ogg":    slices.Concat(slices.Insert(slices.Clone(pages), 1+len(audio.before), gap)...),
-				"pages":  slices.Concat(slices.Insert(pages, 1+len(audio.before), others[1:]...)...),
-			} {
-				assert.Less(t, readsOf(t, file, flactest.ReadSize), 24*len(file)/flactest.ReadSize, "%s, %s, with a length of %d", name, kind, total)
+				// Each frame has a page of its own.
+				pages := flactest.OggStream{Segments: 2, Serial: flactest.FLACSerial}.Pages(info, slices.Concat(audio.before, audio.after)...)
+
+				for kind, file := range map[string][]byte{
+					"native": slices.Concat(info, slices.Concat(audio.before...), gap, slices.Concat(audio.after...)),
+					"ogg":    slices.Concat(slices.Insert(slices.Clone(pages), 1+len(audio.before), gap)...),
+					"pages":  slices.Concat(slices.Insert(pages, 1+len(audio.before), others[1:]...)...),
+				} {
+					assert.Less(t, readsOf(t, file, flactest.ReadSize), 24*len(file)/flactest.ReadSize, "%s, with a length of %d", kind, total)
+				}
 			}
-		}
+		})
 	}
 }
 
@@ -330,6 +344,7 @@ func TestVideoAfterEnd(t *testing.T) {
 
 	rest := slices.Repeat([][]byte{make([]byte, 2000)}, 200)
 
+	// want is the length in frames.
 	for name, test := range map[string]struct {
 		// size is the block size. A frame of 800 samples takes up two pages.
 		size int
@@ -341,20 +356,21 @@ func TestVideoAfterEnd(t *testing.T) {
 		"fewer than four times":     {800, 30, 30},
 		"a little fewer than those": {800, 26, 26},
 	} {
-		made, other := flactest.FixedRecording(307, 2, 99, test.size).Frames, flactest.FixedRecording(308, 2, test.before, test.size).Frames
-		last := flactest.Noise(309, 2, test.size, 16)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		for at := range len(start) / 2 {
-			last.Channels[1][400+at] = int64(int16(binary.BigEndian.Uint16(start[2*at:])))
-		}
+			made, other := flactest.FixedRecording(307, 2, 99, test.size).Frames, flactest.FixedRecording(308, 2, test.before, test.size).Frames
+			last := flactest.Noise(309, 2, test.size, 16)
 
-		frames, total := slices.Concat(made[1:], [][]byte{last.Frame(99)}, rest), uint64(100*test.size/partBlock)
+			for at := range len(start) / 2 {
+				last.Channels[1][400+at] = int64(int16(binary.BigEndian.Uint16(start[2*at:])))
+			}
 
-		for _, video := range []int{0, 3000, 60_000} {
-			walker, err := openFile(t.Context(), bytes.NewReader(flactest.OggVideo(flactest.FixedInfo(partBlock, total*partBlock), func(int, int) int { return video }, other, frames)))
-			require.NoError(t, err, name)
+			frames, total := slices.Concat(made[1:], [][]byte{last.Frame(99)}, rest), uint64(100*test.size/partBlock)
 
-			assert.Equal(t, int64(test.want*test.size), walker.Position.Limit.Sample, "%s, %d", name, video)
-		}
+			for _, video := range []int{0, 3000, 60_000} {
+				checkLength(t, flactest.OggVideo(flactest.FixedInfo(partBlock, total*partBlock), func(int, int) int { return video }, other, frames), int64(test.want*test.size), "with %d bytes of video", video)
+			}
+		})
 	}
 }
