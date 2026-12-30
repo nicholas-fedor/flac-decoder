@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Give bytes outside the pages without waiting by @nicholas-fedor in [#42](https://github.com/nicholas-fedor/flac-decoder/pull/42)
 - Use the STREAMINFO of the stream that plays by @nicholas-fedor in [#40](https://github.com/nicholas-fedor/flac-decoder/pull/40)
 - Play the FLAC stream after one that breaks off in Ogg by @nicholas-fedor in [#38](https://github.com/nicholas-fedor/flac-decoder/pull/38)
 - Report an Ogg stream that lacks its last page as cut by @nicholas-fedor in [#34](https://github.com/nicholas-fedor/flac-decoder/pull/34)
