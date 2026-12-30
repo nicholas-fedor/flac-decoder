@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strings"
 	"testing"
 	"testing/iotest"
 
@@ -43,14 +44,7 @@ func TestReaderBrokenOff(t *testing.T) {
 			for _, source := range []io.Reader{
 				bytes.NewReader(file), &flakyReader{Reader: bytes.NewReader(file), failed: false},
 			} {
-				offsets := collect(t, file, startReader(source).Metadata)
-
-				got := make([]byte, 0, len(offsets))
-				for _, offset := range offsets {
-					got = append(got, file[offset])
-				}
-
-				assert.Equal(t, tt.want, string(got))
+				assert.Equal(t, tt.want, collectBytes(t, file, startReader(source).Metadata))
 			}
 		})
 	}
@@ -62,7 +56,7 @@ func TestReaderBrokenOff(t *testing.T) {
 func TestReaderBrokenOffLater(t *testing.T) {
 	t.Parallel()
 
-	const second = mapping + "\x00\x00\x00" + marker + "more, up to a block after STREAMINFO in the same page"
+	const second = mapping + "\x00\x00\x00" + marker + "\x80ore, up to a block after STREAMINFO in the same page"
 
 	song := slices.Concat(flactest.OggPacket(otherSerial, flagFirst, first), flactest.OggPacket(otherSerial, 0, audio))
 	broken := flactest.OggPacket(flacSerial, flagFirst, first)
@@ -156,4 +150,173 @@ func TestReaderHeldMove(t *testing.T) {
 	got, err = io.ReadAll(reader)
 	require.NoError(t, err)
 	assert.Equal(t, first[mappingSize:]+"\x04tags", string(got))
+}
+
+// TestReaderRenewed checks where the metadata of a stream that has broken off after more than its first page ends. That
+// is before the first page of the next stream, or before another copy of its own, and the metadata starts again there.
+func TestReaderRenewed(t *testing.T) {
+	t.Parallel()
+
+	start, tags := flactest.OggPacket(flacSerial, flagFirst, first), flactest.OggPacket(flacSerial, 0, "\x04tags")
+	next := slices.Concat(
+		flactest.OggPacket(secondSerial, flagFirst, first), flactest.OggPacket(secondSerial, 0, "\x04more"),
+		flactest.OggPacket(secondSerial, 0, audio),
+	)
+
+	for name, tt := range map[string]struct {
+		file []byte
+		want []string
+	}{
+		"another stream":  {slices.Concat(start, tags, next), []string{"fLaCinfo\x04tags", "fLaCinfo\x04more"}},
+		"the same stream": {slices.Concat(start, tags, start, tags), []string{"fLaCinfo\x04tags", "fLaCinfo\x04tags"}},
+		"a damaged first page": {
+			slices.Concat(flactest.Damaged(start), next), []string{first[mappingSize:len(first)-1] + "n", "fLaCinfo\x04more"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			reader := startReader(bytes.NewReader(tt.file))
+
+			for index, want := range tt.want {
+				var start Part
+
+				if index > 0 {
+					part, err := reader.all()
+					require.NoError(t, err)
+
+					start = part
+				}
+
+				assert.Equal(t, want, string(start.Data)+collectBytes(t, tt.file, reader.Metadata))
+			}
+		})
+	}
+}
+
+// TestReaderReplacedLate checks a stream that breaks off after the reader has given its first page, since the metadata
+// can end there or other bytes follow it. The start of the next one comes after it, as complete metadata. It is that in
+// the last copy of the first page.
+func TestReaderReplacedLate(t *testing.T) {
+	t.Parallel()
+
+	const (
+		last  = mapping + "\x00\x00\x00" + marker + "\x80nfo"
+		older = mapping + "\x00\x00\x00" + marker + "older, with as many bytes as STREAMINFO has"
+		newer = mapping + "\x00\x00\x00" + marker + "newer, with as many bytes as STREAMINFO has"
+	)
+
+	next := slices.Concat(
+		flactest.OggPacket(secondSerial, flagFirst, older), flactest.OggPacket(secondSerial, flagFirst, newer),
+		flactest.OggPacket(secondSerial, 0, "\x04tags"), flactest.OggPacket(secondSerial, 0, audio),
+	)
+	want := []byte(newer[mappingSize:][:StartSize])
+	want[len(marker)] |= lastBlock
+
+	for name, start := range map[string][]byte{
+		"the last block": flactest.OggPacket(flacSerial, flagFirst, last),
+		"other bytes":    append(flactest.OggPacket(flacSerial, flagFirst, first), "other"...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			reader := startReader(bytes.NewReader(slices.Concat(start, next)))
+
+			var parts []string
+
+			for {
+				part, err := reader.all()
+				if err != nil {
+					require.Equal(t, io.EOF, err)
+
+					break
+				}
+
+				parts = append(parts, string(part.Data))
+			}
+
+			require.GreaterOrEqual(t, len(parts), 3)
+			assert.Equal(t, []string{string(want), audio}, parts[len(parts)-2:])
+			assert.True(t, reader.Skipped())
+		})
+	}
+}
+
+// TestReaderSkipped checks which metadata lacks the blocks after STREAMINFO, since the reader has gone past them. A move
+// and the first page of a later stream forget it.
+func TestReaderSkipped(t *testing.T) {
+	t.Parallel()
+
+	start, tags := flactest.OggPacket(flacSerial, flagFirst, first), flactest.OggPacket(flacSerial, 0, "\x04tags")
+	next := slices.Concat(flactest.OggPacket(secondSerial, flagFirst, first), flactest.OggPacket(secondSerial, 0, audio))
+
+	for name, tt := range map[string]struct {
+		file []byte
+		want bool
+	}{"a first page": {slices.Concat(start, next), true}, "all metadata": {slices.Concat(start, tags, next), false}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			source := bytes.NewReader(tt.file)
+			reader := startReader(source)
+
+			assert.False(t, reader.Skipped())
+			collect(t, tt.file, reader.Metadata)
+			assert.Equal(t, tt.want, reader.Skipped())
+
+			move(t, reader, source, 0)
+			assert.False(t, reader.Skipped())
+
+			reader = startReader(bytes.NewReader(slices.Concat(
+				tt.file, flactest.OggPacket(flacSerial, flagFirst, first), flactest.OggPacket(flacSerial, 0, audio),
+			)))
+
+			for range 3 {
+				_, err := reader.Metadata()
+				if err != nil {
+					require.Equal(t, io.EOF, err)
+				}
+			}
+
+			var last string
+
+			var lastSb282 strings.Builder
+			for part, err := reader.all(); err == nil; part, err = reader.all() {
+				lastSb282.Write(part.Data)
+			}
+			last += lastSb282.String()
+
+			assert.Equal(t, first[mappingSize:]+audio, last[len(last)-len(first[mappingSize:]+audio):])
+			assert.False(t, reader.Skipped())
+		})
+	}
+}
+
+// TestReaderReplacedUntil checks the start of a stream that takes the place of one with more metadata. The reader gives it
+// when its page starts before the limit, although its first byte comes after that.
+func TestReaderReplacedUntil(t *testing.T) {
+	t.Parallel()
+
+	const second = mapping + "\x00\x00\x00" + marker + "\x00\x00\x00\x22, with as many bytes as STREAMINFO"
+
+	begun := flactest.OggPacket(flacSerial, flagFirst, first)
+	file := slices.Concat(
+		begun, []byte("other"), flactest.OggPacket(secondSerial, flagFirst, second), flactest.OggPacket(secondSerial, 0, audio),
+	)
+	start := int64(len(begun) + len("other"))
+
+	for until, want := range map[int64]error{start: io.EOF, start + 1: nil} {
+		reader := startReader(bytes.NewReader(file))
+
+		// The other bytes show that the first page counts.
+		_, err := reader.all()
+		require.NoError(t, err)
+
+		// Metadata then finds the other stream, and leaves its start to Next.
+		collect(t, file, reader.Metadata)
+		require.NotEmpty(t, reader.held.Data)
+
+		_, err = reader.Next(until)
+		assert.Equal(t, want, err, "until %d", until-start)
+	}
 }

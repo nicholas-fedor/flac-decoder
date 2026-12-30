@@ -37,6 +37,8 @@ type link struct {
 	proven bool
 	// sounds reports whether the reader has met a frame in an intact page of the FLAC stream.
 	sounds bool
+	// replaced reports whether another FLAC stream has just taken the place of the first one, until the reader knows.
+	replaced bool
 	// partial reports whether the format asks for more metadata after the first page of the FLAC stream. That is not so
 	// for a stream that starts with the native marker.
 	partial bool

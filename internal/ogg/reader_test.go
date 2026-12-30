@@ -345,13 +345,12 @@ func TestReaderMetadata(t *testing.T) {
 	}
 }
 
-// TestReaderMetadataOutside checks metadata that starts outside the pages. It goes on there up to the next page, in
-// parts of any size. From that page on, bytes outside the pages are left out again.
+// TestReaderMetadataOutside checks metadata that starts outside the pages. It goes on there up to the first page of a
+// stream, in parts of any size. In that stream, bytes outside the pages are left out again.
 func TestReaderMetadataOutside(t *testing.T) {
 	t.Parallel()
 
 	const junk = "OggSjunk, then fLaC and more of it"
-
 	file := junk + string(flactest.OggPacket(flacSerial, flagFirst, first)) + "other junk" +
 		string(flactest.OggPacket(flacSerial, 0, "\x04tags")) + string(flactest.OggPacket(flacSerial, 0, "\xff\xf8frame"))
 
@@ -362,9 +361,12 @@ func TestReaderMetadataOutside(t *testing.T) {
 
 		part, err := reader.all()
 		require.NoError(t, err)
+		assert.Len(t, collect(t, []byte(file), reader.Metadata), len(junk)-len(part.Data))
 
-		got := collect(t, []byte(file), reader.Metadata)
-		assert.Len(t, got, len(junk)-len(part.Data)+len("fLaCinfo\x04tags"))
+		part, err = reader.all()
+		require.NoError(t, err)
+		assert.Equal(t, first[mappingSize:], string(part.Data))
+		assert.Len(t, collect(t, []byte(file), reader.Metadata), len("\x04tags"))
 		assert.Equal(t, int64(len("other junk")), reader.Omitted())
 		assert.Len(t, collect(t, []byte(file), reader.all), len("\xff\xf8frame"))
 		assert.Zero(t, reader.Omitted())

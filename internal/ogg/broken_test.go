@@ -328,3 +328,33 @@ func TestLinksBrokenOffTwice(t *testing.T) {
 		})
 	}
 }
+
+// TestLinksBeside checks the damaged first page of another FLAC stream. It does not belong to the stream that has started
+// before it. It can be the start of the next stream once that one has ended or gone on.
+func TestLinksBeside(t *testing.T) {
+	t.Parallel()
+
+	beside := damaged(at(200, 2, flagFirst, first))
+
+	for name, tt := range map[string]struct {
+		before []page
+		want   bool
+	}{
+		"after the first page":        {[]page{at(100, 1, flagFirst, first)}, false},
+		"after a damaged first page":  {[]page{damaged(at(100, 1, flagFirst, first))}, true},
+		"after the end of the stream": {[]page{at(100, 1, flagFirst|flagLast, first)}, true},
+		"after audio":                 {[]page{at(0, 1, flagFirst, first), at(100, 1, 0, audio)}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			met := new(links)
+
+			for _, page := range tt.before {
+				takes(t, met, page)
+			}
+
+			assert.Equal(t, tt.want, takes(t, met, beside))
+		})
+	}
+}

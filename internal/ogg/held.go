@@ -9,6 +9,19 @@ import (
 	"io"
 )
 
+// give notes that the reader gives a part.
+//
+// Parameters:
+//   - part: the part.
+//
+// Returns:
+//   - Part: the same one.
+func (r *Reader) give(part Part) Part {
+	r.given = part.Offset + int64(len(part.Data))
+
+	return part
+}
+
 // giveHeld returns the held page, or the start of the stream that has taken its place.
 //
 // The reader then holds none.
@@ -19,6 +32,40 @@ func (r *Reader) giveHeld() Part {
 	part := r.held
 
 	r.held = Part{Data: nil, Offset: 0}
+
+	return r.give(part)
+}
+
+// giveMetadata returns the held page as a part of the metadata.
+//
+// Returns:
+//   - Part: the page or the start.
+//   - error: [io.EOF] when it is the start of another stream after some metadata of the first one. That does not go on
+//     there, so the reader still holds the start.
+func (r *Reader) giveMetadata() (Part, error) {
+	if r.skipped && r.given > r.links.from {
+		return Part{Data: nil, Offset: 0}, io.EOF
+	}
+
+	return r.giveHeld(), nil
+}
+
+// giveStart returns the held page for a caller that does not know which bytes the reader has left out.
+//
+// When the start of another stream has taken the place of the page, its STREAMINFO gets the flag for the last metadata
+// block, since the audio comes next.
+//
+// Returns:
+//   - Part: the page or the start.
+func (r *Reader) giveStart() Part {
+	part := r.giveHeld()
+
+	if r.skipped && len(part.Data) == StartSize {
+		// The link keeps the bytes as they are in the file.
+		part.Data = bytes.Clone(part.Data)
+
+		part.Data[len(marker)] |= lastBlock
+	}
 
 	return part
 }
@@ -43,7 +90,8 @@ func (r *Reader) hold(next page, part Part) {
 		}
 	}
 
-	r.held, r.heldStart, r.apart = Part{Data: bytes.Clone(part.Data), Offset: part.Offset}, next.start(), false
+	r.held, r.heldStart = Part{Data: bytes.Clone(part.Data), Offset: part.Offset}, next.start()
+	r.apart, r.skipped = false, false
 }
 
 // holds reports whether the reader holds a page that starts before an offset.
@@ -84,7 +132,8 @@ func (r *Reader) repeats(next page) bool {
 
 // settled finds out whether what comes next shows which stream goes on, while the reader holds a first page.
 //
-// When another stream has taken the place of that one, its start takes the place of the page.
+// When another stream has taken the place of that one, its start takes the place of the page. When the reader has given
+// the page already, it holds the start too, unless it has given bytes after that.
 //
 // Bytes outside the pages show nothing unless they start with a frame. The first page of the next link shows nothing
 // either.
@@ -97,21 +146,19 @@ func (r *Reader) repeats(next page) bool {
 // Returns:
 //   - bool: whether the page is to be given. It is false when the reader holds none.
 func (r *Reader) settled(next page, part Part, err error) bool {
-	if len(r.held.Data) == 0 {
-		return false
-	}
+	holds := len(r.held.Data) > 0
 
 	if err != nil {
-		return errors.Is(err, io.EOF)
+		return holds && errors.Is(err, io.EOF)
 	}
 
-	// The page can also be that of the other stream itself, once the reader has gone back.
-	if head := r.links.current.replacement(); len(head.Data) > 0 && head.Offset > r.held.Offset {
-		r.held = head
+	head, start := r.links.takeOver()
+	if len(head.Data) > 0 && head.Offset >= max(r.given, r.held.Offset) {
+		r.held, r.heldStart, r.skipped = head, start, true
 		r.omitted, r.repeated = r.omitted-r.repeated, 0
 
 		return true
 	}
 
-	return r.stops(next, part) || len(part.Data) > 0 && !next.stray && !next.begins()
+	return holds && (r.stops(next, part) || len(part.Data) > 0 && !next.stray && !next.begins())
 }

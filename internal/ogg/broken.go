@@ -11,6 +11,8 @@ type span struct {
 	head Part
 	// start is the offset of the first page.
 	start int64
+	// headStart is the offset of the page that holds the head. It is a later one when the first page comes again.
+	headStart int64
 	// latest is the offset of the last page that the reader has met after the first one, or 0 when it has met none.
 	latest int64
 }
@@ -38,13 +40,16 @@ func (l *link) follow(next page) {
 
 // join notes the first page of another FLAC stream of the link.
 //
-// That page can come again, and the earliest one counts.
+// That page can come again. The earliest one tells where the stream starts, and the last one before any later page of
+// the stream describes it.
 //
 // Parameters:
 //   - next: the page.
 func (l *link) join(next page) {
+	head := next.part()
+
 	other, known := l.others[next.serial]
-	if l.owns(next) || known && other.start <= next.start() {
+	if l.owns(next) || known && (other.latest > 0 || other.head.Offset >= head.Offset) {
 		return
 	}
 
@@ -52,12 +57,15 @@ func (l *link) join(next page) {
 		l.others = map[uint32]span{}
 	}
 
-	head := next.part()
+	if !known {
+		other.start = next.start()
+	}
 
 	// The page only stays valid until the next one. A crafted file can start many streams, so no more of it is kept.
-	head.Data = bytes.Clone(head.Data[:min(StartSize, len(head.Data))])
+	other.head = Part{Data: bytes.Clone(head.Data[:min(StartSize, len(head.Data))]), Offset: head.Offset}
+	other.headStart = next.start()
 
-	l.others[next.serial] = span{head: head, start: next.start(), latest: other.latest}
+	l.others[next.serial] = other
 }
 
 // replace makes another FLAC stream of the link the one that counts, when a page shows that the first one has broken
@@ -95,15 +103,7 @@ func (l *link) replace(next page) bool {
 		}
 	}
 
-	l.latest, l.sounds, l.partial = chosen.latest, false, false
+	l.latest, l.sounds, l.partial, l.replaced = chosen.latest, false, false, true
 
 	return true
-}
-
-// replacement returns the start of the FLAC stream when it has taken the place of another one.
-//
-// Returns:
-//   - Part: the start, up to the end of STREAMINFO. It is empty when the first stream still counts.
-func (l *link) replacement() Part {
-	return l.others[l.serial].head
 }

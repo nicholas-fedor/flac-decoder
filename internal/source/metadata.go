@@ -23,6 +23,9 @@ const latestShare = 4
 // Otherwise a wrong size can have led the metadata into the audio, so a search has to go over its bytes again. A file
 // can read them again, so only a stream that cannot seek keeps them.
 //
+// Another stream can start there instead, since the one with the metadata can lack audio. The source then moves to it,
+// also after damage. Chance bytes do not read as the start of a stream.
+//
 // From then on, offsets in the FLAC stream itself count from the end of the metadata. When it is damaged or
 // missing, nothing shows where that is, so all of them are below 0.
 //
@@ -32,22 +35,29 @@ const latestShare = 4
 //
 // Returns:
 //   - timeline.Place: where to search for the first frame. That is the end of the metadata when a frame header comes
-//     there, and its start otherwise.
-//   - error: [ErrRead]. The source has not moved then.
+//     there, or when an Ogg reader has gone past the rest of the metadata. Otherwise it is the start.
+//   - error: [ErrMarker] when another stream starts after the metadata. The unused bytes then start with its marker.
+//     Otherwise [ErrRead]. The source has not moved then.
 func (s *Source) EndMetadata(start timeline.Place, damage error) (timeline.Place, error) {
-	end, omitted := s.stream+int64(s.ahead), int64(0)
+	end := s.stream + int64(s.ahead)
+	omitted, skipped := s.leftOut()
 
-	// A file reads the metadata again as a part of the stream, with the bytes between its pages.
-	if s.Paged() && s.input.file != nil {
-		omitted = s.pages.Omitted()
-	}
-
-	follows, err := s.startsFrame(s.ahead)
+	next, err := s.comesNext(s.ahead)
 	if err != nil {
 		return start, err
 	}
 
-	follows = follows && damage == nil
+	if next == landmarkMarker {
+		s.Pass(s.ahead)
+
+		return s.Place(), ErrMarker
+	}
+
+	if skipped {
+		damage = nil
+	}
+
+	follows := damage == nil && (skipped || next == landmarkHeader)
 
 	if follows || s.input.file != nil {
 		s.Pass(s.ahead)
@@ -55,6 +65,8 @@ func (s *Source) EndMetadata(start timeline.Place, damage error) (timeline.Place
 
 	if damage != nil {
 		end += timeline.Unknown / 2 //nolint:mnd // Half of the range leaves room to count on.
+
+		next = landmarkNone
 	}
 
 	start.Stream -= end + omitted
@@ -63,6 +75,8 @@ func (s *Source) EndMetadata(start timeline.Place, damage error) (timeline.Place
 	if follows {
 		return s.Place(), nil
 	}
+
+	s.missFrame(start.Offset, next)
 
 	return start, nil
 }
@@ -120,6 +134,42 @@ func (s *Source) Seek(offset int64, whence int) (int64, error) {
 	s.MoveTo(timeline.Place{Offset: s.offset + passed, Sample: timeline.Unknown, Stream: s.stream + passed})
 
 	return s.offset, nil
+}
+
+// comesNext returns what comes right after the metadata. It uses no bytes.
+//
+// Parameters:
+//   - after: the number of unused bytes that the metadata takes.
+//
+// Returns:
+//   - landmark: a frame header, a damaged one, the marker of another stream, or nothing of these.
+//   - error: [ErrRead].
+func (s *Source) comesNext(after int) (landmark, error) {
+	for {
+		window := s.buffer.Bytes()[after:]
+		_, failure := frame.Parse(window)
+		// Only a marker at the first byte counts, so the search needs no more than that and the header of its block.
+		at, found := metadata.FindMarker(window[:min(len(window), startHeaderSize)])
+
+		switch {
+		case failure == nil:
+			return landmarkHeader, nil
+		case found:
+			return landmarkMarker, nil
+		case at > 0 && !errors.Is(failure, frame.ErrShortHeader):
+			return afterDamage(window), nil
+		default:
+		}
+
+		err := s.fill(NoLimit)
+		if errors.Is(err, io.EOF) {
+			return landmarkNone, nil
+		}
+
+		if err != nil {
+			return landmarkNone, err
+		}
+	}
 }
 
 // fillMetadata reads once into the buffer, up to where the audio of an Ogg stream starts. The metadata has to have read
@@ -222,28 +272,55 @@ func (s *Source) holdsStart(latest int) bool {
 	return rest.Len() < latest
 }
 
-// startsFrame reports whether a frame header comes after the metadata. It uses no bytes.
-//
-// Parameters:
-//   - after: the number of unused bytes that the metadata takes.
+// leftOut returns what the metadata of an Ogg stream lacks.
 //
 // Returns:
-//   - bool: whether one does.
-//   - error: [ErrRead].
-func (s *Source) startsFrame(after int) (bool, error) {
-	for {
-		_, err := frame.Parse(s.buffer.Bytes()[after:])
-		if !errors.Is(err, frame.ErrShortHeader) {
-			return err == nil, nil
-		}
-
-		err = s.fill(NoLimit)
-		if errors.Is(err, io.EOF) {
-			return false, nil
-		}
-
-		if err != nil {
-			return false, err
-		}
+//   - int64: the number of bytes that a file gives when it reads the metadata again as a part of the stream. They lie
+//     between its pages.
+//   - bool: whether the reader has gone past the blocks after STREAMINFO before it knew that they count. Nothing is
+//     damaged then.
+func (s *Source) leftOut() (int64, bool) {
+	switch {
+	case !s.Paged():
+		return 0, false
+	case s.input.file == nil:
+		return 0, s.pages.Skipped()
+	default:
+		return s.pages.Omitted(), s.pages.Skipped()
 	}
+}
+
+// afterDamage returns what comes right after the metadata when that is neither a frame header nor a marker.
+//
+// Parameters:
+//   - window: the bytes after the metadata.
+//
+// Returns:
+//   - landmark: a damaged header or nothing.
+func afterDamage(window []byte) landmark {
+	// The parser asks for more than the sync code only when it is one.
+	_, err := frame.Parse(window[:min(len(window), syncSize)])
+	if len(window) >= syncSize && errors.Is(err, frame.ErrShortHeader) {
+		return landmarkDamaged
+	}
+
+	return landmarkNone
+}
+
+// missFrame notes that no whole frame header comes right after the metadata.
+//
+// When a damaged one does, no size in the metadata is wrong. Only a marker after it can then start another stream.
+// Otherwise one inside it can, and the metadata leads nowhere.
+//
+// Parameters:
+//   - start: the offset in the file where the metadata starts.
+//   - next: a damaged header, or nothing.
+func (s *Source) missFrame(start int64, next landmark) {
+	if next == landmarkDamaged {
+		s.opened = s.places.after(s.ahead+1) - 1
+
+		return
+	}
+
+	s.addStray(start)
 }

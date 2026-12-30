@@ -15,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
-	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
 )
 
 // application returns an application block.
@@ -168,8 +167,8 @@ func TestFollowScope(t *testing.T) {
 	}
 }
 
-// TestFollowFailure checks that a read error inside the metadata of a later stream comes once and loses no frame. Before
-// the end of STREAMINFO, the next search follows the blocks. After it, the search goes over the bytes that it has.
+// TestFollowFailure checks that a read error inside the metadata of a later stream comes once and loses no frame. The
+// next search follows the blocks again.
 func TestFollowFailure(t *testing.T) {
 	t.Parallel()
 
@@ -191,12 +190,130 @@ func TestFollowFailure(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, int64(8), input.Declared().Samples)
 
-			want := len(start)
-			if cut >= ogg.StartSize {
-				want = bytes.Index(data, inner)
+			require.Equal(t, int64(len(start)), input.Place().Offset)
+		})
+	}
+}
+
+// TestFollowEmpty checks streams without audio before a later one that has some. The STREAMINFO of the last one counts,
+// also when damage or other bytes hide where the metadata before it ends. The marker of data inside the metadata does
+// not count, unless its own metadata leads to a frame.
+func TestFollowEmpty(t *testing.T) {
+	t.Parallel()
+
+	frame := flactest.Noise(1, 2, 80, 16).Frame(0)
+	empty := flactest.FixedInfo(80, 7, application([]byte("some data")))
+	start := flactest.FixedInfo(80, 8, application([]byte("some data")))
+	outer := flactest.FixedInfo(80, 8, application(flactest.FixedInfo(80, 9), []byte("other")))
+
+	for name, tt := range map[string]struct {
+		before []byte
+		start  []byte
+	}{
+		"one":                    {empty, start},
+		"three":                  {bytes.Repeat(empty, 3), start},
+		"a cut one":              {empty[:50], start},
+		"two cut ones":           {slices.Concat(empty[:50], empty[:60]), start},
+		"other bytes":            {append(slices.Clone(empty), "other"...), start},
+		"a marker inside":        {empty, outer},
+		"a marker after cut one": {empty[:50], outer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			data := slices.Concat(tt.before, tt.start, frame)
+
+			for _, stream := range []io.Reader{bytes.NewReader(data), iotest.OneByteReader(bytes.NewReader(data))} {
+				input := newSource(stream)
+				input.FoundFrame()
+
+				_, err := input.FindHeader(t.Context(), NoLimit)
+				require.NoError(t, err)
+				assert.Equal(t, int64(len(tt.before)+len(tt.start)), input.Place().Offset)
+				assert.Equal(t, int64(8), input.Declared().Samples)
+			}
+		})
+	}
+}
+
+// TestFollowEmptyFailure checks that a read error anywhere in a stream without audio, or in the one after it, comes once
+// and changes nothing.
+func TestFollowEmptyFailure(t *testing.T) {
+	t.Parallel()
+
+	head := flactest.FixedInfo(80, 7, application([]byte("some data")))[:50]
+	start := flactest.FixedInfo(80, 8, application([]byte("some data")))
+	data := slices.Concat(head, start, flactest.Noise(1, 2, 80, 16).Frame(0))
+
+	for cut := 1; cut < len(head)+len(start)+4; cut++ {
+		input := newSource(&flactest.Steps{{Data: data[:cut]}, {Err: flactest.ErrBroken}, {Data: data[cut:]}})
+		input.FoundFrame()
+
+		_, err := input.FindHeader(t.Context(), NoLimit)
+		require.ErrorIs(t, err, flactest.ErrBroken, "after %d bytes", cut)
+
+		_, err = input.FindHeader(t.Context(), NoLimit)
+		require.NoError(t, err, "after %d bytes", cut)
+		assert.Equal(t, int64(len(head)+len(start)), input.Place().Offset, "after %d bytes", cut)
+		assert.Equal(t, int64(8), input.Declared().Samples, "after %d bytes", cut)
+	}
+}
+
+// TestFollowMany checks that a search follows markers again further on in the file, once the markers before them that lead
+// nowhere have used up the limit. That goes for a search before the first frame and for one after a frame.
+func TestFollowMany(t *testing.T) {
+	t.Parallel()
+
+	head, next := flactest.FixedInfo(80, 7), flactest.FixedInfo(80, 8)
+	inner := append(flactest.FixedInfo(80, 9), "other"...)
+	strays := slices.Concat(head[:40], bytes.Repeat(inner, maxStrays))
+
+	for _, size := range []int{1000, 2*strayShare + 1000} {
+		for _, later := range []bool{false, true} {
+			input := newSource(bytes.NewReader(slices.Concat(
+				strays, make([]byte, size), next, flactest.Noise(1, 2, 80, 16).Frame(0),
+			)))
+
+			if later {
+				input.FoundFrame()
+			} else {
+				input.opened = int64(len(flactest.Marker))
 			}
 
-			require.Equal(t, int64(want), input.Place().Offset)
-		})
+			input.markers = NoLimit
+
+			_, err := input.FindHeader(t.Context(), NoLimit)
+			follows := size > strayShare
+
+			if follows && !later {
+				require.ErrorIs(t, err, ErrMarker)
+				assert.Equal(t, int64(len(strays)+size), input.Place().Offset)
+
+				continue
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, follows, input.Declared().Samples == 8)
+		}
+	}
+}
+
+// TestFollowStopped checks that a search goes through a chain of streams without audio only up to the offset where the
+// source stops, or up to a count of the work.
+func TestFollowStopped(t *testing.T) {
+	t.Parallel()
+
+	info := flactest.FixedInfo(80, 7)
+	size := int64(len(info))
+
+	for name, limits := range map[string][2]int64{"an offset": {10 * size, NoLimit}, "work": {NoLimit, 10 * size}} {
+		input := newSource(bytes.NewReader(bytes.Repeat(info, 5000)))
+		input.markers = NoLimit
+		input.FoundFrame()
+		input.StopAt(limits[0], limits[1])
+
+		_, err := input.FindHeader(t.Context(), NoLimit)
+		require.Equal(t, io.EOF, err, name)
+		assert.LessOrEqual(t, input.offset, 11*size+readSize, name)
 	}
 }

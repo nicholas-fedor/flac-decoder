@@ -5,6 +5,7 @@ package source
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"slices"
 	"testing"
@@ -307,5 +308,47 @@ func TestEndMetadataAgain(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, first, again)
 		assert.Equal(t, first, input.Place())
+	}
+}
+
+// TestEndMetadataEmpty checks metadata with another stream after it, whole or damaged. The source goes to the marker of
+// that one. Bytes that only look like its start do not count.
+func TestEndMetadataEmpty(t *testing.T) {
+	t.Parallel()
+
+	head := flactest.FixedInfo(100, 0)
+
+	for name, tt := range map[string]struct {
+		after []byte
+		fails bool
+		want  error
+	}{
+		"another stream":              {head, false, ErrMarker},
+		"the start of another stream": {head[:8], false, ErrMarker},
+		"a cut start":                 {head[:7], false, nil},
+		"a marker alone":              {append([]byte(flactest.Marker), "other"...), false, nil},
+		"other bytes before it":       {append([]byte("o"), head...), false, nil},
+		"a failing stream":            {head[:7], true, flactest.ErrBroken},
+	} {
+		for _, damage := range []error{nil, io.ErrUnexpectedEOF} {
+			stream := io.MultiReader(bytes.NewReader(head), iotest.OneByteReader(bytes.NewReader(tt.after)))
+			if tt.fails {
+				stream = io.MultiReader(stream, iotest.ErrReader(flactest.ErrBroken))
+			}
+
+			input := newSource(stream)
+
+			_, err := metadata.Read(input)
+			require.NoError(t, err, name)
+
+			_, err = input.EndMetadata(input.Place(), damage)
+			require.ErrorIs(t, err, tt.want, name)
+
+			if errors.Is(tt.want, ErrMarker) {
+				assert.Equal(t, int64(len(head)), input.Place().Offset, name)
+			} else {
+				assert.Zero(t, input.Place().Offset, name)
+			}
+		}
 	}
 }

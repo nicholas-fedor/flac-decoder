@@ -79,14 +79,9 @@ func TestChainEmptyBesideVideo(t *testing.T) {
 		flactest.OggPacket(flactest.LaterSerial, flactest.OggFirst, "text"), flactest.OggDecoy(0),
 	)
 
-	opened, err := flac.Open(t.Context(), bytes.NewReader(data))
-	require.NoError(t, err)
-
-	streamed, err := flac.OpenStream(t.Context(), bytes.NewBuffer(data))
-	require.NoError(t, err)
-
-	assertPlays(t, opened, nil)
-	assertPlays(t, streamed, nil)
+	for _, decoder := range openBoth(t, data) {
+		assertPlays(t, decoder, nil)
+	}
 }
 
 // TestChainProperties checks an Ogg file whose first FLAC stream breaks off after its first page. The next one has
@@ -168,14 +163,9 @@ func TestChainRepeated(t *testing.T) {
 	for _, copies := range []int{1, 2, 30} {
 		data := slices.Concat(bytes.Repeat(begun, copies), song)
 
-		opened, err := flac.Open(t.Context(), bytes.NewReader(data))
-		require.NoError(t, err)
-
-		streamed, err := flac.OpenStream(t.Context(), bytes.NewBuffer(data))
-		require.NoError(t, err)
-
-		assertPlays(t, opened, want)
-		assertPlays(t, streamed, want)
+		for _, decoder := range openBoth(t, data) {
+			assertPlays(t, decoder, want)
+		}
 	}
 }
 
@@ -210,13 +200,7 @@ func TestChainLater(t *testing.T) {
 
 			data := slices.Concat(tt.before, bytes.Repeat(begun, tt.copies), next)
 
-			opened, err := flac.Open(t.Context(), bytes.NewReader(data))
-			require.NoError(t, err)
-
-			streamed, err := flac.OpenStream(t.Context(), bytes.NewBuffer(data))
-			require.NoError(t, err)
-
-			for _, decoder := range []*flac.Decoder{opened, streamed} {
+			for _, decoder := range openBoth(t, data) {
 				if len(tt.want) > 0 {
 					samples, err := flactest.ReadAll(decoder.Read, 100)
 					require.Equal(t, flac.ErrFormatChanged, err)
@@ -257,14 +241,9 @@ func TestChainGroup(t *testing.T) {
 
 			data := slices.Concat(pages[0], between, others[0], rest)
 
-			opened, err := flac.Open(t.Context(), bytes.NewReader(data))
-			require.NoError(t, err)
-
-			streamed, err := flac.OpenStream(t.Context(), bytes.NewBuffer(data))
-			require.NoError(t, err)
-
-			assertPlays(t, opened, first.Samples)
-			assertPlays(t, streamed, first.Samples)
+			for _, decoder := range openBoth(t, data) {
+				assertPlays(t, decoder, first.Samples)
+			}
 		})
 	}
 }
@@ -281,4 +260,24 @@ func assertPlays(t *testing.T, decoder *flac.Decoder, want []int32) {
 	samples, err := flactest.ReadAll(decoder.Read, 100)
 	assert.Equal(t, io.EOF, err)
 	assert.Equal(t, want, samples)
+}
+
+// openBoth opens a file with Open and OpenStream.
+//
+// Parameters:
+//   - t: the test.
+//   - data: the file.
+//
+// Returns:
+//   - []*flac.Decoder: the two decoders.
+func openBoth(t *testing.T, data []byte) []*flac.Decoder {
+	t.Helper()
+
+	opened, err := flac.Open(t.Context(), bytes.NewReader(data))
+	require.NoError(t, err)
+
+	streamed, err := flac.OpenStream(t.Context(), bytes.NewBuffer(data))
+	require.NoError(t, err)
+
+	return []*flac.Decoder{opened, streamed}
 }

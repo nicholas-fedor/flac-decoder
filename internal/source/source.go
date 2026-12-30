@@ -17,16 +17,6 @@ import (
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
-// Mark is a point in the work of a source that [Source.Return] goes back to.
-type Mark struct {
-	// place is where the last used byte ends.
-	place timeline.Place
-	// declared is the STREAMINFO that a search has gone past since the last used frame, or the zero StreamInfo.
-	declared metadata.StreamInfo
-	// framed reports whether a frame has come since the last marker or move.
-	framed bool
-}
-
 // Source reads a stream and keeps the bytes that the decoder has not used yet.
 type Source struct {
 	// err is an error of the stream that no caller has seen yet, [io.EOF] once the stream has ended,
@@ -34,6 +24,8 @@ type Source struct {
 	err error
 	// pages reads the FLAC stream inside an Ogg stream, or is nil for a native one.
 	pages *ogg.Reader
+	// strays holds the offsets of markers whose metadata has led nowhere, in order. No search follows them again.
+	strays []int64
 	// input is the stream.
 	input input
 	// places tells where in the file the unused bytes are.
@@ -63,6 +55,9 @@ type Source struct {
 	// markers is the offset from which on a search for a frame header also stops at a marker that starts a stream, or
 	// [NoLimit] when no search does.
 	markers int64
+	// opened is the offset after the marker of the stream while its first frame is still to come, or [NoLimit]. Another
+	// stream can start at a later marker.
+	opened int64
 	// released is the offset from which on searches follow the metadata of another stream, or [NoLimit] when none does.
 	released int64
 	// stop is the offset where a search for a frame header ends when its own limit is not before that, or [NoLimit].
@@ -72,9 +67,8 @@ type Source struct {
 	// afterMarker reports whether a search has gone past a marker since the last whole frame or move. The metadata
 	// after it can hold the marker of other data, so no marker stops a search then.
 	afterMarker bool
-	// framed reports whether a frame has come since the last marker or move. Only a marker after one starts another
-	// stream. The metadata after that can hold the marker of other data.
-	framed bool
+	// trust tells what the next marker is, for a search that notes the STREAMINFO of another stream.
+	trust trust
 	// moved reports whether the file has to move to the end of the unused bytes before the next read.
 	moved bool
 }
@@ -86,6 +80,9 @@ const NoLimit int64 = math.MaxInt64
 const (
 	// syncSize is the number of bytes that hold the sync code of a header.
 	syncSize = 2
+	// startHeaderSize is the number of bytes that show the start of a stream. They are its marker and the header of its
+	// first metadata block.
+	startHeaderSize = 8
 	// readSize is the fewest bytes a read has room for.
 	readSize = 32 << 10
 	// maxEmptyReads is the most reads in a row that can give neither bytes nor an error.
@@ -132,11 +129,13 @@ func New(ctx context.Context, src io.Reader) *Source {
 		ahead:       0,
 		held:        landmarkNone,
 		markers:     0,
+		opened:      NoLimit,
+		strays:      nil,
 		released:    NoLimit,
 		stop:        NoLimit,
 		most:        NoLimit,
 		afterMarker: false,
-		framed:      false,
+		trust:       trustNone,
 		moved:       false,
 	}
 }
@@ -198,7 +197,7 @@ func (s *Source) EndAfter(count int) int64 {
 // Returns:
 //   - Mark: the point.
 func (s *Source) Mark() Mark {
-	return Mark{place: s.End(), declared: s.declared, framed: s.framed}
+	return Mark{place: s.End(), declared: s.declared, trust: s.trust}
 }
 
 // More reads more bytes after the unused ones.
@@ -243,7 +242,7 @@ func (s *Source) MoveTo(to timeline.Place) {
 
 	s.end, s.stream = to.Offset, to.Stream
 	s.ahead, s.held, s.afterMarker = 0, landmarkNone, false
-	s.declared, s.framed = metadata.StreamInfo{}, false
+	s.declared, s.trust = metadata.StreamInfo{}, trustNone
 }
 
 // Pass uses the next bytes in the buffer.
@@ -279,7 +278,7 @@ func (s *Source) Place() timeline.Place {
 func (s *Source) Return(mark Mark) {
 	s.MoveTo(mark.place)
 
-	s.declared, s.framed = mark.declared, mark.framed
+	s.declared, s.trust = mark.declared, mark.trust
 }
 
 // Seekable reports whether the source is a file, which can move back.

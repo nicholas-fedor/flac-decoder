@@ -34,6 +34,7 @@ Each part of the decoder gets a row here in the change that adds it. The row nam
 | `internal/timeline`: silence for gaps and its limits | libFLAC, src/libFLAC/stream_decoder.c (`read_frame_`) |
 | `internal/timeline` and `internal/walk`: the start of a stream that is joined midway | RFC 9639, section 10.1, on the first sample number of an Ogg stream, and section 8.5.1, by which a seek point with the offset 0 names the first frame. libFLAC, src/libFLAC/stream_decoder.c (`read_frame_`), which gives no silence before the first frame |
 | `internal/source` and `metadata`: the marker after other bytes | RFC 9639, section 8.2. libFLAC, src/libFLAC/stream_decoder.c (`find_metadata_`) |
+| `internal/source` and `internal/walk`: the STREAMINFO of a stream after one without audio | RFC 9639, sections 6, 8.2 and 9.1.4, for the block that comes first in every stream and describes that stream alone. libFLAC, src/libFLAC/stream_decoder.c (`reset_decoder_internal_` and `FLAC__stream_decoder_finish_link`), which forgets it before the next Ogg stream |
 | `internal/source`: Ogg as a native stream with gaps in its offsets | libFLAC, src/libFLAC/stream_decoder.c (`read_callback_ogg_aspect_`). dr_flac (`drflac__on_read_ogg` and `drflac_oggbs__goto_next_page`) |
 | `internal/walk`: no use of a seek table in Ogg | RFC 9639, section 8.5 |
 | `internal/walk`: the length from the last frame | libFLAC, src/libFLAC/stream_decoder.c (`FLAC__stream_decoder_find_total_samples`) |

@@ -27,6 +27,7 @@ This document explains how the decoder is built and why.
   - [Proving a Frame](#proving-a-frame)
 - [Decoder](#decoder)
   - [Opening a Stream](#opening-a-stream)
+    - [Streams Without Audio](#streams-without-audio)
   - [Format](#format)
   - [Reading Samples](#reading-samples)
   - [Positions](#positions)
@@ -165,7 +166,9 @@ That only holds for a first stream in the format of RFC 9639. A stream that star
 
 A damaged page, or bytes that belong to no page, can hide a page of the first stream. When they come after the first pages of all streams, the first one still counts. It also counts while a move has passed over pages that could be its own. A page that is missing without a trace shows nothing. When the only metadata page of the first stream is lost in that way, the second one can play instead. A stream whose only page has the flag for the last page is complete, and the next FLAC stream starts another group. libFLAC goes on to the next stream only after that flag.
 
-The STREAMINFO of the broken stream says nothing of the second one. The reader therefore holds a first page back until the next page shows whether its stream goes on. It does the same in a later group. When the first page comes several times in a row, only the last copy counts. When another stream takes its place, the STREAMINFO of that one comes instead. At the start of a file, `Open` then reads the rest of that metadata too. `OpenStream` has gone past it by then. A damaged page between the two first pages can be metadata of the first stream, so its STREAMINFO still counts then. In a later group, the same goes for bytes between them that belong to no page. The STREAMINFO of the first stream also counts when it has the flag for the last block, since no reader of the metadata goes on after that.
+The STREAMINFO of the broken stream says nothing of the second one. The reader therefore holds a first page back until the next page shows whether its stream goes on. It does the same in a later group. When the first page comes several times in a row, only the last copy counts. When another stream takes its place, the STREAMINFO of that one comes instead. The reader has gone past the rest of that metadata by then, and the audio comes next. The metadata therefore counts as complete, so a damaged first frame still gives silence. The first page can also be out already, since its STREAMINFO has the flag for the last block or bytes that belong to no page follow it. The STREAMINFO of the other stream then comes after it, and the decoder takes the newer one.
+
+A stream can also break off later in its metadata. The metadata then ends before the first page of the next stream, and [starts again](#streams-without-audio) there. A damaged first page with another number, while the streams of a group start, is that of a stream beside the first one. The reader leaves it out.
 
 The first page of the same stream can also come again, as where a download has started again. RFC 3533 gives every stream of a file a number of its own. libogg, libFLAC and FFmpeg therefore go on with the stream when a later group has its number.
 
@@ -264,11 +267,31 @@ A metadata block or a tag with a wrong size leads into the audio or past the end
 
 A picture can hold a frame header by chance, and the bytes after it then stay in the buffer. The buffer is full at 16 MiB, since no frame is larger. The last quarter of a full buffer then tells what the metadata has led over. Audio goes on to the last byte read. So when that quarter holds a whole frame or a page of an Ogg file, the metadata ends, and the search goes back to the first header. Otherwise the header was chance, or it belongs to a stream inside the metadata. The first three quarters are then given up, and the metadata goes on. The last quarter stays, since the audio can have started in it. A valid stream can still mislead `OpenStream` when its metadata holds a frame header and then whole frames more than 12 MiB later. `Open` follows such metadata to its end.
 
-The marker of the stream counts only until `metadata.Read` has read it. Otherwise every stream would hold all of its metadata. A tag with a wrong size can lead over the marker, and the search then finds it. The metadata after that marker can fill the buffer before any audio comes. The metadata therefore also ends when the blocks after the marker reach into the last quarter of a full buffer.
+A search stops at the marker of the stream only until `metadata.Read` has read it. Otherwise every stream would hold all of its metadata. A later marker in the metadata still stops it, since a [stream without audio](#streams-without-audio) can have broken off before that. `OpenStream` then holds the bytes from there on. A tag with a wrong size can lead over the marker, and the search then finds it. The metadata after that marker can fill the buffer before any audio comes. The metadata therefore also ends when the blocks after the marker reach into the last quarter of a full buffer.
 
 Bytes that `metadata.Read` does not know can come before a stream, such as a tag of another format. When a stream does not start with its marker, the decoder looks for the marker among the bytes that it passes over on the way to the first whole frame. libFLAC looks for the marker in much the same way. Other data can hold the four bytes of the marker, as an MP4 file does. The header of STREAMINFO therefore has to follow them, since that block comes first in every stream. The decoder reads the metadata from the marker on, as at the start of a stream.
 
 The decoder also looks for a page of an Ogg file among the bytes that it passes over, and goes on inside that file. Ogg can therefore come after other bytes too. An Ogg file whose first page is damaged or missing goes on with the next one. When only the start of the first page is damaged, the marker and STREAMINFO in it are read as those of a native stream. The next page then comes in the place of a metadata block, which it would claim to be 6.7 MB long. `metadata.Read` ends there with `ErrMalformed`, so a live stream does not wait for that many bytes.
+
+#### Streams Without Audio
+
+A stream can end before its first frame, as where a download or a web radio breaks off and starts again. The next stream has its own STREAMINFO, and nothing in the first one describes it. RFC 9639 lets a frame leave its bit depth to STREAMINFO, so with the wrong one the audio does not play at all. libFLAC forgets the STREAMINFO of an Ogg stream before it reads the next one. In a native file, it looks for no marker after the metadata.
+
+The decoder takes the STREAMINFO of the stream whose frames play. The metadata of a stream can hold the marker of other data, so a later marker counts in two cases only:
+
+- It comes right after the metadata of the stream before it. In an Ogg file, that metadata also ends where a page starts another stream. Bytes at that place do not read as the start of a stream by chance.
+- The blocks after it lead right to a frame header, to the sync code of a damaged one, or to another marker. This finds the next stream when the first one has broken off inside a block, whose size then leads somewhere into the next stream.
+
+The same holds for a stream without audio after a song.
+
+The metadata can also hold a whole FLAC file, as in an application block. That one does not play while a frame header comes right after the metadata, or the sync code of a damaged one. When damage has destroyed the sync code too, nothing tells the two files apart, and the inner one can play first. The same goes for a stream after a song when its metadata is larger than 1 MiB. A stream that has broken off inside a large picture looks the same, and is far more common.
+
+In these cases, the STREAMINFO of an earlier stream can still count:
+
+- The first stream has broken off inside its metadata, and damage has destroyed the sync code of the first frame of the next one.
+- The metadata of the next stream is larger than 1 MiB or has more than about 120 blocks, and does not come right after that of the first one.
+- A file has more than 32 markers that lead nowhere, and one more for each MiB of the file. A crafted file could otherwise keep the decoder busy for seconds.
+- A native stream follows an Ogg stream that has broken off. `OpenStream` can then have gone past its metadata, and may play nothing of it. `Open` goes back.
 
 ### Format
 
@@ -282,7 +305,7 @@ The walk decodes the first frame of the new format twice. The first time, it onl
 - **Damage:** damaged frames before the change give silence when they have the old format. Those of the new format before its first whole frame give none, since the silence would belong to neither side of the change. `Resyncs` counts them.
 - **Foreign frames:** a whole frame of another format between those of the stream gives two changes. The stream then goes on where it was, with the length and the numbering that it had. A frame belongs to the one of the two that lacks fewer samples before it. When both lack the same, it belongs to the one with its format. The decoder remembers only the stream before the last change for that. When the stream repeats some of its frames right after the foreign one, their numbers go back. That looks like another stream that was joined midway. The numbering and the length of the stream are then lost, so `Position` can be wrong there and a cut at the end does not show.
 - **Length and seeks:** `Len` and `Seek` count the samples up to the first change. The numbers of another stream start again, so an index alone could not name its samples. A seek goes back to the first format.
-- **STREAMINFO:** the decoder notes the STREAMINFO of each stream that it passes over. Its length and its sizes then count in place of the old ones. The header of the first new frame can leave its sample rate or bit depth to it. This holds only where the numbers go back, since damage can leave foreign metadata inside a stream. The later frames of that stream go by the same STREAMINFO. When foreign metadata comes with foreign frames, the headers of the stream after them have to give their format themselves. `StreamInfo` gives it once the format has changed. When the format changes without a new STREAMINFO, the old one stays. The metadata of a stream can hold the marker of other data, so only the first marker after a frame counts. When a stream without any whole frame lies between two others, the third one is therefore taken to have the STREAMINFO of the second.
+- **STREAMINFO:** the decoder notes the STREAMINFO of each stream that it passes over. Its length and its sizes then count in place of the old ones. The header of the first new frame can leave its sample rate or bit depth to it. This holds only where the numbers go back, since damage can leave foreign metadata inside a stream. The later frames of that stream go by the same STREAMINFO. When foreign metadata comes with foreign frames, the headers of the stream after them have to give their format themselves. `StreamInfo` gives it once the format has changed. When the format changes without a new STREAMINFO, the old one stays. The metadata of a stream can hold the marker of other data, so the first marker after a frame counts. A later one before the next frame counts only when it starts the next of several [streams without audio](#streams-without-audio).
 - **Metadata of a later stream:** an application block or a picture can hold whole frames, which are no audio. The decoder therefore follows the sizes of the blocks after the marker. When a frame header comes right after the last block, it goes on there. Otherwise a size can be wrong, so it searches the metadata for frames, as at the start of a file. In these cases, frames inside the metadata still play:
   - The metadata takes more than 1 MiB. Damage can make a block look that large, and a live stream would then wait for bytes that are audio.
   - It has more than about 120 blocks. Without a limit, a crafted file could make the decoder follow thousands of blocks for every frame.
