@@ -259,6 +259,50 @@ func TestPagesShortHeader(t *testing.T) {
 	}
 }
 
+// TestPagesSlowTail checks bytes outside the pages before a source that fails. All of them come before the error, except
+// those at the end that can start a page or a frame.
+func TestPagesSlowTail(t *testing.T) {
+	t.Parallel()
+
+	// held is how many bytes at the end can start a page or a frame.
+	for name, tt := range map[string]struct {
+		tail string
+		held int
+	}{
+		"other bytes":               {"tail", 0},
+		"one byte":                  {"t", 0},
+		"the start of a page":       {"tailOgg", 3},
+		"the start of a frame":      {"tail" + header[:3], 3},
+		"a page start in a header":  {"tail" + header[:2] + "O", 3},
+		"after a whole frame start": {header + "tail", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			data := string(flactest.OggPacket(flacSerial, flagFirst, first)) + tt.tail
+
+			for _, source := range []io.Reader{strings.NewReader(data), iotest.OneByteReader(strings.NewReader(data))} {
+				reader := NewReader(io.MultiReader(source, iotest.ErrReader(flactest.ErrBroken)), nil, 0, findHeader)
+
+				var got []byte
+
+				for {
+					part, err := reader.all()
+					if err != nil {
+						require.ErrorIs(t, err, flactest.ErrBroken)
+
+						break
+					}
+
+					got = append(got, part.Data...)
+				}
+
+				assert.Equal(t, first[mappingSize:]+tt.tail[:len(tt.tail)-tt.held], string(got))
+			}
+		})
+	}
+}
+
 // TestPagesDamage damages a byte of a page. The page still gives its body, or all of its bytes when the damage
 // hides where it ends. It is only lost when it seems to belong to the other stream.
 func TestPagesDamage(t *testing.T) {
