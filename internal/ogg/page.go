@@ -145,6 +145,14 @@ func (p page) begins() bool {
 	return p.intact && p.maps() && len(p.body) > block && p.body[block]&lastBlock == 0
 }
 
+// heads reports whether the page starts a FLAC stream, in the mapping of RFC 9639 or with the native marker.
+//
+// Returns:
+//   - bool: whether it does.
+func (p page) heads() bool {
+	return p.maps() || p.flags&flagContinued == 0 && bytes.HasPrefix(p.body, []byte(marker))
+}
+
 // maps reports whether the page starts a FLAC stream.
 //
 // Returns:
@@ -169,7 +177,7 @@ func (p page) part() Part {
 // Returns:
 //   - bool: whether it shows one.
 func (p page) shows() bool {
-	return p.maps() || p.flags&flagContinued == 0 && bytes.HasPrefix(p.body, []byte(marker)) || p.sounds()
+	return p.heads() || p.sounds()
 }
 
 // sounds reports whether a packet of the page starts as a frame.

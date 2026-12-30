@@ -213,6 +213,20 @@ func collect(t *testing.T, data []byte, read func() (Part, error)) []int64 {
 	}
 }
 
+// collectBytes reads parts until the end, and goes on after a failed read. It returns their bytes.
+func collectBytes(t *testing.T, data []byte, read func() (Part, error)) string {
+	t.Helper()
+
+	offsets := collect(t, data, read)
+
+	got := make([]byte, 0, len(offsets))
+	for _, offset := range offsets {
+		got = append(got, data[offset])
+	}
+
+	return string(got)
+}
+
 // at returns an intact page of 100 bytes that starts at an offset.
 func at(start int64, serial uint32, flags byte, body string) page {
 	return page{segments: nil, body: []byte(body), end: start + 100, size: 100, serial: serial, flags: flags, intact: true, stray: false}

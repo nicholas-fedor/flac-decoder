@@ -45,13 +45,15 @@ func (s *Source) Declared() metadata.StreamInfo {
 // FoundFrame notes that a frame starts at the unused bytes. The metadata after a marker has ended before that, so the
 // next marker stops a search again.
 func (s *Source) FoundFrame() {
-	s.afterMarker, s.framed = false, true
+	s.afterMarker, s.trust, s.opened = false, trustFull, NoLimit
 }
 
 // FoundMarker ends the search for the marker that starts the stream. [metadata.Read] calls it when it has read the
 // marker.
+//
+// Until a frame has come, searches still stop at a later marker whose metadata leads to a frame or to another stream.
 func (s *Source) FoundMarker() {
-	s.markers = NoLimit
+	s.markers, s.opened = NoLimit, s.places.after(s.ahead)
 }
 
 // PassFrame uses a whole frame, which the unused bytes start with. A STREAMINFO before it says nothing of later ones.

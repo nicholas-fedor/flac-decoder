@@ -54,6 +54,22 @@ func (l *links) at(offset int64) *link {
 	return l.met[after-1]
 }
 
+// beside reports whether a page is the first one of another FLAC stream that starts together with the one that counts.
+//
+// A damaged page with another number can belong to that one. While the streams start, a page that holds the start of a
+// stream does not, since that one has its own already.
+//
+// Parameters:
+//   - next: the page.
+//
+// Returns:
+//   - bool: whether it is.
+func (l *links) beside(next page) bool {
+	around := l.current
+
+	return l.opening && around.proven && next.maps() && !around.owns(next) && !around.past(next.start())
+}
+
 // enter finds out whether a page starts a link.
 //
 // All streams of a link start before any of them goes on, so their first pages follow each other. A first page that
@@ -150,7 +166,7 @@ func (l *links) meet(next page) (bool, error) {
 		return false, io.EOF
 	}
 
-	taken := l.current.takes(next)
+	taken := l.current.takes(next) && !l.beside(next)
 
 	l.place(next)
 
@@ -186,7 +202,7 @@ func (l *links) open(start int64) {
 		l.current = &link{
 			streams: map[uint32]bool{}, others: nil, start: start, body: start, end: start,
 			reach: start, covered: start, closed: 0, latest: 0, serial: 0, found: false, passed: false,
-			proven: false, sounds: false, partial: false,
+			proven: false, sounds: false, replaced: false, partial: false,
 		}
 
 		if len(l.met) < maxMet {
@@ -324,6 +340,23 @@ func (l *links) suspects() bool {
 	around := l.at(l.doubt)
 
 	return around != nil && around.found
+}
+
+// takeOver returns the start of the FLAC stream of the current link, once after it has taken the place of another one.
+//
+// Returns:
+//   - Part: the start, up to the end of STREAMINFO. It is empty when none has.
+//   - int64: the offset in the file where the page with that start begins.
+func (l *links) takeOver() (Part, int64) {
+	if l.current == nil || !l.current.replaced {
+		return Part{Data: nil, Offset: 0}, 0
+	}
+
+	l.current.replaced = false
+
+	other := l.current.others[l.current.serial]
+
+	return other.head, other.headStart
 }
 
 // trail notes whether a page of the FLAC stream is whole and has the flag for the last page, when no later bytes are

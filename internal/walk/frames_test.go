@@ -218,7 +218,7 @@ func TestCopied(t *testing.T) {
 	blocks, err := metadata.Read(bytes.NewReader(file))
 	require.NoError(t, err)
 
-	walker.streamInfo.Channels = 1
+	walker.streamInfo.Channels, walker.info.Channels = 1, 1
 
 	_, err = walker.NextHeader(t.Context(), source.NoLimit)
 	require.ErrorIs(t, err, flactest.ErrBroken)

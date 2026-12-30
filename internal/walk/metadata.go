@@ -17,8 +17,8 @@ import (
 // after that block shows that no size was wrong. Otherwise the search starts where the metadata does.
 //
 // Returns:
-//   - error: a read or seek error, or why the metadata cannot be followed to its end. Frames can still
-//     come after damaged metadata.
+//   - error: a read or seek error, [source.ErrMarker] when another stream starts right after the metadata, or why the
+//     metadata cannot be followed to its end. Frames can still come after damaged metadata.
 func (w *Walker) readMetadata() error {
 	start := w.Source.Place()
 
@@ -31,22 +31,20 @@ func (w *Walker) readMetadata() error {
 		return damage
 	}
 
-	w.streamInfo, w.seekTable = blocks.StreamInfo, nil
-	w.implied = w.streamInfo
-	w.Position.Describe(w.streamInfo)
-
-	w.Position.Splice = splice(blocks.SeekTable)
-
-	if w.Source.Indexed() {
-		w.seekTable = blocks.SeekTable
-	}
-
 	start, err := w.Source.EndMetadata(start, damage)
 	if err != nil {
 		return err
 	}
 
-	w.Position.Start = start
+	w.streamInfo, w.seekTable = blocks.StreamInfo, nil
+	w.implied = w.streamInfo
+	w.Position.Describe(w.streamInfo)
+
+	w.Position.Start, w.Position.Splice = start, splice(blocks.SeekTable)
+
+	if w.Source.Indexed() {
+		w.seekTable = blocks.SeekTable
+	}
 
 	return damage
 }

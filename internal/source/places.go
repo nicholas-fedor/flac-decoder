@@ -3,7 +3,12 @@
 
 package source
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
+	"github.com/nicholas-fedor/flac-decoder/metadata"
+)
 
 // run is a row of bytes that lie next to each other in the file.
 type run struct {
@@ -11,6 +16,16 @@ type run struct {
 	start int64
 	// end is the offset in the file after the last byte.
 	end int64
+}
+
+// Mark is a point in the work of a source that [Source.Return] goes back to.
+type Mark struct {
+	// place is where the last used byte ends.
+	place timeline.Place
+	// declared is the STREAMINFO that a search has gone past since the last used frame, or the zero StreamInfo.
+	declared metadata.StreamInfo
+	// trust tells what the next marker is.
+	trust trust
 }
 
 // places tells where in the file the unused bytes of a stream are. Those of a native stream are one run. Between

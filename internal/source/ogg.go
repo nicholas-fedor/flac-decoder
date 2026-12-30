@@ -100,7 +100,7 @@ func (s *Source) ProveJoined(first timeline.Place, next int64) (bool, error) {
 //   - end: the offset in the file where that stream ends, or 0 when nothing shows it. The metadata of a stream that
 //     starts there or after it holds no frames for a search.
 func (s *Source) Release(end int64) {
-	s.markers, s.released = NoLimit, end
+	s.markers, s.opened, s.released = NoLimit, NoLimit, end
 
 	if s.pages != nil {
 		s.pages.Release()

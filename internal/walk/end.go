@@ -19,6 +19,13 @@ import (
 func (w *Walker) finish(end error) {
 	w.silenceRest()
 
+	// Another stream starts before any audio. Its own STREAMINFO tells how long it is.
+	if errors.Is(end, source.ErrMarker) && w.info.Channels == 0 {
+		w.end = end
+
+		return
+	}
+
 	// Foreign frames can bring a marker. It shows the end of the stream only when that is not at the length in
 	// STREAMINFO.
 	if errors.Is(end, source.ErrMarker) && w.Position.Total > 0 {
@@ -41,7 +48,7 @@ func (w *Walker) finish(end error) {
 //   - error: a read error.
 func (w *Walker) harmless() (bool, error) {
 	// While the search looks for the start of the stream, it has none that goes on or that a marker can copy.
-	if !w.Described() {
+	if w.info.Channels == 0 || !w.Described() {
 		return false, nil
 	}
 

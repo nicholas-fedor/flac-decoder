@@ -50,8 +50,8 @@ func (w *Walker) Rewind(ctx context.Context) error {
 	return nil
 }
 
-// Start reads the metadata and decodes the first whole frame. A marker before that frame starts the
-// metadata again.
+// Start reads the metadata and decodes the first whole frame. Where another stream starts before that frame, it reads
+// the metadata of that one instead.
 //
 // Parameters:
 //   - ctx: cancels the search for the frame.
@@ -65,13 +65,19 @@ func (w *Walker) Start(ctx context.Context, src *source.Source) error {
 
 	var damage, err error
 
-	for more := true; more; more = errors.Is(w.end, source.ErrMarker) {
+	for more := true; more; {
 		damage = w.readMetadata()
-		if errors.Is(damage, source.ErrRead) {
+
+		switch {
+		case errors.Is(damage, source.ErrMarker):
+			continue
+		case errors.Is(damage, source.ErrRead):
 			return damage
+		default:
 		}
 
 		err = w.Rewind(ctx)
+		more = errors.Is(w.end, source.ErrMarker)
 	}
 
 	w.Source.Release(0)
