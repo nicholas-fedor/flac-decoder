@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Play the FLAC stream after one that breaks off in Ogg by @nicholas-fedor in [#38](https://github.com/nicholas-fedor/flac-decoder/pull/38)
 - Report an Ogg stream that lacks its last page as cut by @nicholas-fedor in [#34](https://github.com/nicholas-fedor/flac-decoder/pull/34)
 - Skip frames inside the metadata of a later stream by @nicholas-fedor in [#32](https://github.com/nicholas-fedor/flac-decoder/pull/32)
 - Seek past foreign frames of another format by @nicholas-fedor in [#28](https://github.com/nicholas-fedor/flac-decoder/pull/28)
