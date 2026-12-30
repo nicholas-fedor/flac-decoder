@@ -20,16 +20,30 @@ type Part struct {
 //
 // Bytes outside the pages are given too, and so are those of a damaged page. They can hold whole frames.
 type Reader struct {
+	// failure is an error from the source that Read has yet to give, or nil.
+	failure error
 	// rest holds the bytes of the metadata that Read has yet to give.
 	rest []byte
+	// held is the first page of a FLAC stream until the reader has found out whether the stream goes on. It is empty
+	// otherwise.
+	held Part
 	// links tells which pages belong to the FLAC stream.
 	links links
 	// pages cuts the Ogg stream into its pages.
 	pages pages
+	// heldStart is the offset in the file where the held page starts, with its header.
+	heldStart int64
+	// omitted is the number of bytes that Metadata has left out since the last call of Next. They lie outside the pages
+	// or in the first page of a stream that has broken off.
+	omitted int64
+	// repeated is how many of those bytes are in earlier copies of the held page, in the same link. Next does not give
+	// them once another stream has taken the place of that page. It never gives a copy that another one follows with no
+	// bytes outside the pages between them, so those are in neither number.
+	repeated int64
 	// loose reports whether the last part was outside the pages.
 	loose bool
-	// omitted is the number of bytes outside the pages that Metadata has left out since the last call of Next.
-	omitted int64
+	// apart reports whether Metadata has left out bytes outside the pages after the held page.
+	apart bool
 }
 
 // NewReader returns a reader of the FLAC stream inside an Ogg stream.
@@ -47,12 +61,12 @@ type Reader struct {
 //   - *Reader: the reader.
 func NewReader(source io.Reader, head []byte, offset int64, find func(data []byte, ended bool) (int, bool)) *Reader {
 	return &Reader{
-		rest: nil,
+		failure: nil, rest: nil, held: Part{Data: nil, Offset: 0}, heldStart: 0,
 		links: links{
 			current: nil, ending: ending{last: nil, within: nil, barren: 0, bound: 0, drained: false}, met: nil,
 			from: offset, tail: 0, doubt: 0, count: 0, opening: false, unclosed: false,
 		},
-		pages: newPages(source, head, offset, find), loose: false, omitted: 0,
+		pages: newPages(source, head, offset, find), loose: false, omitted: 0, repeated: 0, apart: false,
 	}
 }
 
@@ -102,6 +116,9 @@ func (r *Reader) Joins(before, after int64) bool {
 // It leaves out bytes outside the pages, since they would shift the blocks after them, and ends before a frame that
 // starts among them. When the last part was outside the pages, the metadata has started there and goes on there.
 //
+// A stream can break off after its first page. The metadata is then that of the next stream, up to the end of its
+// STREAMINFO when the reader has gone past the rest.
+//
 // Returns:
 //   - Part: the part.
 //   - error: [io.EOF] when the audio starts, when the file starts with other streams, or at damage that hides
@@ -110,12 +127,16 @@ func (r *Reader) Joins(before, after int64) bool {
 func (r *Reader) Metadata() (Part, error) {
 	for {
 		next, part, err := r.look()
+		if r.settled(next, part, err) {
+			return r.giveHeld(), nil
+		}
+
 		if err != nil {
 			return part, err
 		}
 
 		loose := next.stray && r.loose
-		if !loose && (r.links.lacks(next) || len(part.Data) > 0 && next.starts()) {
+		if !loose && r.stops(next, part) {
 			return Part{Data: nil, Offset: 0}, io.EOF
 		}
 
@@ -124,14 +145,22 @@ func (r *Reader) Metadata() (Part, error) {
 		if loose != next.stray {
 			r.omitted += int64(len(part.Data))
 
+			r.apart = true
+
 			continue
 		}
 
-		if len(part.Data) > 0 {
-			r.loose = loose
+		if len(part.Data) == 0 {
+			continue
+		}
 
+		r.loose = loose
+
+		if !next.begins() {
 			return part, nil
 		}
+
+		r.hold(next, part)
 	}
 }
 
@@ -148,7 +177,7 @@ func (r *Reader) Metadata() (Part, error) {
 func (r *Reader) MoveTo(offset int64) int64 {
 	start := max(offset-maxPageSize+1, 0)
 
-	r.rest = nil
+	r.failure, r.rest, r.held = nil, nil, Part{Data: nil, Offset: 0}
 
 	r.pages.moveTo(start)
 	r.links.move(offset)
@@ -158,6 +187,9 @@ func (r *Reader) MoveTo(offset int64) int64 {
 
 // Next reads the next part of the FLAC stream.
 //
+// When a stream breaks off after its first page, the start of the next one comes in the place of that page. It goes up
+// to the end of STREAMINFO. When the first page comes several times in a row, only the last copy counts.
+//
 // Parameters:
 //   - until: the offset in the file before which the page of the part has to start.
 //
@@ -166,13 +198,18 @@ func (r *Reader) MoveTo(offset int64) int64 {
 //   - error: [io.EOF] when the stream has ended or has no such page, or an error from the source, after which the
 //     next call reads the same part again.
 func (r *Reader) Next(until int64) (Part, error) {
-	r.omitted = 0
+	r.omitted, r.repeated = 0, 0
 
 	start, within := r.Offset(), r.links.current
 
 	// What counts is where the next page starts. After a move, that can be before the target, unlike the offset above.
 	for r.pages.offset+int64(r.pages.used) < until {
 		next, part, err := r.look()
+
+		if r.settled(next, part, err) || r.holds(until) && r.precedes(next, part) {
+			return r.giveHeld(), nil
+		}
+
 		if errors.Is(err, io.EOF) {
 			r.links.ending.remember(start, within, next)
 		}
@@ -183,11 +220,22 @@ func (r *Reader) Next(until int64) (Part, error) {
 
 		r.pages.used = next.size
 
-		if len(part.Data) > 0 {
-			r.loose = next.stray
+		if len(part.Data) == 0 {
+			continue
+		}
 
+		r.loose = next.stray
+
+		if !next.begins() {
 			return part, nil
 		}
+
+		r.hold(next, part)
+	}
+
+	// An error can have left a page that a later limit comes before. It then waits for a call with a higher one.
+	if r.holds(until) {
+		return r.giveHeld(), nil
 	}
 
 	return Part{Data: nil, Offset: 0}, io.EOF
@@ -202,7 +250,9 @@ func (r *Reader) Offset() int64 {
 	return max(r.pages.offset+int64(r.pages.used), r.links.from)
 }
 
-// Omitted returns how many bytes outside the pages Metadata has left out since the last call of Next, which gives them.
+// Omitted returns how many bytes Metadata has left out since the last call of Next, which gives them.
+//
+// They lie outside the pages or in the first page of a stream that has broken off.
 //
 // Returns:
 //   - int64: the number of bytes.
@@ -212,6 +262,9 @@ func (r *Reader) Omitted() int64 {
 
 // Read reads bytes of the metadata, as Metadata does.
 //
+// When the source fails before it shows whether a stream goes on after its first page, Read gives that page before the
+// error.
+//
 // Parameters:
 //   - dst: where the bytes go.
 //
@@ -220,7 +273,18 @@ func (r *Reader) Omitted() int64 {
 //   - error: [io.EOF] after the metadata, or an error from the source.
 func (r *Reader) Read(dst []byte) (int, error) {
 	if len(r.rest) == 0 {
+		err := r.failure
+		if err != nil {
+			r.failure = nil
+
+			return 0, err
+		}
+
 		part, err := r.Metadata()
+		if err != nil && len(r.held.Data) > 0 {
+			part, r.failure, err = r.giveHeld(), err, nil
+		}
+
 		if err != nil {
 			return 0, err
 		}
@@ -269,9 +333,21 @@ func (r *Reader) look() (page, Part, error) {
 		return next, none, err
 	}
 
-	data := next.audio()
+	part := next.part()
+	passed := min(max(r.links.from-part.Offset, 0), int64(len(part.Data)))
 
-	data = data[max(int64(len(data))-(next.end-r.links.from), 0):]
+	return next, Part{Data: part.Data[passed:], Offset: part.Offset + passed}, nil
+}
 
-	return next, Part{Data: data, Offset: next.end - int64(len(data))}, nil
+// stops reports whether the metadata ends before a page, or before bytes outside the pages.
+//
+// Parameters:
+//   - next: the page, or the bytes.
+//   - part: the part of the FLAC stream in it.
+//
+// Returns:
+//   - bool: whether it does. That is where the audio starts, or where the file has shown that it starts with other
+//     streams.
+func (r *Reader) stops(next page, part Part) bool {
+	return r.links.lacks(next) || len(part.Data) > 0 && next.starts()
 }

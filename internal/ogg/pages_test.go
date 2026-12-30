@@ -99,7 +99,8 @@ func TestPagesCutHeader(t *testing.T) {
 func TestPagesGrow(t *testing.T) {
 	t.Parallel()
 
-	info := flactest.OggPacket(flacSerial, flagFirst, first)
+	// Metadata gives the first page of a stream with the native marker before it reads the next one.
+	info := flactest.OggPacket(flacSerial, flagFirst, marker+"info")
 	picture := flactest.OggPacket(flacSerial, 0, strings.Repeat("p", maxSegments*maxSegments))
 	data := slices.Concat(info, picture, picture)
 

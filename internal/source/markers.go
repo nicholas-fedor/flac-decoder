@@ -7,11 +7,9 @@ import (
 	"bytes"
 	"errors"
 
+	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
-
-// startSize is the size in bytes of a marker and the STREAMINFO after it.
-const startSize = 42
 
 // AfterMarker reports whether the source has gone past a marker since the last frame or move.
 //
@@ -90,7 +88,7 @@ func (s *Source) StopAtMarkers(from int64) {
 func (s *Source) startInfo() (metadata.StreamInfo, error) {
 	var none metadata.StreamInfo
 
-	for s.buffer.Len() < startSize {
+	for s.buffer.Len() < ogg.StartSize {
 		_, err := s.More()
 		if errors.Is(err, ErrRead) {
 			return none, err
@@ -102,7 +100,7 @@ func (s *Source) startInfo() (metadata.StreamInfo, error) {
 		}
 	}
 
-	start := bytes.NewReader(s.buffer.Bytes()[:startSize])
+	start := bytes.NewReader(s.buffer.Bytes()[:ogg.StartSize])
 
 	blocks, _ := metadata.Read(start, metadata.TypeStreamInfo) //nolint:errcheck // Only STREAMINFO counts.
 

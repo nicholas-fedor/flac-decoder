@@ -9,6 +9,8 @@ type link struct {
 	// streams holds the number of every stream of the link, and whether the reader has met its first page. It is empty
 	// when the start of the link is missing.
 	streams map[uint32]bool
+	// others holds every FLAC stream of the link but the first one, by its number. It is nil when the link has none.
+	others map[uint32]span
 	// start is the offset in the file of the first page.
 	start int64
 	// body is the offset after the first pages of all streams.
@@ -18,8 +20,13 @@ type link struct {
 	end int64
 	// reach is the offset up to which the file is known to hold no other link. Bytes outside the pages can come last.
 	reach int64
+	// covered is the offset up to which the reader has met every page of the link. A move can leave a gap after it.
+	covered int64
 	// closed is the offset after the last page of the FLAC stream, or 0 before the reader has met it intact.
 	closed int64
+	// latest is the offset of the last page that can be one of the FLAC stream after its first one. Bytes outside the
+	// pages can be one too.
+	latest int64
 	// serial is the number of the FLAC stream, once found.
 	serial uint32
 	// found reports whether the link has a FLAC stream.
@@ -30,6 +37,9 @@ type link struct {
 	proven bool
 	// sounds reports whether the reader has met a frame in an intact page of the FLAC stream.
 	sounds bool
+	// partial reports whether the format asks for more metadata after the first page of the FLAC stream. That is not so
+	// for a stream that starts with the native marker.
+	partial bool
 }
 
 // choose finds out whether a page shows the FLAC stream of the link. The first page that does chooses it. The number in
@@ -58,6 +68,25 @@ func (l *link) confirms(next page) bool {
 	_, known := l.streams[next.serial]
 
 	return next.start() <= l.reach || next.intact && known || l.owns(next)
+}
+
+// cover notes that the reader has met a page of the link, or bytes outside the pages.
+//
+// Parameters:
+//   - next: the page, or the bytes.
+//
+// Returns:
+//   - bool: whether the reader has met every page of the link before them.
+func (l *link) cover(next page) bool {
+	l.reach = max(l.reach, next.end)
+
+	if next.start() > l.covered {
+		return false
+	}
+
+	l.covered = max(l.covered, next.end)
+
+	return true
 }
 
 // differs reports whether the link shows that it does not repeat an earlier one. The number of another FLAC stream
@@ -109,7 +138,7 @@ func (l *link) doubts(next page) bool {
 // Parameters:
 //   - next: the page.
 func (l *link) extend(next page) {
-	l.proven, l.sounds = true, l.sounds || next.sounds()
+	l.proven, l.sounds, l.partial = true, l.sounds || next.sounds(), l.partial || next.maps()
 
 	if next.flags&flagLast != 0 {
 		l.closed = next.end
