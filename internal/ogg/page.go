@@ -77,6 +77,10 @@ const (
 	// mappingSize is the size in bytes of what comes before the marker in that packet. The rest of it are the
 	// second number of the version and the number of metadata blocks.
 	mappingSize = 9
+	// StartSize is the size in bytes of the marker and of STREAMINFO, which comes first after it.
+	StartSize = 42
+	// lastBlock is the flag of the last metadata block, in the first byte of its header.
+	lastBlock = 0x80
 )
 
 // The sync code that starts a frame.
@@ -128,12 +132,35 @@ func (p page) audio() []byte {
 	return p.body
 }
 
+// begins reports whether an intact page starts a FLAC stream whose metadata goes on in later pages.
+//
+// The metadata of a stream that starts with the native marker can end there. It does end there when the first block has
+// the flag for the last one. No reader of the metadata goes on after such a page.
+//
+// Returns:
+//   - bool: whether it does.
+func (p page) begins() bool {
+	const block = mappingSize + len(marker)
+
+	return p.intact && p.maps() && len(p.body) > block && p.body[block]&lastBlock == 0
+}
+
 // maps reports whether the page starts a FLAC stream.
 //
 // Returns:
 //   - bool: whether it does.
 func (p page) maps() bool {
 	return p.flags&flagContinued == 0 && len(p.body) >= mappingSize && bytes.HasPrefix(p.body, []byte(mapping))
+}
+
+// part returns the part of the FLAC stream in the page.
+//
+// Returns:
+//   - Part: the part, which has no bytes when the body has none for the stream.
+func (p page) part() Part {
+	data := p.audio()
+
+	return Part{Data: data, Offset: p.end - int64(len(data))}
 }
 
 // shows reports whether the page belongs to a FLAC stream, as far as its packets show. The first page of a FLAC

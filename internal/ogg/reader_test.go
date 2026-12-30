@@ -382,7 +382,6 @@ func TestReaderDamagedAudio(t *testing.T) {
 	file := slices.Concat(
 		flactest.OggPacket(flacSerial, flagFirst, first), []byte(lost),
 		flactest.OggPacket(otherSerial, flagFirst, first), flactest.OggPacket(otherSerial, 0, "\xff\xf8frame"),
-		flactest.OggPacket(flacSerial, 0, "\x04tags"),
 	)
 
 	reader := NewReader(bytes.NewReader(file), nil, 0, func(data []byte, _ bool) (int, bool) { return 0, string(data) == lost })
@@ -390,5 +389,10 @@ func TestReaderDamagedAudio(t *testing.T) {
 	assert.Len(t, collect(t, file, reader.Metadata), len(first)-mappingSize)
 	assert.Len(t, collect(t, file, reader.all), len(lost)+len(first)-mappingSize+len("\xff\xf8frame"))
 
-	assert.Len(t, collect(t, file, startReader(bytes.NewReader(file)).Metadata), len(first)-mappingSize+len("\x04tags"))
+	other := slices.Concat(
+		flactest.OggPacket(flacSerial, flagFirst, first), []byte(lost),
+		flactest.OggPacket(otherSerial, flagFirst, first), flactest.OggPacket(flacSerial, 0, "\x04tags"),
+	)
+
+	assert.Len(t, collect(t, other, startReader(bytes.NewReader(other)).Metadata), len(first)-mappingSize+len("\x04tags"))
 }

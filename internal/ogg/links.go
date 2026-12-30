@@ -73,6 +73,10 @@ func (l *links) enter(next page) {
 			l.open(start)
 		}
 
+		if l.current.replace(next) {
+			l.forget()
+		}
+
 		l.settle()
 
 		return
@@ -83,11 +87,27 @@ func (l *links) enter(next page) {
 		return
 	}
 
-	if !l.opening && start > l.current.body {
+	// A FLAC stream without audio can end with its first page. Only another FLAC stream then starts a link, since a
+	// video of the same link can start after that page.
+	if !l.opening && start > l.current.body || next.shows() && l.current.past(start) {
 		l.open(start)
 	}
 
 	l.current.body = max(l.current.body, next.end)
+}
+
+// forget drops what the reader knows of the end of the FLAC stream of the current link.
+//
+// It is for when another stream has taken its place.
+func (l *links) forget() {
+	l.ending.forget(l.current)
+
+	l.current.closed = 0
+
+	// The last known bytes of a FLAC stream can also be in a later link.
+	if l.at(l.tail-1) == l.current {
+		l.tail, l.unclosed = 0, false
+	}
 }
 
 // lacks reports whether the link has no FLAC stream although a page shows that all of its streams have started. A
@@ -164,8 +184,9 @@ func (l *links) open(start int64) {
 		l.current = l.met[at]
 	} else {
 		l.current = &link{
-			streams: map[uint32]bool{}, start: start, body: start, end: start, reach: start, closed: 0, serial: 0,
-			found: false, passed: false, proven: false, sounds: false,
+			streams: map[uint32]bool{}, others: nil, start: start, body: start, end: start,
+			reach: start, covered: start, closed: 0, latest: 0, serial: 0, found: false, passed: false,
+			proven: false, sounds: false, partial: false,
 		}
 
 		if len(l.met) < maxMet {
@@ -182,8 +203,8 @@ func (l *links) open(start int64) {
 // Parameters:
 //   - next: the bytes.
 func (l *links) pass(next page) {
-	if l.current != nil && next.start() <= l.current.reach {
-		l.current.reach = max(l.current.reach, next.end)
+	if l.current != nil && next.start() <= l.current.reach && l.current.cover(next) {
+		l.current.latest = max(l.current.latest, next.start())
 	}
 
 	if next.starts() {
@@ -203,7 +224,9 @@ func (l *links) place(next page) {
 		return
 	}
 
-	current.reach = max(current.reach, next.end)
+	if current.cover(next) {
+		current.follow(next)
+	}
 
 	// The header of a damaged page can be wrong. Another page then shows whether the link goes on after it.
 	if !next.intact {
@@ -238,6 +261,10 @@ func (l *links) remember(next page) {
 	}
 
 	l.current.streams[next.serial] = started || next.flags&flagFirst != 0
+
+	if next.flags&flagFirst != 0 && next.shows() {
+		l.current.join(next)
+	}
 }
 
 // search finds the links that start before an offset.

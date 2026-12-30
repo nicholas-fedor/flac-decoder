@@ -373,3 +373,19 @@ func TestReadOgg(t *testing.T) {
 	_, err = Read(io.MultiReader(bytes.NewReader(other), iotest.ErrReader(flactest.ErrBroken)))
 	require.ErrorIs(t, err, flactest.ErrBroken)
 }
+
+// TestReadOggFailure checks a source that fails after the first page of a stream in Ogg. Read gives the STREAMINFO in
+// that page along with the error of the source.
+func TestReadOggFailure(t *testing.T) {
+	t.Parallel()
+
+	comment := flactest.Block{Type: flactest.TypeVorbisComment, Last: false, Body: nil}
+	page := flactest.OggStream{Segments: 1, Serial: 1}.Pages(flactest.FixedInfo(80, 8, comment))[0]
+
+	for _, failure := range []error{flactest.ErrBroken, io.ErrUnexpectedEOF} {
+		blocks, err := Read(io.MultiReader(bytes.NewReader(page), &flactest.Steps{{Data: nil, Err: failure}}))
+
+		require.ErrorIs(t, err, failure)
+		assert.Equal(t, int64(8), blocks.StreamInfo.Samples)
+	}
+}

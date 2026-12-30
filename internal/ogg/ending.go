@@ -46,6 +46,20 @@ func (e *ending) empty(offset int64, current *link) bool {
 	return e.within != nil && e.within == current && offset >= e.barren
 }
 
+// forget drops what is known from the FLAC stream of a link, once another stream has taken its place.
+//
+// Parameters:
+//   - current: the link, which still knows the last page of the first stream.
+func (e *ending) forget(current *link) {
+	if e.bound == current.closed {
+		e.bound = 0
+	}
+
+	if e.within == current {
+		e.within = nil
+	}
+}
+
 // limit notes where the FLAC stream has ended, once the reader has met its last page.
 //
 // Parameters:

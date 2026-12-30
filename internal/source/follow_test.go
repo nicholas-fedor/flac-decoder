@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
+	"github.com/nicholas-fedor/flac-decoder/internal/ogg"
 )
 
 // application returns an application block.
@@ -191,7 +192,7 @@ func TestFollowFailure(t *testing.T) {
 			require.Equal(t, int64(8), input.Declared().Samples)
 
 			want := len(start)
-			if cut >= startSize {
+			if cut >= ogg.StartSize {
 				want = bytes.Index(data, inner)
 			}
 
