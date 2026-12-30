@@ -111,6 +111,23 @@ func (p *pages) followed(size int) (bool, error) {
 	return bytes.HasPrefix(data[size:], []byte(Capture)), err
 }
 
+// frame finds the first frame among some bytes. There is none for a reader of the metadata.
+//
+// Parameters:
+//   - head: the bytes.
+//   - ended: whether a frame header that they end inside counts.
+//
+// Returns:
+//   - int: the offset where a frame can start, or the number of bytes when none can.
+//   - bool: whether one does.
+func (p *pages) frame(head []byte, ended bool) (int, bool) {
+	if p.find == nil {
+		return len(head), false
+	}
+
+	return p.find(head, ended)
+}
+
 // gap finds where the next page can start, at least one byte ahead.
 //
 // Returns:
@@ -123,8 +140,9 @@ func (p *pages) gap() (int, bool) {
 	return at + 1, found
 }
 
-// loose reports whether the first bytes of what comes next show that they belong to no page. The start of a page after
-// them shows it, and so does a whole frame header.
+// loose reports whether the first bytes of what comes next show that they belong to no page, and that the first of them
+// need not wait for more. The start of a page after them shows it, and so does a whole frame header. So does a first
+// byte that can start neither.
 //
 // Parameters:
 //   - head: the bytes, at most as many as a page header has.
@@ -133,13 +151,17 @@ func (p *pages) gap() (int, bool) {
 //   - bool: whether they do.
 func (p *pages) loose(head []byte) bool {
 	at, found := Find(head)
-	if found || p.find == nil {
-		return found && at > 0
+	if found {
+		return at > 0
 	}
 
-	_, found = p.find(head, false)
+	first, framed := p.frame(head, false)
+	if at < len(head) {
+		// A page that starts at the end can cut a frame header before it. That header still counts.
+		first, _ = p.frame(head[:at], false)
+	}
 
-	return found
+	return framed || first > 0
 }
 
 // moveTo goes to an offset in the file. The caller then has to move the source there.
@@ -308,12 +330,13 @@ func (p *pages) rest(head []byte) page {
 	}
 }
 
-// start reads until it shows what comes next. As many bytes as a page header has always show it. Fewer do when they
-// belong to no page. It asks for no byte more, since the source can be slow to give it, or fail.
+// start reads until it shows what comes next. As many bytes as a page header has always show it. Fewer do when the
+// first ones belong to no page. It asks for no byte more, since the source can be slow to give it, or fail.
 //
 // Returns:
-//   - head: the bytes. There are fewer than in a page header only when they belong to no page or the file ends.
-//   - loose: whether they show that they belong to no page.
+//   - head: the bytes. There are fewer than in a page header only when the first ones belong to no page, or when the
+//     file ends.
+//   - loose: whether the first ones belong to no page.
 //   - err: an error from the source.
 //
 //nolint:nonamedreturns // The returns need names.
@@ -348,15 +371,10 @@ func (p *pages) start() (head []byte, loose bool, err error) {
 //   - page: the bytes, at least one.
 func (p *pages) stray(size int, ended bool) page {
 	head, _ := p.buffer.Peek(size) //nolint:errcheck // The buffer holds these bytes.
-	framed := false
 
-	if p.find != nil {
-		at, found := p.find(head, ended)
-		if at > 0 {
-			size = at
-		} else {
-			framed = found
-		}
+	at, framed := p.frame(head, ended)
+	if at > 0 {
+		size, framed = at, false
 	}
 
 	return page{
