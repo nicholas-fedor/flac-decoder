@@ -48,14 +48,17 @@ func (e *ending) empty(offset int64, current *link) bool {
 
 // forget drops what is known from the FLAC stream of a link, once another stream has taken its place.
 //
+// Whether a later link repeats the last one depends on the stream of the last one. When that changes, nothing that is
+// known of the end counts.
+//
 // Parameters:
 //   - current: the link, which still knows the last page of the first stream.
 func (e *ending) forget(current *link) {
-	if e.bound == current.closed {
+	if current == e.last || e.bound == current.closed {
 		e.bound = 0
 	}
 
-	if e.within == current {
+	if current == e.last || current == e.within {
 		e.within = nil
 	}
 }

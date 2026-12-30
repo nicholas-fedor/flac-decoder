@@ -4,6 +4,7 @@
 package ogg
 
 import (
+	"io"
 	"slices"
 	"testing"
 
@@ -208,6 +209,47 @@ func TestLinksBrokenOffEnd(t *testing.T) {
 
 			takes(t, met, at(700, 2, flagLast, audio))
 			assert.Equal(t, int64(800), met.current.closed)
+		})
+	}
+}
+
+// TestLinksBrokenOffRepeat checks a stream that is confined to a link whose first FLAC stream has broken off. A later
+// link repeats the second one. The reader goes on into it, also when it has met that link before the second one has
+// taken the place of the first.
+func TestLinksBrokenOffRepeat(t *testing.T) {
+	t.Parallel()
+
+	start := []page{at(0, 1, flagFirst, first), at(100, 2, flagFirst, first)}
+	later := []page{at(300, 2, flagFirst, first), at(400, 2, 0, audio)}
+
+	for name, early := range map[string]bool{"in turn": false, "after an early look": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			met := new(links)
+
+			for _, page := range start {
+				takes(t, met, page)
+			}
+
+			met.ending.last = met.current
+
+			if early {
+				met.move(300)
+
+				_, err := met.meet(later[0])
+				assert.Equal(t, io.EOF, err)
+
+				met.ending.remember(0, met.at(0), later[0])
+			}
+
+			met.move(0)
+
+			for _, page := range slices.Concat(start, []page{at(200, 2, 0, audio)}, later) {
+				takes(t, met, page)
+			}
+
+			assert.True(t, takes(t, met, at(500, 2, 0, audio)))
 		})
 	}
 }

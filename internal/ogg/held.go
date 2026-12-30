@@ -25,23 +25,25 @@ func (r *Reader) giveHeld() Part {
 
 // hold keeps the first page of a FLAC stream until the reader has found out whether the stream goes on.
 //
-// The page takes the place of the one held so far, which counts as left out.
+// The page takes the place of the one held so far. That one counts as left out when Next would give it.
 //
 // Parameters:
 //   - next: the page.
 //   - part: the part of the FLAC stream in it.
 func (r *Reader) hold(next page, part Part) {
-	size := int64(len(r.held.Data))
+	if !r.repeats(next) {
+		size := int64(len(r.held.Data))
 
-	r.omitted += size
+		r.omitted += size
 
-	if r.links.at(r.held.Offset) == r.links.current {
-		r.repeated += size
-	} else {
-		r.repeated = 0
+		if r.links.at(r.held.Offset) == r.links.current {
+			r.repeated += size
+		} else {
+			r.repeated = 0
+		}
 	}
 
-	r.held, r.heldStart = Part{Data: bytes.Clone(part.Data), Offset: part.Offset}, next.start()
+	r.held, r.heldStart, r.apart = Part{Data: bytes.Clone(part.Data), Offset: part.Offset}, next.start(), false
 }
 
 // holds reports whether the reader holds a page that starts before an offset.
@@ -53,6 +55,31 @@ func (r *Reader) hold(next page, part Part) {
 //   - bool: whether it does.
 func (r *Reader) holds(until int64) bool {
 	return len(r.held.Data) > 0 && r.heldStart < until
+}
+
+// precedes reports whether the held page comes before the next part that Next gives. Every byte counts there, so it
+// comes before all others. Only another copy of the page takes its place.
+//
+// Parameters:
+//   - next: the next page, or the bytes before it.
+//   - part: the part of the FLAC stream in it.
+//
+// Returns:
+//   - bool: whether it does. It is false when the next page has no part.
+func (r *Reader) precedes(next page, part Part) bool {
+	return len(part.Data) > 0 && !r.repeats(next)
+}
+
+// repeats reports whether a page is another copy of the held one, in the same link and with no bytes outside the pages
+// between them. Only the last copy then counts, since the metadata goes on after that one.
+//
+// Parameters:
+//   - next: a page of the FLAC stream, or bytes outside the pages.
+//
+// Returns:
+//   - bool: whether it is.
+func (r *Reader) repeats(next page) bool {
+	return next.begins() && !r.apart && r.links.at(r.held.Offset) == r.links.current
 }
 
 // settled finds out whether what comes next shows which stream goes on, while the reader holds a first page.

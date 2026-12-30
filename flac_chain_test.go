@@ -180,7 +180,8 @@ func TestChainRepeated(t *testing.T) {
 }
 
 // TestChainLater checks a FLAC stream that breaks off after its first page where the reader does not read metadata.
-// That is after a whole song, or after other bytes at the start of the file. The STREAMINFO of the next one has to count.
+// That is after a whole song, or after other bytes at the start of the file. The STREAMINFO of the next one has to count,
+// also when the first page of the broken one comes several times.
 func TestChainLater(t *testing.T) {
 	t.Parallel()
 
@@ -198,14 +199,16 @@ func TestChainLater(t *testing.T) {
 
 	for name, tt := range map[string]struct {
 		before []byte
+		copies int
 		want   []int32
 	}{
-		"after a song": {song, first.Samples}, "after other bytes": {[]byte("other"), nil},
+		"after a song": {song, 1, first.Samples}, "after a song, three times": {song, 3, first.Samples},
+		"after other bytes": {[]byte("other"), 1, nil}, "after other bytes, twice": {[]byte("other"), 2, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			data := slices.Concat(tt.before, begun, next)
+			data := slices.Concat(tt.before, bytes.Repeat(begun, tt.copies), next)
 
 			opened, err := flac.Open(t.Context(), bytes.NewReader(data))
 			require.NoError(t, err)

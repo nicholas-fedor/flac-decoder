@@ -135,3 +135,25 @@ func TestReaderHeldPast(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, first[mappingSize:], string(part.Data))
 }
+
+// TestReaderHeldMove checks a move after the source has failed right behind the held page. The error that Read has yet to
+// give belongs to the place before the move, so Read goes on from the new one.
+func TestReaderHeldMove(t *testing.T) {
+	t.Parallel()
+
+	page := flactest.OggPacket(flacSerial, flagFirst, first)
+	reader := startReader(io.MultiReader(bytes.NewReader(page), iotest.ErrReader(flactest.ErrBroken)))
+
+	got := make([]byte, len(first)-mappingSize)
+	_, err := io.ReadFull(reader, got)
+	require.NoError(t, err)
+
+	file := bytes.NewReader(slices.Concat(page, flactest.OggPacket(flacSerial, 0, "\x04tags")))
+	reader.pages.source = file
+
+	move(t, reader, file, 0)
+
+	got, err = io.ReadAll(reader)
+	require.NoError(t, err)
+	assert.Equal(t, first[mappingSize:]+"\x04tags", string(got))
+}

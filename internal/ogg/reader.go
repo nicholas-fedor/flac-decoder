@@ -37,10 +37,13 @@ type Reader struct {
 	// or in the first page of a stream that has broken off.
 	omitted int64
 	// repeated is how many of those bytes are in earlier copies of the held page, in the same link. Next does not give
-	// them once another stream has taken the place of that page.
+	// them once another stream has taken the place of that page. It never gives a copy that another one follows with no
+	// bytes outside the pages between them, so those are in neither number.
 	repeated int64
 	// loose reports whether the last part was outside the pages.
 	loose bool
+	// apart reports whether Metadata has left out bytes outside the pages after the held page.
+	apart bool
 }
 
 // NewReader returns a reader of the FLAC stream inside an Ogg stream.
@@ -63,7 +66,7 @@ func NewReader(source io.Reader, head []byte, offset int64, find func(data []byt
 			current: nil, ending: ending{last: nil, within: nil, barren: 0, bound: 0, drained: false}, met: nil,
 			from: offset, tail: 0, doubt: 0, count: 0, opening: false, unclosed: false,
 		},
-		pages: newPages(source, head, offset, find), loose: false, omitted: 0, repeated: 0,
+		pages: newPages(source, head, offset, find), loose: false, omitted: 0, repeated: 0, apart: false,
 	}
 }
 
@@ -142,6 +145,8 @@ func (r *Reader) Metadata() (Part, error) {
 		if loose != next.stray {
 			r.omitted += int64(len(part.Data))
 
+			r.apart = true
+
 			continue
 		}
 
@@ -172,7 +177,7 @@ func (r *Reader) Metadata() (Part, error) {
 func (r *Reader) MoveTo(offset int64) int64 {
 	start := max(offset-maxPageSize+1, 0)
 
-	r.rest, r.held = nil, Part{Data: nil, Offset: 0}
+	r.failure, r.rest, r.held = nil, nil, Part{Data: nil, Offset: 0}
 
 	r.pages.moveTo(start)
 	r.links.move(offset)
@@ -183,7 +188,7 @@ func (r *Reader) MoveTo(offset int64) int64 {
 // Next reads the next part of the FLAC stream.
 //
 // When a stream breaks off after its first page, the start of the next one comes in the place of that page. It goes up
-// to the end of STREAMINFO.
+// to the end of STREAMINFO. When the first page comes several times in a row, only the last copy counts.
 //
 // Parameters:
 //   - until: the offset in the file before which the page of the part has to start.
@@ -201,8 +206,7 @@ func (r *Reader) Next(until int64) (Part, error) {
 	for r.pages.offset+int64(r.pages.used) < until {
 		next, part, err := r.look()
 
-		// Every byte counts here, so the page also comes before any others.
-		if r.settled(next, part, err) || len(part.Data) > 0 && r.holds(until) {
+		if r.settled(next, part, err) || r.holds(until) && r.precedes(next, part) {
 			return r.giveHeld(), nil
 		}
 
