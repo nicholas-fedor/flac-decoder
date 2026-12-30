@@ -4,6 +4,7 @@
 package flactest
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +14,7 @@ import (
 func TestHeaderBytes(t *testing.T) {
 	t.Parallel()
 
+	// want lacks the CRC-8 at the end of the header.
 	tests := []struct {
 		name   string
 		header Header
@@ -72,6 +74,7 @@ func TestFrame(t *testing.T) {
 func TestCodedNumber(t *testing.T) {
 	t.Parallel()
 
+	// want holds the bytes of the number.
 	tests := []struct {
 		number uint64
 		want   []byte
@@ -93,6 +96,10 @@ func TestCodedNumber(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		assert.Equal(t, tt.want, CodedNumber(tt.number), "%#x", tt.number)
+		t.Run(fmt.Sprintf("%#x", tt.number), func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, CodedNumber(tt.number))
+		})
 	}
 }

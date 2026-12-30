@@ -40,6 +40,7 @@ func TestEmpty(t *testing.T) {
 		false: slices.Concat(flactest.FixedInfo(80, 0), before.From(0)),
 	}
 
+	// empty is what comes before the whole stream, and ogg reports whether the file is an Ogg one.
 	for name, tt := range map[string]struct {
 		empty []byte
 		ogg   bool
@@ -56,6 +57,7 @@ func TestEmpty(t *testing.T) {
 		"Ogg with nothing but STREAMINFO":      {bare, true},
 		"Ogg with nothing but the first pages": {slices.Concat(empty[0], bare), true},
 	} {
+		// song is what comes before the streams without audio.
 		for place, song := range map[string][]byte{"at the start": nil, "after a song": songs[tt.ogg]} {
 			t.Run(name+", "+place, func(t *testing.T) {
 				t.Parallel()
@@ -102,6 +104,7 @@ func TestEmptyLength(t *testing.T) {
 	first := flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}.Pages(info, []byte("no frame"))
 	next := slices.Concat(flactest.OggStream{Segments: 1, Serial: flactest.LaterSerial}.Pages(head, frames...)...)
 
+	// Each case has a file with both streams.
 	for name, data := range map[string][]byte{
 		"native":                      slices.Concat(info, head, slices.Concat(frames...)),
 		"Ogg with all metadata":       slices.Concat(first[0], first[1], next),
@@ -134,6 +137,7 @@ func TestEmptyInside(t *testing.T) {
 	wrong := slices.Clone(info)
 	wrong[len(info)-len(inner)-1]++
 
+	// start is the metadata of the stream.
 	for name, start := range map[string][]byte{"valid": info, "a wrong size": wrong} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

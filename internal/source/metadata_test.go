@@ -5,7 +5,6 @@ package source
 
 import (
 	"bytes"
-	"errors"
 	"io"
 	"runtime"
 	"slices"
@@ -16,7 +15,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/nicholas-fedor/flac-decoder/internal/flactest"
-	"github.com/nicholas-fedor/flac-decoder/internal/timeline"
 	"github.com/nicholas-fedor/flac-decoder/metadata"
 )
 
@@ -28,6 +26,7 @@ func TestSourceHold(t *testing.T) {
 	header, start := flactest.Noise(1, 2, 100, 16).Header(0).Bytes(), flactest.VariableInfo(44100, 2, 16)
 	page := flactest.OggPacket(flactest.FLACSerial, flactest.OggFirst, "other")
 
+	// from is the first byte that stays unused, and held is what starts there.
 	for name, tt := range map[string]struct {
 		data []byte
 		from int
@@ -38,20 +37,24 @@ func TestSourceHold(t *testing.T) {
 		"a page":              {slices.Concat([]byte("OggOgg"), page, header, start), 6, landmarkPage},
 		"a start of a marker": {pattern(300), 297, landmarkNone},
 	} {
-		for _, reader := range []io.Reader{bytes.NewReader(tt.data), iotest.OneByteReader(bytes.NewReader(tt.data))} {
-			input := New(t.Context(), reader)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			got, err := io.ReadAll(input)
-			require.NoError(t, err)
-			assert.Equal(t, tt.data, got, name)
-			assert.Equal(t, tt.data[tt.from:], input.buffer.Bytes(), name)
-			assert.Equal(t, int64(tt.from), input.offset, name)
-			assert.Equal(t, input.buffer.Len(), input.ahead, name)
-			assert.Equal(t, tt.held, input.held, name)
+			for _, reader := range []io.Reader{bytes.NewReader(tt.data), iotest.OneByteReader(bytes.NewReader(tt.data))} {
+				input := New(t.Context(), reader)
 
-			input.Pass(1)
-			assert.Equal(t, landmarkNone, input.held, "%s, which is used up", name)
-		}
+				got, err := io.ReadAll(input)
+				require.NoError(t, err)
+				assert.Equal(t, tt.data, got)
+				assert.Equal(t, tt.data[tt.from:], input.buffer.Bytes())
+				assert.Equal(t, int64(tt.from), input.offset)
+				assert.Equal(t, input.buffer.Len(), input.ahead)
+				assert.Equal(t, tt.held, input.held)
+
+				input.Pass(1)
+				assert.Equal(t, landmarkNone, input.held, "once it is used up")
+			}
+		})
 	}
 }
 
@@ -65,6 +68,7 @@ func TestSourceIndexed(t *testing.T) {
 	native := flactest.FixedInfo(80, 0, table, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 100), Last: true})
 	paged := slices.Concat(flactest.OggStream{Segments: 20, Serial: flactest.FLACSerial}.Pages(native)...)
 
+	// want is the number of points that the metadata gives.
 	for name, tt := range map[string]struct {
 		data []byte
 		file bool
@@ -130,17 +134,22 @@ func TestSourceHoldChance(t *testing.T) {
 	})
 	whole := flactest.Noise(1, 2, 100, 16).Frame(0)
 
+	// start is what the metadata holds before the zeros.
 	for name, start := range map[string][]byte{
 		"a header": whole[:20],
 		"frames":   bytes.Repeat(whole, 3),
 		"a marker": flactest.VariableInfo(44100, 2, 16),
 		"a page":   flactest.OggPacket(flactest.FLACSerial, flactest.OggFirst, "other"),
 	} {
-		input := New(t.Context(), io.MultiReader(bytes.NewReader(start), zeros))
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		_, err := io.CopyN(io.Discard, input, 3*maxFrameSize)
-		require.NoError(t, err, name)
-		assert.Less(t, input.buffer.Len(), maxFrameSize, name)
+			input := New(t.Context(), io.MultiReader(bytes.NewReader(start), zeros))
+
+			_, err := io.CopyN(io.Discard, input, 3*maxFrameSize)
+			require.NoError(t, err)
+			assert.Less(t, input.buffer.Len(), maxFrameSize)
+		})
 	}
 
 	late := io.MultiReader(bytes.NewReader(whole[:20]), io.LimitReader(zeros, maxFrameSize-1000), bytes.NewReader(whole), zeros)
@@ -162,17 +171,22 @@ func TestSourceHoldNothing(t *testing.T) {
 
 	wrong := flactest.ID3v2{Body: 100 + len(pages[0]), Footer: false}.Bytes()[:len(tag)]
 
+	// Each case has a file with long metadata after a tag.
 	for name, data := range map[string][]byte{
 		"native":    slices.Concat(tag, head),
 		"ogg":       append(tag, slices.Concat(pages...)...),
 		"wrong tag": append(wrong, slices.Concat(pages...)...),
 	} {
-		input := New(t.Context(), iotest.OneByteReader(bytes.NewReader(data)))
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		_, err := metadata.Read(input, metadata.TypeStreamInfo)
-		require.NoError(t, err, name)
-		assert.Equal(t, NoLimit, input.markers, name)
-		assert.LessOrEqual(t, input.buffer.Len(), readSize, name)
+			input := New(t.Context(), iotest.OneByteReader(bytes.NewReader(data)))
+
+			_, err := metadata.Read(input, metadata.TypeStreamInfo)
+			require.NoError(t, err)
+			assert.Equal(t, NoLimit, input.markers)
+			assert.LessOrEqual(t, input.buffer.Len(), readSize)
+		})
 	}
 }
 
@@ -206,6 +220,8 @@ func TestSourceHoldsStart(t *testing.T) {
 
 	start := flactest.FixedInfo(64, 0, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 300), Last: true})
 
+	// data holds the last bytes of the metadata so far. want reports whether the metadata of a stream in them reaches
+	// the end.
 	for name, tt := range map[string]struct {
 		data []byte
 		want bool
@@ -217,13 +233,17 @@ func TestSourceHoldsStart(t *testing.T) {
 		"no metadata after a marker": {append([]byte(flactest.Marker), pattern(500)...), false},
 		"no marker":                  {pattern(500), false},
 	} {
-		input := newSource(bytes.NewReader(nil))
-		input.buffer.Write(tt.data)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.False(t, input.holdsStart(latest), "%s, when the marker is found", name)
+			input := newSource(bytes.NewReader(nil))
+			input.buffer.Write(tt.data)
 
-		input.markers = 0
-		assert.Equal(t, tt.want, input.holdsStart(latest), name)
+			assert.False(t, input.holdsStart(latest), "when the marker is found")
+
+			input.markers = 0
+			assert.Equal(t, tt.want, input.holdsStart(latest))
+		})
 	}
 }
 
@@ -246,131 +266,4 @@ func TestSourceHoldsStartMemory(t *testing.T) {
 	runtime.ReadMemStats(&after)
 
 	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(size/8))
-}
-
-// TestEndMetadata checks whether a frame comes right after the metadata. Only a file goes past metadata that no frame
-// follows.
-func TestEndMetadata(t *testing.T) {
-	t.Parallel()
-
-	head, whole := flactest.FixedInfo(100, 0), flactest.Noise(1, 2, 100, 16).Frame(0)
-
-	for name, tt := range map[string]struct {
-		after io.Reader
-		want  bool
-		err   error
-	}{
-		"a frame":          {bytes.NewReader(whole), true, nil},
-		"other bytes":      {bytes.NewReader(slices.Concat([]byte("o"), whole)), false, nil},
-		"a cut header":     {bytes.NewReader(whole[:3]), false, nil},
-		"nothing":          {bytes.NewReader(nil), false, nil},
-		"a failing stream": {iotest.ErrReader(flactest.ErrBroken), false, flactest.ErrBroken},
-	} {
-		input := newSource(io.MultiReader(bytes.NewReader(head), iotest.OneByteReader(tt.after)))
-
-		_, err := metadata.Read(input)
-		require.NoError(t, err, name)
-
-		start, err := input.EndMetadata(timeline.Place{Offset: 0, Sample: timeline.Unknown, Stream: 0}, nil)
-		require.ErrorIs(t, err, tt.err, name)
-
-		// The stream itself counts from the end of the metadata.
-		want := timeline.Place{Offset: 0, Sample: timeline.Unknown, Stream: 0}
-
-		switch {
-		case tt.want:
-			want.Offset = int64(len(head))
-		case tt.err == nil:
-			want.Stream = -int64(len(head))
-		default:
-		}
-
-		assert.Equal(t, want, start, name)
-		assert.Equal(t, want, input.Place(), name)
-	}
-
-	for want, end := range map[error]int64{nil: int64(len(head)), io.ErrUnexpectedEOF: 0} {
-		data := append(slices.Clone(head), whole...)
-		stream := newSource(bytes.NewReader(data))
-
-		file, err := NewFile(t.Context(), bytes.NewReader(data))
-		require.NoError(t, err)
-
-		for _, input := range []*Source{stream, file} {
-			_, err = metadata.Read(input)
-			require.NoError(t, err)
-
-			start, failure := input.EndMetadata(timeline.Place{Offset: 0, Sample: timeline.Unknown, Stream: 0}, want)
-			require.NoError(t, failure)
-			assert.Equal(t, end, start.Offset, "after the error %v", want)
-
-			// Nothing shows where damaged metadata ends.
-			assert.Equal(t, want != nil, start.Stream < 0, "after the error %v", want)
-			assert.LessOrEqual(t, input.Place().Stream, int64(0), "after the error %v", want)
-		}
-
-		assert.Equal(t, end, stream.Place().Offset)
-		assert.Equal(t, int64(len(head)), file.Place().Offset)
-	}
-}
-
-// TestEndMetadataAgain checks that offsets start at the same number after any damaged metadata, however often the source
-// has read some before.
-func TestEndMetadataAgain(t *testing.T) {
-	t.Parallel()
-
-	input := newSource(bytes.NewReader(pattern(300)))
-
-	first, err := input.EndMetadata(input.Place(), io.ErrUnexpectedEOF)
-	require.NoError(t, err)
-	assert.Negative(t, first.Stream)
-
-	for range 3 {
-		again, err := input.EndMetadata(input.Place(), io.ErrUnexpectedEOF)
-		require.NoError(t, err)
-		assert.Equal(t, first, again)
-		assert.Equal(t, first, input.Place())
-	}
-}
-
-// TestEndMetadataEmpty checks metadata with another stream after it, whole or damaged. The source goes to the marker of
-// that one. Bytes that only look like its start do not count.
-func TestEndMetadataEmpty(t *testing.T) {
-	t.Parallel()
-
-	head := flactest.FixedInfo(100, 0)
-
-	for name, tt := range map[string]struct {
-		after []byte
-		fails bool
-		want  error
-	}{
-		"another stream":              {head, false, ErrMarker},
-		"the start of another stream": {head[:8], false, ErrMarker},
-		"a cut start":                 {head[:7], false, nil},
-		"a marker alone":              {append([]byte(flactest.Marker), "other"...), false, nil},
-		"other bytes before it":       {append([]byte("o"), head...), false, nil},
-		"a failing stream":            {head[:7], true, flactest.ErrBroken},
-	} {
-		for _, damage := range []error{nil, io.ErrUnexpectedEOF} {
-			stream := io.MultiReader(bytes.NewReader(head), iotest.OneByteReader(bytes.NewReader(tt.after)))
-			if tt.fails {
-				stream = io.MultiReader(stream, iotest.ErrReader(flactest.ErrBroken))
-			}
-
-			input := newSource(stream)
-
-			_, err := metadata.Read(input)
-			require.NoError(t, err, name)
-
-			_, err = input.EndMetadata(input.Place(), damage)
-			require.ErrorIs(t, err, tt.want, name)
-
-			if errors.Is(tt.want, ErrMarker) {
-				assert.Equal(t, int64(len(head)), input.Place().Offset, name)
-			} else {
-				assert.Zero(t, input.Place().Offset, name)
-			}
-		}
-	}
 }

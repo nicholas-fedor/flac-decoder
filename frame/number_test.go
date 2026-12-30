@@ -4,6 +4,7 @@
 package frame
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,6 +18,7 @@ import (
 func TestParseNumber(t *testing.T) {
 	t.Parallel()
 
+	// numbers holds the lowest and the highest number that take up size bytes.
 	tests := []struct {
 		size    int
 		numbers []uint64
@@ -31,19 +33,23 @@ func TestParseNumber(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		for _, want := range tt.numbers {
-			data := flactest.CodedNumber(want)
+		t.Run(fmt.Sprintf("%d bytes", tt.size), func(t *testing.T) {
+			t.Parallel()
 
-			number, size, err := parseNumber(append(data, 0xff))
-			require.NoError(t, err, "%#x", want)
-			assert.Equal(t, int64(want), number)
-			assert.Equal(t, tt.size, size)
+			for _, want := range tt.numbers {
+				data := flactest.CodedNumber(want)
 
-			for cut := 1; cut < len(data); cut++ {
-				_, _, err := parseNumber(data[:cut])
-				assert.ErrorIs(t, err, ErrShortHeader, "%#x cut to %d bytes", want, cut)
+				number, size, err := parseNumber(append(data, 0xff))
+				require.NoError(t, err, "%#x", want)
+				assert.Equal(t, int64(want), number)
+				assert.Equal(t, tt.size, size)
+
+				for cut := 1; cut < len(data); cut++ {
+					_, _, err := parseNumber(data[:cut])
+					assert.ErrorIs(t, err, ErrShortHeader, "%#x cut to %d bytes", want, cut)
+				}
 			}
-		}
+		})
 	}
 }
 

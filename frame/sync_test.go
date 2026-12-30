@@ -31,6 +31,7 @@ func TestFind(t *testing.T) {
 	stereo := numbered(0, 10)
 	isStereo := func(h Header) bool { return h.Channels == 2 }
 
+	// at is where the header starts, or where the search of a longer window starts again.
 	tests := []struct {
 		name   string
 		window []byte
@@ -79,6 +80,8 @@ func TestSize(t *testing.T) {
 	damaged := slices.Clone(first)
 	damaged[20] ^= 1
 
+	// size is the size of the frame that the window starts with. It is 0 without a whole frame there and a header after
+	// it.
 	tests := []struct {
 		name   string
 		window []byte

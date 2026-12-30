@@ -209,6 +209,7 @@ func BenchmarkSeek(b *testing.B) {
 	audio, points := longFile()
 	table := flactest.Stream(flactest.SeekTable(points...))
 
+	// The last two cases have a seek table before the same audio.
 	tests := []struct {
 		name string
 		data []byte

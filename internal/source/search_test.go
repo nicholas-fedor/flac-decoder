@@ -28,6 +28,7 @@ func TestExhausted(t *testing.T) {
 	head := flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}.Pages(info)[0]
 	silent, marked := flactest.OggPacket(flactest.FLACSerial, 0, "\x00\x00"), flactest.OggPacket(flactest.FLACSerial, 0, string(info))
 
+	// want is false when a marker or the end of the file stops the search before its limit.
 	for name, test := range map[string]struct {
 		// pages are the pages after the first one, and until is the limit from there on.
 		pages []byte
@@ -41,14 +42,18 @@ func TestExhausted(t *testing.T) {
 		"a marker":             {marked, len(marked) - 1, ErrMarker, false},
 		"the middle of a page": {slices.Concat(silent, silent), len(silent) - 1, io.EOF, true},
 	} {
-		input := newSource(bytes.NewReader(slices.Concat(head, test.pages)))
-		input.markers = int64(len(head))
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		until := input.markers + int64(test.until)
+			input := newSource(bytes.NewReader(slices.Concat(head, test.pages)))
+			input.markers = int64(len(head))
 
-		_, err := input.FindHeader(t.Context(), until)
-		require.Equal(t, test.err, err, name)
-		assert.Equal(t, test.want, input.Exhausted(until), name)
+			until := input.markers + int64(test.until)
+
+			_, err := input.FindHeader(t.Context(), until)
+			require.Equal(t, test.err, err)
+			assert.Equal(t, test.want, input.Exhausted(until))
+		})
 	}
 }
 
@@ -181,6 +186,7 @@ func TestHeaderAfterVideo(t *testing.T) {
 	film := bytes.Repeat(video, 1000)
 	size := len(made.Frames[0])
 
+	// The cases differ in what the first packet of the FLAC stream holds after its frame.
 	for name, test := range map[string]struct {
 		packets [][]byte
 		// at is the number of bytes before the header, or 0 when the search does not find it.
@@ -191,34 +197,38 @@ func TestHeaderAfterVideo(t *testing.T) {
 		// A page holds 255 bytes, and the last one of the first page starts the header.
 		"begun": {packets: [][]byte{slices.Concat(made.Frames[0], make([]byte, 254-size), made.Frames[1])}, at: 254},
 	} {
-		pages := flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(16, 0), test.packets...)
-		start := len(pages[0])
-		// The limit is inside the video.
-		until := int64(start + len(pages[1]) + 100)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		input := openPages(t, slices.Insert(pages, 2, film)...)
-		input.MoveTo(timeline.Place{Offset: int64(start)})
-		require.NoError(t, input.fill(NoLimit), name)
+			pages := flactest.OggStream{Segments: 1, Serial: flactest.FLACSerial}.Pages(flactest.FixedInfo(16, 0), test.packets...)
+			start := len(pages[0])
+			// The limit is inside the video.
+			until := int64(start + len(pages[1]) + 100)
 
-		held := bytes.Clone(input.buffer.Bytes())
+			input := openPages(t, slices.Insert(pages, 2, film)...)
+			input.MoveTo(timeline.Place{Offset: int64(start)})
+			require.NoError(t, input.fill(NoLimit))
 
-		_, at, err := input.HeaderAfter(1, until)
-		assert.Equal(t, held, input.buffer.Bytes()[:len(held)], name)
+			held := bytes.Clone(input.buffer.Bytes())
 
-		if test.at > 0 {
-			require.NoError(t, err, name)
-			assert.Equal(t, test.at, at, name)
+			_, at, err := input.HeaderAfter(1, until)
+			assert.Equal(t, held, input.buffer.Bytes()[:len(held)])
 
-			continue
-		}
+			if test.at > 0 {
+				require.NoError(t, err)
+				assert.Equal(t, test.at, at)
 
-		require.Equal(t, io.EOF, err, name)
-		assert.Less(t, input.Work.Done, int64(len(film)), name)
+				return
+			}
 
-		// The same header is within the reach of a longer search.
-		_, at, err = input.HeaderAfter(1, input.Size())
-		require.NoError(t, err, name)
-		assert.Equal(t, len(test.packets[0]), at, name)
+			require.Equal(t, io.EOF, err)
+			assert.Less(t, input.Work.Done, int64(len(film)))
+
+			// The same header is within the reach of a longer search.
+			_, at, err = input.HeaderAfter(1, input.Size())
+			require.NoError(t, err)
+			assert.Equal(t, len(test.packets[0]), at)
+		})
 	}
 }
 
@@ -231,6 +241,7 @@ func TestLook(t *testing.T) {
 	marker := []byte(flactest.Marker + "\x00\x00\x00\x22")
 	page := []byte("OggS\x00")
 
+	// next is what the search comes to first, and skipped is the number of bytes that it passes over.
 	tests := []struct {
 		name    string
 		data    []byte
@@ -250,12 +261,16 @@ func TestLook(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		input := New(t.Context(), nil)
-		input.buffer.Write(tt.data)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-		skipped, _, next := input.look(0)
-		assert.Equal(t, tt.next, next, tt.name)
-		assert.Equal(t, tt.skipped, skipped, tt.name)
+			input := New(t.Context(), nil)
+			input.buffer.Write(tt.data)
+
+			skipped, _, next := input.look(0)
+			assert.Equal(t, tt.next, next)
+			assert.Equal(t, tt.skipped, skipped)
+		})
 	}
 
 	input := newSource(nil)

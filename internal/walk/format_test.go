@@ -197,6 +197,7 @@ func TestFormatChangeStream(t *testing.T) {
 		{third.Samples, Info{SampleRate: 44100, Channels: 2, BitDepth: 16}, declared, 0},
 	}
 
+	// want holds the samples of each format with what the walker says of them.
 	for name, tt := range map[string]struct {
 		file []byte
 		want []run

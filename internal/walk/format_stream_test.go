@@ -61,19 +61,24 @@ func TestFormatChangeLength(t *testing.T) {
 	first, second := flactest.FixedRecording(88, 2, 5, size), flactest.FixedRecording(89, 1, 6, size)
 	_, start := declare(1, 6*size)
 
+	// start is the metadata of the second stream.
 	for name, start := range map[string][]byte{"metadata": start, "no metadata": nil} {
-		for _, walker := range startBoth(t, slices.Concat(
-			flactest.FixedInfo(size, 5*size), first.From(0), start, second.Part(0, 5), flactest.Damaged(second.Frames[5]),
-		)) {
-			runs, err := playRuns(walker)
-			require.Equal(t, io.EOF, err, name)
-			require.Len(t, runs, 2, name)
-			assert.Len(t, runs[1].samples, 6*size, name)
-			assert.Equal(t, int64(size), walker.Stats.Silenced, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			require.NoError(t, seek(t.Context(), walker, 0))
-			assert.Equal(t, int64(5*size), walker.Position.Total, name)
-		}
+			for _, walker := range startBoth(t, slices.Concat(
+				flactest.FixedInfo(size, 5*size), first.From(0), start, second.Part(0, 5), flactest.Damaged(second.Frames[5]),
+			)) {
+				runs, err := playRuns(walker)
+				require.Equal(t, io.EOF, err)
+				require.Len(t, runs, 2)
+				assert.Len(t, runs[1].samples, 6*size)
+				assert.Equal(t, int64(size), walker.Stats.Silenced)
+
+				require.NoError(t, seek(t.Context(), walker, 0))
+				assert.Equal(t, int64(5*size), walker.Position.Total)
+			}
+		})
 	}
 }
 
@@ -119,12 +124,16 @@ func TestFormatChangeKeepsLength(t *testing.T) {
 		"a cut stream":   {flactest.FixedInfo(size, 0), 100, io.ErrUnexpectedEOF},
 		"a whole stream": {longer, 50, io.EOF},
 	} {
-		for _, walker := range startBoth(t, slices.Concat(
-			flactest.FixedInfo(size, tt.length*size), first.From(0), tt.start, second.From(10),
-		)) {
-			_, err := playRuns(walker)
-			assert.Equal(t, tt.want, err, name)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, walker := range startBoth(t, slices.Concat(
+				flactest.FixedInfo(size, tt.length*size), first.From(0), tt.start, second.From(10),
+			)) {
+				_, err := playRuns(walker)
+				assert.Equal(t, tt.want, err)
+			}
+		})
 	}
 }
 
@@ -199,17 +208,21 @@ func TestBareFormat(t *testing.T) {
 		"a frame of the stream":     {10, 11},
 		"a foreign frame far ahead": {5000, 10},
 	} {
-		other := flactest.Noise(102, 1, size, 16)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		for _, walker := range startBoth(t, slices.Concat(head, made.Part(0, 10), other.Frame(tt.number), made.From(tt.after))) {
-			runs, err := playRuns(walker)
-			require.Equal(t, io.EOF, err, name)
-			require.Len(t, runs, 3, name)
-			assert.Equal(t, other.Interleaved(), runs[1].samples, name)
-			assert.Equal(t, usual, runs[2].info, name)
-			assert.Equal(t, made.Samples[tt.after*size:], runs[2].samples, name)
-			assert.Zero(t, walker.Stats.Silenced, name)
-		}
+			other := flactest.Noise(102, 1, size, 16)
+
+			for _, walker := range startBoth(t, slices.Concat(head, made.Part(0, 10), other.Frame(tt.number), made.From(tt.after))) {
+				runs, err := playRuns(walker)
+				require.Equal(t, io.EOF, err)
+				require.Len(t, runs, 3)
+				assert.Equal(t, other.Interleaved(), runs[1].samples)
+				assert.Equal(t, usual, runs[2].info)
+				assert.Equal(t, made.Samples[tt.after*size:], runs[2].samples)
+				assert.Zero(t, walker.Stats.Silenced)
+			}
+		})
 	}
 }
 
@@ -337,19 +350,23 @@ func TestBareStream(t *testing.T) {
 			slices.Concat(deep.Samples[:4*size], make([]int32, 2*size), deep.Samples[6*size:]),
 		},
 	} {
-		for _, walker := range startBoth(t, tt.file) {
-			for range 2 {
-				runs, err := playRuns(walker)
-				require.Equal(t, io.EOF, err, name)
-				require.Len(t, runs, tt.runs, name)
-				assert.Equal(t, tt.want, runs[tt.runs-1].samples, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-				if !walker.Source.Seekable() {
-					break
+			for _, walker := range startBoth(t, tt.file) {
+				for range 2 {
+					runs, err := playRuns(walker)
+					require.Equal(t, io.EOF, err)
+					require.Len(t, runs, tt.runs)
+					assert.Equal(t, tt.want, runs[tt.runs-1].samples)
+
+					if !walker.Source.Seekable() {
+						break
+					}
+
+					require.NoError(t, seek(t.Context(), walker, 0))
 				}
-
-				require.NoError(t, seek(t.Context(), walker, 0))
 			}
-		}
+		})
 	}
 }

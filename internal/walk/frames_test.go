@@ -51,6 +51,8 @@ func TestGap(t *testing.T) {
 		before = 10
 	)
 
+	// step is how much the number goes up with each frame. gone is the number of missing frames, and fill is how many
+	// of them give silence.
 	tests := []struct {
 		name       string
 		metadata   []byte
@@ -256,6 +258,7 @@ func TestVideoGap(t *testing.T) {
 	made := flactest.FixedRecording(304, 2, 60, 300).Frames
 	lost := slices.Repeat([][]byte{make([]byte, len(made[0]))}, 4)
 
+	// broken reports whether the numbers jump.
 	for name, test := range map[string]struct {
 		audio  [][]byte
 		broken bool
@@ -263,16 +266,20 @@ func TestVideoGap(t *testing.T) {
 		"damaged frames":              {slices.Concat(made[:8], lost, made[12:20]), false},
 		"damaged frames, then a jump": {slices.Concat(made[:8], lost, made[24:32]), true},
 	} {
-		for _, size := range []int{1, 3000, 60_000} {
-			walker, err := startStream(t.Context(), bytes.NewReader(flactest.OggVideo(flactest.FixedInfo(300, 0), func(int, int) int { return size }, test.audio)))
-			require.NoError(t, err)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			for range 15 {
-				require.NoError(t, walker.Next(t.Context(), source.NoLimit))
+			for _, size := range []int{1, 3000, 60_000} {
+				walker, err := startStream(t.Context(), bytes.NewReader(flactest.OggVideo(flactest.FixedInfo(300, 0), func(int, int) int { return size }, test.audio)))
+				require.NoError(t, err)
+
+				for range 15 {
+					require.NoError(t, walker.Next(t.Context(), source.NoLimit))
+				}
+
+				assert.Equal(t, test.broken, walker.Position.Broken, "video pages of %d bytes", size)
 			}
-
-			assert.Equal(t, test.broken, walker.Position.Broken, "%s, %d", name, size)
-		}
+		})
 	}
 }
 
@@ -286,6 +293,7 @@ func TestMarker(t *testing.T) {
 
 	made, other := flactest.FixedRecording(139, 2, 6, size), flactest.FixedInfo(2*size, 0)
 
+	// frames holds the numbers after the first one, with 0 for a block without a frame.
 	for name, tt := range map[string]struct {
 		total  uint64
 		frames []int64
@@ -295,30 +303,34 @@ func TestMarker(t *testing.T) {
 		// No frame comes right before the marker.
 		"with a length": {6 * size, []int64{1, 2, 0, 3, 4, 5}, io.EOF},
 	} {
-		walker, err := startFile(t.Context(), bytes.NewReader(slices.Concat(
-			flactest.FixedInfo(size, tt.total), made.Part(0, 3), other, made.From(3),
-		)))
-		require.NoError(t, err, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		walker.Source.StopAtMarkers(walker.First())
+			walker, err := startFile(t.Context(), bytes.NewReader(slices.Concat(
+				flactest.FixedInfo(size, tt.total), made.Part(0, 3), other, made.From(3),
+			)))
+			require.NoError(t, err)
 
-		var frames []int64
+			walker.Source.StopAtMarkers(walker.First())
 
-		for walker.End() == nil {
-			require.NoError(t, walker.Next(t.Context(), source.NoLimit), name)
+			var frames []int64
 
-			if walker.End() == nil {
-				number := int64(0)
-				if walker.Block.HasFrame() {
-					number = walker.Position.Last.Number
+			for walker.End() == nil {
+				require.NoError(t, walker.Next(t.Context(), source.NoLimit))
+
+				if walker.End() == nil {
+					number := int64(0)
+					if walker.Block.HasFrame() {
+						number = walker.Position.Last.Number
+					}
+
+					frames = append(frames, number)
 				}
-
-				frames = append(frames, number)
 			}
-		}
 
-		assert.Equal(t, tt.frames, frames, name)
-		assert.Equal(t, tt.end, walker.End(), name)
+			assert.Equal(t, tt.frames, frames)
+			assert.Equal(t, tt.end, walker.End())
+		})
 	}
 
 	pages := flactest.OggStream{Segments: 5, Serial: flactest.FLACSerial}.Pages(

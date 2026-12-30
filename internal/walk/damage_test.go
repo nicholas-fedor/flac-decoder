@@ -80,23 +80,28 @@ func TestLongDamage(t *testing.T) {
 			info := flactest.VariableInfo(44100, 1, 16)
 			ogg := flactest.OggStream{Segments: 255, Serial: flactest.FLACSerial}.Pages(info, made.Frames...)
 
+			// Each case has the same frames in another container.
 			for name, stream := range map[string][]byte{"native": made.From(0), "ogg": slices.Concat(ogg...)} {
-				walkers := startBoth(t, stream)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
 
-				for _, walker := range walkers {
-					got := play(walker)
-					require.Equal(t, io.EOF, got.end, name)
-					assert.True(t, slices.Equal(made.Samples, got.samples), name)
-					assert.Equal(t, int64((tt.to-tt.from)*tt.size), got.stats.Silenced, name)
-				}
+					walkers := startBoth(t, stream)
 
-				file := walkers[1]
-				assert.Equal(t, int64(total), file.Position.Limit.Sample, name)
+					for _, walker := range walkers {
+						got := play(walker)
+						require.Equal(t, io.EOF, got.end)
+						assert.True(t, slices.Equal(made.Samples, got.samples))
+						assert.Equal(t, int64((tt.to-tt.from)*tt.size), got.stats.Silenced)
+					}
 
-				for _, sample := range []int{tt.from*tt.size - 1, tt.from * tt.size, tt.to*tt.size - 1} {
-					require.NoError(t, seek(t.Context(), file, int64(sample)), name)
-					assert.True(t, slices.Equal(made.Samples[sample:], play(file).samples), "%s, sample %d", name, sample)
-				}
+					file := walkers[1]
+					assert.Equal(t, int64(total), file.Position.Limit.Sample)
+
+					for _, sample := range []int{tt.from*tt.size - 1, tt.from * tt.size, tt.to*tt.size - 1} {
+						require.NoError(t, seek(t.Context(), file, int64(sample)))
+						assert.True(t, slices.Equal(made.Samples[sample:], play(file).samples), "sample %d", sample)
+					}
+				})
 			}
 		})
 	}
@@ -195,6 +200,7 @@ func TestWorkFailed(t *testing.T) {
 	bare := flactest.LongHeader(1)
 	bare.BitDepth = 0
 
+	// failed holds the frames that fail, and count is how many there are.
 	for name, tt := range map[string]struct {
 		failed []byte
 		count  int
@@ -202,15 +208,19 @@ func TestWorkFailed(t *testing.T) {
 		"no bit depth": {bytes.Repeat(bare.Bytes(), 10), 10},
 		"cut":          {append(flactest.LongStart(1), 1, 1, 1), 1},
 	} {
-		file := slices.Concat(flactest.Noise(217, 2, 4000, 16).Frame(0), tt.failed)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		walker, err := startStream(t.Context(), bytes.NewReader(file))
-		require.NoError(t, err)
+			file := slices.Concat(flactest.Noise(217, 2, 4000, 16).Frame(0), tt.failed)
 
-		before := walker.Source.Work.Done
+			walker, err := startStream(t.Context(), bytes.NewReader(file))
+			require.NoError(t, err)
 
-		require.NoError(t, walker.Next(t.Context(), source.NoLimit))
-		assert.Equal(t, int64(tt.count*samples+2*len(tt.failed)-3), walker.Source.Work.Done-before, name)
+			before := walker.Source.Work.Done
+
+			require.NoError(t, walker.Next(t.Context(), source.NoLimit))
+			assert.Equal(t, int64(tt.count*samples+2*len(tt.failed)-3), walker.Source.Work.Done-before)
+		})
 	}
 }
 

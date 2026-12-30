@@ -5,6 +5,7 @@ package flactest
 
 import (
 	"crypto/md5"
+	"fmt"
 	"io"
 	"testing"
 
@@ -39,6 +40,7 @@ func TestDigest(t *testing.T) {
 func TestAppendPCM(t *testing.T) {
 	t.Parallel()
 
+	// want holds the bytes of the sample, without the 7 that is there before them.
 	tests := []struct {
 		want     []byte
 		sample   int32
@@ -53,6 +55,10 @@ func TestAppendPCM(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		assert.Equal(t, append([]byte{7}, tt.want...), appendPCM([]byte{7}, []int32{tt.sample}, tt.bitDepth))
+		t.Run(fmt.Sprintf("%d in %d bits", tt.sample, tt.bitDepth), func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, append([]byte{7}, tt.want...), appendPCM([]byte{7}, []int32{tt.sample}, tt.bitDepth))
+		})
 	}
 }

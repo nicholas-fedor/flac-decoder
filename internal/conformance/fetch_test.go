@@ -103,6 +103,7 @@ func TestFetchErrors(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 
+	// want is the error of Fetch, or nil when any error will do.
 	tests := []struct {
 		name string
 		ctx  context.Context //nolint:containedctx // Each case has its own.

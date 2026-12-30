@@ -6,6 +6,7 @@ package metadata
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"testing"
@@ -74,6 +75,7 @@ var (
 func TestFindMarker(t *testing.T) {
 	t.Parallel()
 
+	// at is where the marker starts, or where the search of a longer window starts again.
 	tests := []struct {
 		window string
 		at     int
@@ -93,9 +95,13 @@ func TestFindMarker(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		at, found := FindMarker([]byte(tt.window))
-		assert.Equal(t, tt.at, at, tt.window)
-		assert.Equal(t, tt.found, found, tt.window)
+		t.Run(fmt.Sprintf("%q", tt.window), func(t *testing.T) {
+			t.Parallel()
+
+			at, found := FindMarker([]byte(tt.window))
+			assert.Equal(t, tt.at, at)
+			assert.Equal(t, tt.found, found)
+		})
 	}
 }
 
@@ -106,6 +112,7 @@ func TestReadReaders(t *testing.T) {
 
 	stream := append(flactest.Stream(infoBlock, paddingBlock, tagsBlock, frontBlock, backBlock, paddingBlock), "audio"...)
 
+	// wrap turns the stream into a reader of another kind.
 	for name, wrap := range map[string]func(io.Reader) io.Reader{
 		"seeks":         func(r io.Reader) io.Reader { return r },
 		"does not seek": func(r io.Reader) io.Reader { return io.MultiReader(r) },
@@ -168,6 +175,7 @@ func TestReadTagsBeforeMarker(t *testing.T) {
 func TestReadNoMarker(t *testing.T) {
 	t.Parallel()
 
+	// Each case has the start of a file.
 	for name, stream := range map[string][]byte{
 		"empty":          nil,
 		"short":          []byte("fLa"),
@@ -176,10 +184,14 @@ func TestReadNoMarker(t *testing.T) {
 		"MP3 with ID3v2": append(flactest.ID3v2{Body: 20}.Bytes(), 0xff, 0xfb, 0x90, 0x64),
 		"invalid ID3v2":  append([]byte("ID3\x04\x00\x00\xff\xff\xff\xff"), flactest.Stream(infoBlock)...),
 	} {
-		blocks, err := Read(bytes.NewReader(stream))
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		require.ErrorIs(t, err, ErrNoMarker, name)
-		assert.Equal(t, Blocks{Excess: blocks.Excess}, blocks, name)
+			blocks, err := Read(bytes.NewReader(stream))
+
+			require.ErrorIs(t, err, ErrNoMarker)
+			assert.Equal(t, Blocks{Excess: blocks.Excess}, blocks)
+		})
 	}
 }
 
@@ -308,6 +320,7 @@ func TestReadExcess(t *testing.T) {
 
 	audio := slices.Concat(frameHead, make([]byte, 100))
 
+	// before is what Read uses up. Excess and the rest of the stream make up after.
 	for name, tt := range map[string]struct {
 		before []byte
 		after  []byte
@@ -322,70 +335,17 @@ func TestReadExcess(t *testing.T) {
 		"page in the place of a block":  {slices.Concat([]byte(flactest.Marker), infoBlock.Bytes()), append([]byte("OggS"), audio...), ErrMalformed},
 		"end inside a block header":     {slices.Concat([]byte(flactest.Marker), infoBlock.Bytes()), []byte{0, 0}, io.ErrUnexpectedEOF},
 	} {
-		stream := bytes.NewReader(slices.Concat(tt.before, tt.after))
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		blocks, err := Read(stream)
-		require.ErrorIs(t, err, tt.want, name)
+			stream := bytes.NewReader(slices.Concat(tt.before, tt.after))
 
-		left, err := io.ReadAll(stream)
-		require.NoError(t, err, name)
-		assert.Equal(t, tt.after, slices.Concat(blocks.Excess, left), name)
-	}
-}
+			blocks, err := Read(stream)
+			require.ErrorIs(t, err, tt.want)
 
-// TestReadOgg checks that a stream in Ogg gives the same blocks as without, whatever the size of its pages and
-// whatever comes before them. Without a FLAC stream in it, there is no marker.
-func TestReadOgg(t *testing.T) {
-	t.Parallel()
-
-	cover := flactest.Block{
-		Type: flactest.TypePicture, Body: flactest.Picture{Type: 3, Data: bytes.Repeat([]byte{1, 2, 3}, 40_000)}.Bytes(),
-	}
-	broken := flactest.Block{Type: flactest.TypePicture, Body: frontBlock.Body[:20]}
-	head := flactest.Stream(infoBlock, tagsBlock, cover, broken, backBlock)
-
-	want, err := Read(bytes.NewReader(head))
-	require.NoError(t, err)
-
-	other := flactest.OggPacket(2, flactest.OggFirst, "\x01vorbis")
-
-	for _, segments := range []int{1, 100, 255} {
-		pages := flactest.OggStream{Segments: segments, Serial: 1}.Pages(head, append(frameHead, "audio"...))
-		whole := slices.Concat(pages...)
-
-		for name, file := range map[string][]byte{
-			"alone":                 whole,
-			"after a tag":           append(flactest.ID3v2{Body: 9, Footer: true}.Bytes(), whole...),
-			"with another stream":   append(slices.Clone(other), whole...),
-			"with bytes in between": slices.Concat(pages[0], []byte("junk"), slices.Concat(pages[1:]...)),
-		} {
-			var got Blocks
-
-			got, err = Read(iotest.HalfReader(bytes.NewReader(file)))
-			require.NoError(t, err, name)
-			assert.Equal(t, want, got, "%s, %d segments", name, segments)
-		}
-	}
-
-	_, err = Read(bytes.NewReader(append(slices.Clone(other), other...)))
-	require.ErrorIs(t, err, ErrNoMarker)
-
-	_, err = Read(io.MultiReader(bytes.NewReader(other), iotest.ErrReader(flactest.ErrBroken)))
-	require.ErrorIs(t, err, flactest.ErrBroken)
-}
-
-// TestReadOggFailure checks a source that fails after the first page of a stream in Ogg. Read gives the STREAMINFO in
-// that page along with the error of the source.
-func TestReadOggFailure(t *testing.T) {
-	t.Parallel()
-
-	comment := flactest.Block{Type: flactest.TypeVorbisComment, Last: false, Body: nil}
-	page := flactest.OggStream{Segments: 1, Serial: 1}.Pages(flactest.FixedInfo(80, 8, comment))[0]
-
-	for _, failure := range []error{flactest.ErrBroken, io.ErrUnexpectedEOF} {
-		blocks, err := Read(io.MultiReader(bytes.NewReader(page), &flactest.Steps{{Data: nil, Err: failure}}))
-
-		require.ErrorIs(t, err, failure)
-		assert.Equal(t, int64(8), blocks.StreamInfo.Samples)
+			left, err := io.ReadAll(stream)
+			require.NoError(t, err)
+			assert.Equal(t, tt.after, slices.Concat(blocks.Excess, left))
+		})
 	}
 }

@@ -4,6 +4,7 @@
 package ogg
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 func TestFind(t *testing.T) {
 	t.Parallel()
 
+	// at is where the page starts, or where the search of a longer window starts again.
 	tests := []struct {
 		window string
 		at     int
@@ -30,9 +32,13 @@ func TestFind(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		at, found := Find([]byte(tt.window))
-		assert.Equal(t, tt.at, at, tt.window)
-		assert.Equal(t, tt.found, found, tt.window)
+		t.Run(fmt.Sprintf("%q", tt.window), func(t *testing.T) {
+			t.Parallel()
+
+			at, found := Find([]byte(tt.window))
+			assert.Equal(t, tt.at, at)
+			assert.Equal(t, tt.found, found)
+		})
 	}
 }
 
@@ -42,6 +48,7 @@ func TestPage(t *testing.T) {
 
 	const head = "\x7fFLAC\x01\x00\x00\x01"
 
+	// Each field after flags holds what the method with its name gives.
 	tests := []struct {
 		name   string
 		body   string
@@ -68,12 +75,16 @@ func TestPage(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		next := page{segments: []byte{byte(len(tt.body))}, body: []byte(tt.body), end: 0, size: 0, serial: 0, flags: tt.flags, intact: true, stray: false}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, tt.audio, string(next.audio()), tt.name)
-		assert.Equal(t, tt.maps, next.maps(), tt.name)
-		assert.Equal(t, tt.shows, next.shows(), tt.name)
-		assert.Equal(t, tt.starts, next.starts(), tt.name)
+			next := page{segments: []byte{byte(len(tt.body))}, body: []byte(tt.body), end: 0, size: 0, serial: 0, flags: tt.flags, intact: true, stray: false}
+
+			assert.Equal(t, tt.audio, string(next.audio()))
+			assert.Equal(t, tt.maps, next.maps())
+			assert.Equal(t, tt.shows, next.shows())
+			assert.Equal(t, tt.starts, next.starts())
+		})
 	}
 }
 
@@ -86,6 +97,7 @@ func TestPageShows(t *testing.T) {
 
 	full := strings.Repeat("a", maxSegments)
 
+	// segments holds the sizes of the segments, and want reports whether the page shows a FLAC stream.
 	tests := []struct {
 		name     string
 		segments []byte
@@ -102,11 +114,15 @@ func TestPageShows(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		next := page{
-			segments: tt.segments, body: []byte(tt.body), end: 0, size: 0, serial: 0, flags: flagContinued, intact: true,
-			stray: false,
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-		assert.Equal(t, tt.want, next.shows(), tt.name)
+			next := page{
+				segments: tt.segments, body: []byte(tt.body), end: 0, size: 0, serial: 0, flags: flagContinued, intact: true,
+				stray: false,
+			}
+
+			assert.Equal(t, tt.want, next.shows())
+		})
 	}
 }

@@ -47,6 +47,7 @@ func TestInfo(t *testing.T) {
 	point := SeekPoint{Sample: 1, Offset: 2, BlockSize: 3}
 	padding := Block{Type: TypePadding, Body: []byte{7}}
 
+	// got is the start of a stream, and want holds its blocks.
 	for name, test := range map[string]struct {
 		got  []byte
 		want []Block
@@ -62,7 +63,11 @@ func TestInfo(t *testing.T) {
 			[]Block{{Body: fixed.Bytes()}, {Type: TypeApplication, Body: []byte("testdata")}, padding},
 		},
 	} {
-		assert.Equal(t, Stream(test.want...), test.got, name)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, Stream(test.want...), test.got)
+		})
 	}
 }
 

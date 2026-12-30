@@ -26,6 +26,7 @@ func TestReaderBrokenOff(t *testing.T) {
 
 	const second, last = mapping + "\x00\x00\x00" + marker + "more", mapping + "\x00\x00\x00" + marker + "\x80nfo"
 
+	// start is the body of the first page, and want is the metadata that the reader gives.
 	for name, tt := range map[string]struct {
 		start string
 		want  string
@@ -163,6 +164,7 @@ func TestReaderRenewed(t *testing.T) {
 		flactest.OggPacket(secondSerial, 0, audio),
 	)
 
+	// want holds the metadata of each stream that the reader gives.
 	for name, tt := range map[string]struct {
 		file []byte
 		want []string
@@ -213,6 +215,7 @@ func TestReaderReplacedLate(t *testing.T) {
 	want := []byte(newer[mappingSize:][:StartSize])
 	want[len(marker)] |= lastBlock
 
+	// start is the stream that breaks off.
 	for name, start := range map[string][]byte{
 		"the last block": flactest.OggPacket(flacSerial, flagFirst, last),
 		"other bytes":    append(flactest.OggPacket(flacSerial, flagFirst, first), "other"...),
@@ -250,6 +253,7 @@ func TestReaderSkipped(t *testing.T) {
 	start, tags := flactest.OggPacket(flacSerial, flagFirst, first), flactest.OggPacket(flacSerial, 0, "\x04tags")
 	next := slices.Concat(flactest.OggPacket(secondSerial, flagFirst, first), flactest.OggPacket(secondSerial, 0, audio))
 
+	// want reports whether the metadata lacks blocks.
 	for name, tt := range map[string]struct {
 		file []byte
 		want bool

@@ -66,6 +66,7 @@ func TestOpenEmbedded(t *testing.T) {
 	cut := append(flactest.VariableInfo(44100, 2, 16), 0)
 	cut[4] &^= 0x80
 
+	// data is what comes before the audio.
 	for name, data := range map[string][]byte{
 		"frames in a block":   flactest.Embedded(other.From(0), rest),
 		"a stream in a block": flactest.Embedded(native, rest),
@@ -73,11 +74,15 @@ func TestOpenEmbedded(t *testing.T) {
 		"a cut stream":        flactest.Embedded(append(other.From(0), cut...), rest),
 		"a stream in a tag":   append(tag, flactest.FixedInfo(64, 0)...),
 	} {
-		for _, walker := range startBoth(t, append(data, made.From(0)...)) {
-			got := play(walker)
-			assert.Equal(t, made.Samples, got.samples, name)
-			assert.Zero(t, got.stats.Resyncs, name)
-		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, walker := range startBoth(t, append(data, made.From(0)...)) {
+				got := play(walker)
+				assert.Equal(t, made.Samples, got.samples)
+				assert.Zero(t, got.stats.Resyncs)
+			}
+		})
 	}
 }
 
@@ -155,6 +160,7 @@ func TestOpenWrongSize(t *testing.T) {
 	made, last := flactest.BareRecording(18, 2, 64), []byte{0x80 | flactest.TypePadding, 0, 0, 0, 0}
 	head, frames := made.Frames[0], slices.Concat(made.Frames[0], last, made.Frames[1])
 
+	// size is what the block says, and last reports whether it says that it is the last one.
 	tests := []struct {
 		name string
 		size int
@@ -211,23 +217,28 @@ func TestOpenWrongTag(t *testing.T) {
 	head := flactest.VariableInfo(768000, 2, 15, flactest.Block{Type: flactest.TypePadding, Body: make([]byte, 60), Last: true})
 	pages := flactest.OggStream{Segments: 2, Serial: flactest.FLACSerial}.Pages(head, made.Frames...)
 
+	// Each case has the same stream in another container.
 	for name, stream := range map[string][]byte{"native": append(head, made.From(0)...), "ogg": slices.Concat(pages...)} {
-		for _, size := range []int{
-			0, body - 1, body + 1, body + 4, body + 60, body + 1000, body + len(stream), body + len(pages[0]),
-			body + len(head) + len(made.Frames[0]) - len(flactest.Marker),
-		} {
-			tag := make([]byte, headerSize+body)
-			copy(tag, flactest.ID3v2{Body: size, Footer: false}.Bytes()[:headerSize])
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-			for _, walker := range startBoth(t, slices.Concat(tag, stream)) {
-				assert.Equal(t, Info{SampleRate: 768000, Channels: 2, BitDepth: 15}, walker.Info(), "%s %d", name, size)
+			for _, size := range []int{
+				0, body - 1, body + 1, body + 4, body + 60, body + 1000, body + len(stream), body + len(pages[0]),
+				body + len(head) + len(made.Frames[0]) - len(flactest.Marker),
+			} {
+				tag := make([]byte, headerSize+body)
+				copy(tag, flactest.ID3v2{Body: size, Footer: false}.Bytes()[:headerSize])
 
-				got, err := flactest.ReadAll(walker.Read, 256)
-				require.Equal(t, io.EOF, err)
-				assert.Equal(t, made.Samples, got, "%s %d", name, size)
-				assert.Equal(t, Stats{Frames: 20, Resyncs: 0, Silenced: 0}, walker.Stats, "%s %d", name, size)
+				for _, walker := range startBoth(t, slices.Concat(tag, stream)) {
+					assert.Equal(t, Info{SampleRate: 768000, Channels: 2, BitDepth: 15}, walker.Info(), "a tag size of %d", size)
+
+					got, err := flactest.ReadAll(walker.Read, 256)
+					require.Equal(t, io.EOF, err)
+					assert.Equal(t, made.Samples, got, "a tag size of %d", size)
+					assert.Equal(t, Stats{Frames: 20, Resyncs: 0, Silenced: 0}, walker.Stats, "a tag size of %d", size)
+				}
 			}
-		}
+		})
 	}
 }
 

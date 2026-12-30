@@ -45,6 +45,7 @@ func TestParseVorbisCommentDamaged(t *testing.T) {
 	sizeTooHigh := slices.Clone(whole)
 	sizeTooHigh[19] = 0xff
 
+	// fields holds the fields that are kept.
 	tests := []struct {
 		name   string
 		body   []byte

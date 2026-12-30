@@ -165,6 +165,7 @@ func TestSeekFailure(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, stand := range []int64{0, 7, 499, 500, 20*500 + 9, 299 * 500, 300 * 500} {
+		// Each seek fails in another way. The seeks share the walker, so they run one at a time.
 		for name, fail := range map[string]func() error{
 			"canceled": func() error { return seek(canceled, walker, 100000) },
 			"read": func() error {

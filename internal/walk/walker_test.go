@@ -25,21 +25,25 @@ func TestHere(t *testing.T) {
 	audio := flactest.FixedRecording(42, 2, seekFrames, seekBlock).From(0)
 
 	// Each case has what follows the stream, and how it then ends.
-	for _, tt := range []struct {
+	for name, tt := range map[string]struct {
 		after []byte
 		want  error
 	}{
-		{nil, io.EOF},
-		{flactest.Noise(41, 1, seekBlock, 16).Frame(seekFrames), ErrFormatChanged},
+		"nothing":        {nil, io.EOF},
+		"another format": {flactest.Noise(41, 1, seekBlock, 16).Frame(seekFrames), ErrFormatChanged},
 	} {
-		walker, err := startFile(t.Context(), bytes.NewReader(slices.Concat(audio, tt.after)))
-		require.NoError(t, err)
-		require.NoError(t, seek(t.Context(), walker, 7*seekBlock+1))
-		assert.Equal(t, timeline.Place{Offset: walker.Current(), Sample: 7 * seekBlock, Stream: walker.stream}, walker.Here())
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-		_, err = flactest.ReadAll(walker.Read, 1000)
-		require.Equal(t, tt.want, err)
-		assert.Equal(t, none, walker.Here())
+			walker, err := startFile(t.Context(), bytes.NewReader(slices.Concat(audio, tt.after)))
+			require.NoError(t, err)
+			require.NoError(t, seek(t.Context(), walker, 7*seekBlock+1))
+			assert.Equal(t, timeline.Place{Offset: walker.Current(), Sample: 7 * seekBlock, Stream: walker.stream}, walker.Here())
+
+			_, err = flactest.ReadAll(walker.Read, 1000)
+			require.Equal(t, tt.want, err)
+			assert.Equal(t, none, walker.Here())
+		})
 	}
 }
 

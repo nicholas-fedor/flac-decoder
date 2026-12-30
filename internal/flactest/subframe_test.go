@@ -15,6 +15,7 @@ func TestAudio(t *testing.T) {
 
 	rice := func(parameter int) Partition { return Partition{Parameter: parameter, Escaped: Unescaped} }
 
+	// Each case has a subframe and the bits that Audio gives for it.
 	tests := []struct {
 		name     string
 		subframe Subframe

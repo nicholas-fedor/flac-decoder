@@ -18,6 +18,7 @@ import (
 func BenchmarkReader(b *testing.B) {
 	const audio = 1 << 20
 
+	// size is the number of bytes in the body of a page.
 	tests := []struct {
 		name string
 		size int
