@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Chores
 
+- Update peter-evans/create-pull-request action to v8.1.6 by @renovate[bot] in [#52](https://github.com/nicholas-fedor/flac-decoder/pull/52)
 - Update copyright year to 2027 by @nicholas-fedor in [#50](https://github.com/nicholas-fedor/flac-decoder/pull/50)
 
 ## [0.2.0] - 2026-12-30
