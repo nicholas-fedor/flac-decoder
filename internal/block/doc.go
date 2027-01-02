@@ -1,4 +1,4 @@
-// Copyright (c) Nicholas Fedor 2026 <nick@nickfedor.com>
+// Copyright (c) Nicholas Fedor 2027 <nick@nickfedor.com>
 // SPDX-License-Identifier: Apache-2.0
 
 // Package block turns the bits of a frame into the samples of its channels, and gives them out as they are asked for.
